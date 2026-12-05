@@ -30,14 +30,14 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 - [x] Stricter lints in `analysis_options.yaml` (`strict-casts`, `strict-raw-types`, `strict-inference`)
 - [x] `docs/architecture.md` + ADRs (`docs/adr/0001-flutter-host-godot-pets.md`, `0002-acp-only.md`, `0003-layering-and-state.md`, `0004-testing-policy.md`)
 - [x] Contribution notes for future me (branch per feature, conventional commits)
-- [ ] Enable Windows Developer Mode (user action; needed for native Flutter plugins)
+- [x] Enable Windows Developer Mode (user action; needed for native Flutter plugins)
 
 **Done when:** CI is green on Windows + macOS.
 
 ## M1: Talk (v0.1)
 - [ ] App shell: integrated title bar, collapsible sidebar/context-panel frames, light/dark + accent theme, motion baseline
-- [ ] Empty state: centered composer, workspace picker, recent workspaces
-- [ ] First-run Agents card (agy detection + sign-in status)
+- [ ] Empty state: prominent hero composer with `[workspace ▾]` dropdown (recent workspaces + folder picker)
+- [ ] First-run / agent auto-detection slim bottom status strip (`agy` detection + sign-in status; expands only on error)
 - [ ] Connect to the agent in a workspace (`initialize`, `session/new`); auth errors with fix hints
 - [ ] Document-style transcript: streaming markdown, code highlighting + copy (`agent_message_chunk`)
 - [ ] Collapsible "Thought for Ns" rows (`agent_thought_chunk`)
@@ -45,8 +45,8 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 - [ ] Basic ⌘K / Ctrl+K command palette + default shortcuts
 - [ ] Log tab (agent stderr / protocol)
 - [ ] Settings: agent executable path, default workspace, accent color
-- [ ] Engineering: typed ACP layer in `packages/acp` with fixture tests from recorded agent traffic; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
-- [ ] Spike: agy `remote-control` with ACP sessions (do sessions appear on antigravity.google.com? do phone turns reach Polyglot?); add a settings toggle if usable
+- [x] Engineering: typed ACP layer in `packages/acp` with fixture tests from recorded agent traffic; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
+- [x] Spike: agy `remote-control` with ACP sessions — tested with `agy 1.5.25`: `agy acp` keeps its own remote-control toggle off (no `--remote-control` / `/remote-control`), while the separate `agy remote-control` daemon only shares saved conversations on disk (no live sync back into an open ACP process). Skipped Settings toggle; defer live remote control to M6.
 
 **Done when:** a full day of real work with agy is comfortable.
 
@@ -87,6 +87,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 **Done when:** Polyglot is my daily driver on both Windows and macOS.
 
 ## M5: Peripherals (v1.x)
+- [ ] Independent deep-space atmosphere & custom icon layer (self-rendering, fail-open, isolated behind UI; customizable starfield/supernova backgrounds + swappable icon packs; static at idle to keep ~0% idle CPU)
 - [ ] Playful fail-open layer (toggleable character/motion garnish)
 - [ ] Plugin spec v1: data-only plugins (`manifest.json` + assets), versioned localhost event protocol
 - [ ] Godot pet runtime: transparent desktop pet reacting to agent state (sample Fox)

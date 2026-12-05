@@ -1,0 +1,780 @@
+import 'json_helpers.dart';
+
+/// Supported ACP protocol version pinned by Polyglot.
+const int acpProtocolVersion = 1;
+
+/// Client identification sent in `initialize`.
+final class ClientInfo {
+  const ClientInfo({required this.name, required this.version, this.title});
+
+  final String name;
+  final String version;
+  final String? title;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    'version': version,
+    if (title != null) 'title': title,
+  };
+}
+
+/// Agent identification returned from `initialize`.
+final class AgentInfo {
+  const AgentInfo({required this.name, this.version, this.title});
+
+  factory AgentInfo.fromJson(Map<String, Object?> json) => AgentInfo(
+    name: optionalString(json, 'name') ?? 'Unknown Agent',
+    version: optionalString(json, 'version'),
+    title: optionalString(json, 'title'),
+  );
+
+  final String name;
+  final String? version;
+  final String? title;
+}
+
+/// Client capabilities advertised in `initialize`.
+///
+/// Per ADR 0002, Polyglot does not advertise `fs/*` or `terminal/*` client
+/// capabilities; agents execute file and shell actions with their own tools.
+final class ClientCapabilities {
+  const ClientCapabilities({this.meta});
+
+  final Map<String, Object?>? meta;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (meta != null) '_meta': meta,
+  };
+}
+
+/// Prompt input modalities advertised by the agent.
+final class PromptCapabilities {
+  const PromptCapabilities({
+    this.image = false,
+    this.audio = false,
+    this.embeddedContext = false,
+  });
+
+  factory PromptCapabilities.fromJson(Map<String, Object?> json) =>
+      PromptCapabilities(
+        image: optionalBool(json, 'image') ?? false,
+        audio: optionalBool(json, 'audio') ?? false,
+        embeddedContext: optionalBool(json, 'embeddedContext') ?? false,
+      );
+
+  final bool image;
+  final bool audio;
+  final bool embeddedContext;
+}
+
+/// Session lifecycle capabilities advertised by the agent.
+final class SessionCapabilities {
+  const SessionCapabilities({
+    this.list = false,
+    this.load = false,
+    this.resume = false,
+    this.close = false,
+    this.fork = false,
+  });
+
+  factory SessionCapabilities.fromJson(Map<String, Object?> json) =>
+      SessionCapabilities(
+        list: json['list'] != null && json['list'] != false,
+        load: json['load'] != null && json['load'] != false,
+        resume: json['resume'] != null && json['resume'] != false,
+        close: json['close'] != null && json['close'] != false,
+        fork: json['fork'] != null && json['fork'] != false,
+      );
+
+  final bool list;
+  final bool load;
+  final bool resume;
+  final bool close;
+  final bool fork;
+}
+
+/// Capabilities returned by the agent during `initialize`.
+final class AgentCapabilities {
+  const AgentCapabilities({
+    this.loadSession = false,
+    this.promptCapabilities = const PromptCapabilities(),
+    this.sessionCapabilities = const SessionCapabilities(),
+    this.meta,
+  });
+
+  factory AgentCapabilities.fromJson(Map<String, Object?> json) {
+    final promptMap = optionalJsonMap(
+      json['promptCapabilities'],
+      context: 'promptCapabilities',
+    );
+    final sessionMap = optionalJsonMap(
+      json['sessionCapabilities'] ?? json['session_capabilities'],
+      context: 'sessionCapabilities',
+    );
+    return AgentCapabilities(
+      loadSession:
+          optionalBool(json, 'loadSession') ??
+          optionalBool(json, 'load_session') ??
+          false,
+      promptCapabilities: promptMap != null
+          ? PromptCapabilities.fromJson(promptMap)
+          : const PromptCapabilities(),
+      sessionCapabilities: sessionMap != null
+          ? SessionCapabilities.fromJson(sessionMap)
+          : const SessionCapabilities(),
+      meta: optionalJsonMap(json['_meta'], context: 'agentCapabilities._meta'),
+    );
+  }
+
+  final bool loadSession;
+  final PromptCapabilities promptCapabilities;
+  final SessionCapabilities sessionCapabilities;
+  final Map<String, Object?>? meta;
+}
+
+/// Authentication method offered by an agent.
+final class AuthMethod {
+  const AuthMethod({required this.id, required this.name, this.description});
+
+  factory AuthMethod.fromJson(Map<String, Object?> json) => AuthMethod(
+    id: requireString(json, 'id', context: 'AuthMethod'),
+    name:
+        optionalString(json, 'name') ??
+        requireString(json, 'id', context: 'AuthMethod'),
+    description: optionalString(json, 'description'),
+  );
+
+  final String id;
+  final String name;
+  final String? description;
+}
+
+/// Parameters for `initialize`.
+final class InitializeParams {
+  const InitializeParams({
+    this.protocolVersion = acpProtocolVersion,
+    this.clientCapabilities = const ClientCapabilities(),
+    this.clientInfo,
+  });
+
+  final int protocolVersion;
+  final ClientCapabilities clientCapabilities;
+  final ClientInfo? clientInfo;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'protocolVersion': protocolVersion,
+    'clientCapabilities': clientCapabilities.toJson(),
+    if (clientInfo != null) 'clientInfo': clientInfo!.toJson(),
+  };
+}
+
+/// Response from `initialize`.
+final class InitializeResult {
+  const InitializeResult({
+    required this.protocolVersion,
+    required this.agentCapabilities,
+    this.agentInfo,
+    this.authMethods = const [],
+    this.meta,
+  });
+
+  factory InitializeResult.fromJson(Map<String, Object?> json) {
+    final capsMap = optionalJsonMap(
+      json['agentCapabilities'],
+      context: 'agentCapabilities',
+    );
+    final infoMap = optionalJsonMap(json['agentInfo'], context: 'agentInfo');
+    return InitializeResult(
+      protocolVersion:
+          optionalInt(json, 'protocolVersion') ?? acpProtocolVersion,
+      agentCapabilities: capsMap != null
+          ? AgentCapabilities.fromJson(capsMap)
+          : const AgentCapabilities(),
+      agentInfo: infoMap != null ? AgentInfo.fromJson(infoMap) : null,
+      authMethods: optionalList(
+        json,
+        'authMethods',
+        (raw) =>
+            AuthMethod.fromJson(requireJsonMap(raw, context: 'authMethod')),
+      ),
+      meta: optionalJsonMap(json['_meta'], context: 'initialize._meta'),
+    );
+  }
+
+  final int protocolVersion;
+  final AgentCapabilities agentCapabilities;
+  final AgentInfo? agentInfo;
+  final List<AuthMethod> authMethods;
+  final Map<String, Object?>? meta;
+}
+
+/// Model entry reported in `session/new` (`models.availableModels`).
+final class ModelInfo {
+  const ModelInfo({
+    required this.modelId,
+    required this.name,
+    this.description,
+  });
+
+  factory ModelInfo.fromJson(Map<String, Object?> json) => ModelInfo(
+    modelId: requireString(json, 'modelId', context: 'ModelInfo'),
+    name:
+        optionalString(json, 'name') ??
+        requireString(json, 'modelId', context: 'ModelInfo'),
+    description: optionalString(json, 'description'),
+  );
+
+  final String modelId;
+  final String name;
+  final String? description;
+}
+
+/// Legacy/convenience model state returned by `session/new`.
+final class SessionModels {
+  const SessionModels({
+    required this.currentModelId,
+    required this.availableModels,
+  });
+
+  factory SessionModels.fromJson(Map<String, Object?> json) => SessionModels(
+    currentModelId: requireString(
+      json,
+      'currentModelId',
+      context: 'SessionModels',
+    ),
+    availableModels: optionalList(
+      json,
+      'availableModels',
+      (raw) => ModelInfo.fromJson(requireJsonMap(raw, context: 'ModelInfo')),
+    ),
+  );
+
+  final String currentModelId;
+  final List<ModelInfo> availableModels;
+
+  SessionModels copyWith({
+    String? currentModelId,
+    List<ModelInfo>? availableModels,
+  }) => SessionModels(
+    currentModelId: currentModelId ?? this.currentModelId,
+    availableModels: availableModels ?? this.availableModels,
+  );
+}
+
+/// Execution mode entry reported in `session/new` (`modes.availableModes`).
+final class ModeInfo {
+  const ModeInfo({required this.id, required this.name, this.description});
+
+  factory ModeInfo.fromJson(Map<String, Object?> json) => ModeInfo(
+    id: requireString(json, 'id', context: 'ModeInfo'),
+    name:
+        optionalString(json, 'name') ??
+        requireString(json, 'id', context: 'ModeInfo'),
+    description: optionalString(json, 'description'),
+  );
+
+  final String id;
+  final String name;
+  final String? description;
+}
+
+/// Execution mode state returned by `session/new`.
+final class SessionModes {
+  const SessionModes({
+    required this.currentModeId,
+    required this.availableModes,
+  });
+
+  factory SessionModes.fromJson(Map<String, Object?> json) => SessionModes(
+    currentModeId: requireString(
+      json,
+      'currentModeId',
+      context: 'SessionModes',
+    ),
+    availableModes: optionalList(
+      json,
+      'availableModes',
+      (raw) => ModeInfo.fromJson(requireJsonMap(raw, context: 'ModeInfo')),
+    ),
+  );
+
+  final String currentModeId;
+  final List<ModeInfo> availableModes;
+
+  SessionModes copyWith({
+    String? currentModeId,
+    List<ModeInfo>? availableModes,
+  }) => SessionModes(
+    currentModeId: currentModeId ?? this.currentModeId,
+    availableModes: availableModes ?? this.availableModes,
+  );
+}
+
+/// Single selectable choice inside a [ConfigOption].
+final class ConfigOptionChoice {
+  const ConfigOptionChoice({
+    required this.value,
+    required this.name,
+    this.description,
+    this.group,
+  });
+
+  final String value;
+  final String name;
+  final String? description;
+  final String? group;
+}
+
+/// Session configuration option returned in `session/new` or `config_option_update`.
+final class ConfigOption {
+  const ConfigOption({
+    required this.id,
+    required this.name,
+    required this.type,
+    required this.currentValue,
+    this.category,
+    this.description,
+    this.options = const [],
+  });
+
+  factory ConfigOption.fromJson(Map<String, Object?> json) {
+    final parsedChoices = <ConfigOptionChoice>[];
+    final rawOptions = json['options'];
+    if (rawOptions is List<Object?>) {
+      for (final raw in rawOptions) {
+        final item = requireJsonMap(raw, context: 'ConfigOption.options[]');
+        final nested = item['options'];
+        if (nested is List<Object?>) {
+          final groupName =
+              optionalString(item, 'name') ?? optionalString(item, 'group');
+          for (final subRaw in nested) {
+            final sub = requireJsonMap(
+              subRaw,
+              context: 'ConfigOption group item',
+            );
+            parsedChoices.add(_parseChoice(sub, group: groupName));
+          }
+        } else {
+          parsedChoices.add(_parseChoice(item));
+        }
+      }
+    }
+
+    return ConfigOption(
+      id: requireString(json, 'id', context: 'ConfigOption'),
+      name:
+          optionalString(json, 'name') ??
+          requireString(json, 'id', context: 'ConfigOption'),
+      category: optionalString(json, 'category'),
+      description: optionalString(json, 'description'),
+      type: optionalString(json, 'type') ?? 'select',
+      currentValue: json['currentValue']?.toString() ?? '',
+      options: List<ConfigOptionChoice>.unmodifiable(parsedChoices),
+    );
+  }
+
+  static ConfigOptionChoice _parseChoice(
+    Map<String, Object?> map, {
+    String? group,
+  }) {
+    final value = requireString(map, 'value', context: 'ConfigOptionChoice');
+    return ConfigOptionChoice(
+      value: value,
+      name: optionalString(map, 'name') ?? value,
+      description: optionalString(map, 'description'),
+      group: group,
+    );
+  }
+
+  final String id;
+  final String name;
+  final String? category;
+  final String? description;
+  final String type;
+  final String currentValue;
+  final List<ConfigOptionChoice> options;
+
+  /// Human-readable display label for [currentValue].
+  String get currentLabel {
+    for (final option in options) {
+      if (option.value == currentValue) return option.name;
+    }
+    return currentValue;
+  }
+}
+
+/// Parameters for `session/new`.
+final class SessionNewParams {
+  const SessionNewParams({required this.cwd, this.mcpServers = const []});
+
+  final String cwd;
+  final List<Map<String, Object?>> mcpServers;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'cwd': cwd,
+    'mcpServers': mcpServers,
+  };
+}
+
+/// Result returned by `session/new`.
+final class SessionNewResult {
+  const SessionNewResult({
+    required this.sessionId,
+    this.models,
+    this.modes,
+    this.configOptions = const [],
+    this.meta,
+  });
+
+  factory SessionNewResult.fromJson(Map<String, Object?> json) {
+    final modelsMap = optionalJsonMap(
+      json['models'],
+      context: 'session.models',
+    );
+    final modesMap = optionalJsonMap(json['modes'], context: 'session.modes');
+    return SessionNewResult(
+      sessionId: requireString(json, 'sessionId', context: 'SessionNewResult'),
+      models: modelsMap != null ? SessionModels.fromJson(modelsMap) : null,
+      modes: modesMap != null ? SessionModes.fromJson(modesMap) : null,
+      configOptions: optionalList(
+        json,
+        'configOptions',
+        (raw) =>
+            ConfigOption.fromJson(requireJsonMap(raw, context: 'ConfigOption')),
+      ),
+      meta: optionalJsonMap(json['_meta'], context: 'session/new._meta'),
+    );
+  }
+
+  final String sessionId;
+  final SessionModels? models;
+  final SessionModes? modes;
+  final List<ConfigOption> configOptions;
+  final Map<String, Object?>? meta;
+}
+
+/// Content block used in prompts and streamed message/thought chunks.
+sealed class ContentBlock {
+  const ContentBlock();
+
+  factory ContentBlock.fromJson(Map<String, Object?> json) {
+    final type = optionalString(json, 'type') ?? 'unknown';
+    return switch (type) {
+      'text' => TextContent(
+        requireString(json, 'text', context: 'TextContent'),
+      ),
+      'image' => ImageContent(
+        data: optionalString(json, 'data') ?? '',
+        mimeType:
+            optionalString(json, 'mimeType') ?? 'application/octet-stream',
+        uri: optionalString(json, 'uri'),
+      ),
+      'resource_link' => ResourceLinkContent(
+        uri: requireString(json, 'uri', context: 'ResourceLinkContent'),
+        name:
+            optionalString(json, 'name') ??
+            requireString(json, 'uri', context: 'ResourceLinkContent'),
+        title: optionalString(json, 'title'),
+        description: optionalString(json, 'description'),
+        mimeType: optionalString(json, 'mimeType'),
+        size: optionalInt(json, 'size'),
+      ),
+      'resource' => _parseEmbeddedResource(json),
+      _ => UnknownContent(
+        type: type,
+        raw: Map<String, Object?>.unmodifiable(json),
+      ),
+    };
+  }
+
+  static EmbeddedResourceContent _parseEmbeddedResource(
+    Map<String, Object?> json,
+  ) {
+    final resource = requireJsonMap(
+      json['resource'],
+      context: 'EmbeddedResourceContent.resource',
+    );
+    return EmbeddedResourceContent(
+      uri: requireString(resource, 'uri', context: 'EmbeddedResource'),
+      mimeType: optionalString(resource, 'mimeType'),
+      text: optionalString(resource, 'text'),
+      blob: optionalString(resource, 'blob'),
+    );
+  }
+
+  Map<String, Object?> toJson();
+}
+
+/// Plain or markdown text content block.
+final class TextContent extends ContentBlock {
+  const TextContent(this.text);
+
+  final String text;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'text',
+    'text': text,
+  };
+}
+
+/// Base64 or URI image content block.
+final class ImageContent extends ContentBlock {
+  const ImageContent({required this.data, required this.mimeType, this.uri});
+
+  final String data;
+  final String mimeType;
+  final String? uri;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'image',
+    'data': data,
+    'mimeType': mimeType,
+    if (uri != null) 'uri': uri,
+  };
+}
+
+/// Reference to an external resource (file/folder link).
+final class ResourceLinkContent extends ContentBlock {
+  const ResourceLinkContent({
+    required this.uri,
+    required this.name,
+    this.title,
+    this.description,
+    this.mimeType,
+    this.size,
+  });
+
+  final String uri;
+  final String name;
+  final String? title;
+  final String? description;
+  final String? mimeType;
+  final int? size;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'resource_link',
+    'uri': uri,
+    'name': name,
+    if (title != null) 'title': title,
+    if (description != null) 'description': description,
+    if (mimeType != null) 'mimeType': mimeType,
+    if (size != null) 'size': size,
+  };
+}
+
+/// Inline embedded resource content.
+final class EmbeddedResourceContent extends ContentBlock {
+  const EmbeddedResourceContent({
+    required this.uri,
+    this.mimeType,
+    this.text,
+    this.blob,
+  });
+
+  final String uri;
+  final String? mimeType;
+  final String? text;
+  final String? blob;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'resource',
+    'resource': <String, Object?>{
+      'uri': uri,
+      if (mimeType != null) 'mimeType': mimeType,
+      if (text != null) 'text': text,
+      if (blob != null) 'blob': blob,
+    },
+  };
+}
+
+/// Forward-compatible fallback for unrecognized content block types.
+final class UnknownContent extends ContentBlock {
+  const UnknownContent({required this.type, required this.raw});
+
+  final String type;
+  final Map<String, Object?> raw;
+
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// Reason a `session/prompt` turn terminated.
+enum StopReason {
+  endTurn('end_turn'),
+  maxTokens('max_tokens'),
+  maxTurnRequests('max_turn_requests'),
+  refusal('refusal'),
+  cancelled('cancelled'),
+  unknown('unknown');
+
+  const StopReason(this.wireValue);
+
+  final String wireValue;
+
+  static StopReason fromWire(String? value) => switch (value) {
+    'end_turn' => StopReason.endTurn,
+    'max_tokens' => StopReason.maxTokens,
+    'max_turn_requests' => StopReason.maxTurnRequests,
+    'refusal' => StopReason.refusal,
+    'cancelled' => StopReason.cancelled,
+    _ => StopReason.unknown,
+  };
+}
+
+/// Token usage summary returned by `session/prompt`.
+final class TokenUsage {
+  const TokenUsage({
+    this.inputTokens,
+    this.outputTokens,
+    this.cachedReadTokens,
+    this.cachedWriteTokens,
+    this.thoughtTokens,
+    this.totalTokens,
+  });
+
+  factory TokenUsage.fromJson(Map<String, Object?> json) => TokenUsage(
+    inputTokens: optionalInt(json, 'inputTokens'),
+    outputTokens: optionalInt(json, 'outputTokens'),
+    cachedReadTokens: optionalInt(json, 'cachedReadTokens'),
+    cachedWriteTokens: optionalInt(json, 'cachedWriteTokens'),
+    thoughtTokens: optionalInt(json, 'thoughtTokens'),
+    totalTokens: optionalInt(json, 'totalTokens'),
+  );
+
+  final int? inputTokens;
+  final int? outputTokens;
+  final int? cachedReadTokens;
+  final int? cachedWriteTokens;
+  final int? thoughtTokens;
+  final int? totalTokens;
+}
+
+/// Result returned by `session/prompt`.
+final class SessionPromptResult {
+  const SessionPromptResult({required this.stopReason, this.usage, this.meta});
+
+  factory SessionPromptResult.fromJson(Map<String, Object?> json) {
+    final usageMap = optionalJsonMap(json['usage'], context: 'prompt.usage');
+    return SessionPromptResult(
+      stopReason: StopReason.fromWire(optionalString(json, 'stopReason')),
+      usage: usageMap != null ? TokenUsage.fromJson(usageMap) : null,
+      meta: optionalJsonMap(json['_meta'], context: 'session/prompt._meta'),
+    );
+  }
+
+  final StopReason stopReason;
+  final TokenUsage? usage;
+  final Map<String, Object?>? meta;
+}
+
+/// Result returned by `session/set_config_option`.
+final class SetConfigOptionResult {
+  const SetConfigOptionResult({required this.configOptions});
+
+  factory SetConfigOptionResult.fromJson(Map<String, Object?> json) =>
+      SetConfigOptionResult(
+        configOptions: optionalList(
+          json,
+          'configOptions',
+          (raw) => ConfigOption.fromJson(
+            requireJsonMap(raw, context: 'ConfigOption'),
+          ),
+        ),
+      );
+
+  final List<ConfigOption> configOptions;
+}
+
+/// Option presented to the user in `session/request_permission`.
+final class PermissionOption {
+  const PermissionOption({
+    required this.optionId,
+    required this.name,
+    required this.kind,
+  });
+
+  factory PermissionOption.fromJson(Map<String, Object?> json) =>
+      PermissionOption(
+        optionId: requireString(json, 'optionId', context: 'PermissionOption'),
+        name:
+            optionalString(json, 'name') ??
+            requireString(json, 'optionId', context: 'PermissionOption'),
+        kind: optionalString(json, 'kind') ?? 'allow_once',
+      );
+
+  final String optionId;
+  final String name;
+  final String kind;
+}
+
+/// Incoming `session/request_permission` payload from an agent.
+final class PermissionRequest {
+  const PermissionRequest({
+    required this.sessionId,
+    required this.toolCall,
+    required this.options,
+  });
+
+  factory PermissionRequest.fromJson(Map<String, Object?> json) =>
+      PermissionRequest(
+        sessionId: requireString(
+          json,
+          'sessionId',
+          context: 'PermissionRequest',
+        ),
+        toolCall:
+            optionalJsonMap(
+              json['toolCall'],
+              context: 'PermissionRequest.toolCall',
+            ) ??
+            const <String, Object?>{},
+        options: optionalList(
+          json,
+          'options',
+          (raw) => PermissionOption.fromJson(
+            requireJsonMap(raw, context: 'PermissionOption'),
+          ),
+        ),
+      );
+
+  final String sessionId;
+  final Map<String, Object?> toolCall;
+  final List<PermissionOption> options;
+
+  String? get toolCallId => optionalString(toolCall, 'toolCallId');
+  String? get title => optionalString(toolCall, 'title');
+  String? get kind => optionalString(toolCall, 'kind');
+}
+
+/// Response outcome sent back for `session/request_permission`.
+sealed class PermissionOutcome {
+  const PermissionOutcome();
+
+  Map<String, Object?> toResponseJson();
+}
+
+/// User selected one of the agent's offered permission options.
+final class PermissionSelected extends PermissionOutcome {
+  const PermissionSelected(this.optionId);
+
+  final String optionId;
+
+  @override
+  Map<String, Object?> toResponseJson() => <String, Object?>{
+    'outcome': <String, Object?>{'outcome': 'selected', 'optionId': optionId},
+  };
+}
+
+/// Permission request was cancelled (or rejected without selecting an option).
+final class PermissionCancelled extends PermissionOutcome {
+  const PermissionCancelled();
+
+  @override
+  Map<String, Object?> toResponseJson() => <String, Object?>{
+    'outcome': <String, Object?>{'outcome': 'cancelled'},
+  };
+}

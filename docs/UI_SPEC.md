@@ -60,8 +60,8 @@ Decided in a design interview on 2026-12-05. This is the source of truth for UI 
 - **Never opens by itself**; only on click, shortcut, the plan pill, or "view full diff".
 
 ### Empty state & first run
-- Centered composer (launcher-like) with workspace picker and the 3 most recent workspaces underneath.
-- First launch only: an **Agents card** that auto-detects installed agents (agy / Gemini CLI / Codex) and sign-in status, with fix buttons. No multi-step wizard.
+- Prominent centered **hero composer** (tall, elevated focal point) with a single `[workspace ▾]` chip whose dropdown holds the 3 most recent workspaces + "Open folder…" (no verbose project list cluttering the canvas).
+- First-run / agent auto-detection lives in a **slim quiet bottom status strip** (subordinate to the composer) showing installed agent + sign-in status (`agy` in M1; all three in M3). It stays one line when healthy and expands into an actionable callout with fix hints only when sign-in or installation is needed. No multi-step wizard.
 
 ## Keyboard (all rebindable in M4)
 | Action | macOS | Windows |
@@ -74,11 +74,20 @@ Decided in a design interview on 2026-12-05. This is the source of truth for UI 
 | Focus composer | ⌘L | Ctrl+L |
 | Approve / Reject | ⌘↵ / Esc | Ctrl+↵ / Esc |
 
-## Visual style
+## Visual style (Aerospace / Flight Manual)
 - Follows the system light/dark setting; **both themes designed equally**.
-- Neutral greys + **one user-selectable accent color**.
-- Fonts: Inter-style UI font, JetBrains-Mono-style code font (bundled; verify licenses when added).
+- Grounded in NASA Graphics Standards (PMS 185 vermilion, Warm Gray 1C), spacecraft Kapton gold foil, JWST deep-field thermal palettes, and Roscosmos/Soyuz anti-fatigue cockpit turquoise:
+  - **Dark (*"Deep Field"*):** `#0B0D14` void canvas, `#111520` hull, `#171C2A` flight deck, `#F3EFE6` starlight ivory text, `#F05A28` NASA vermilion accent, `#D9A45B` Kapton gold secondary, `#3B9E8C` Soyuz turquoise status, `#ED3B52` Roscosmos red danger.
+  - **Light (*"Flight Manual"*):** `#F8F5EE` Apollo checklist paper, `#EFECE3` stock, `#FFFDF9` vellum deck, `#181B22` carbon ink text, `#DF4619` NASA PMS 185 accent, `#B58030` Kapton ochre, `#2A6F68` Soyuz turquoise, `#D91E3C` Roscosmos red.
+- **User-selectable aerospace accent presets:** Supernova (NASA 185, default), Kapton Gold, NASA Orbit (Pantone 286), Soyuz Teal, Roscosmos Red.
+- **Fonts:** `Newsreader` (editorial serif for empty-state greeting, markdown headings, settings title) + `Inter` (UI sans) + `JetBrains Mono` (code & telemetry), all SIL OFL 1.1; explicit CJK system fallback.
 - Generous whitespace on first view; compact density inside expanded details.
+- Reference Figma draft: `https://www.figma.com/design/5rMMUrca0jIubdhIAQBF2Z`
+
+### Deep-space atmosphere & icon customization layer (post-M1, deferred to M5)
+- **Out of scope for M1 PoC** (M1 ships only a lightweight static subtle glow/arc on the empty state and clean semantic icon tokens in `ui/design/`).
+- **Target architecture (M5):** an **independent, self-rendering, fail-open layer** (behind the main UI via isolated `RepaintBoundary` + `IgnorePointer`) supporting customizable deep-space backgrounds (starfields, supernova/nebula shaders, orbital visuals) and swappable custom icon packs/emblems.
+- **Hard constraints:** never blocks main UI input or layout frames; toggleable off with zero overhead; pauses/freezes when idle or unfocused to preserve the `~0% idle CPU` budget; automatically dims/recedes behind active transcripts to protect reading contrast; honors OS reduce-motion.
 
 ## Motion
 - Subtle baseline: 120–200 ms ease-out for panels/expansions, gentle fade-in of streamed text, animated status dots.
@@ -88,11 +97,11 @@ Decided in a design interview on 2026-12-05. This is the source of truth for UI 
 ## Milestone mapping
 | Milestone | UI delivered |
 | :--- | :--- |
-| **M1** | App shell (integrated title bar, collapsible sidebar/panel frames), empty state + Agents card (agy only), document transcript with thinking rows, composer with [agent · model] chip + Stop, basic ⌘K palette, light/dark + accent, Log tab |
+| **M1** | App shell (integrated title bar, collapsible sidebar/panel frames), hero empty state (on-demand workspace dropdown) + slim bottom Agents status strip (`agy` only), document transcript with thinking rows, composer with `[agent · model]` chip + Stop, basic ⌘K palette, aerospace light/dark + accent presets, Log tab |
 | **M2** | Tool summary rows, approval bar, Review / Plan / Changes tabs, plan pill, mode chip, OS notifications |
 | **M3** | Sidebar grouped by workspace with status dots, `@` and `/` pickers, attachments, multi-agent chip |
 | **M4** | Quick-prompt window (global hotkey), shortcut rebinding, polish |
-| **M5** | Playful fail-open layer, pets/previews |
+| **M5** | Independent deep-space atmosphere & custom icon pack layer (fail-open, self-rendering), playful garnish, pets/previews |
 
 ## Technical notes
 - Integrated title bar, notifications and the global hotkey need **native Flutter plugin packages** (candidates: `window_manager`, a local-notifications package, `hotkey_manager`; choose and verify during each milestone's plan).

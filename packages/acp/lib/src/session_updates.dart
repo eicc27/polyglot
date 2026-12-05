@@ -1,0 +1,443 @@
+import 'json_helpers.dart';
+import 'protocol_types.dart';
+
+/// Envelope for a `session/update` notification.
+final class SessionUpdateEvent {
+  const SessionUpdateEvent({required this.sessionId, required this.update});
+
+  factory SessionUpdateEvent.fromJson(Map<String, Object?> params) {
+    final sessionId = requireString(
+      params,
+      'sessionId',
+      context: 'session/update',
+    );
+    final updateMap = requireJsonMap(
+      params['update'],
+      context: 'session/update.update',
+    );
+    return SessionUpdateEvent(
+      sessionId: sessionId,
+      update: SessionUpdate.fromJson(updateMap),
+    );
+  }
+
+  final String sessionId;
+  final SessionUpdate update;
+}
+
+/// File location referenced by a tool call.
+final class ToolCallLocation {
+  const ToolCallLocation({required this.path, this.line});
+
+  factory ToolCallLocation.fromJson(Map<String, Object?> json) =>
+      ToolCallLocation(
+        path: requireString(json, 'path', context: 'ToolCallLocation'),
+        line: optionalInt(json, 'line'),
+      );
+
+  final String path;
+  final int? line;
+}
+
+/// Typed content item attached to a tool call (`content`, `diff`, `terminal`).
+sealed class ToolCallContent {
+  const ToolCallContent();
+
+  factory ToolCallContent.fromJson(Map<String, Object?> json) {
+    final type = optionalString(json, 'type') ?? 'unknown';
+    return switch (type) {
+      'content' => ToolCallBlockContent(
+        ContentBlock.fromJson(
+          requireJsonMap(json['content'], context: 'ToolCallBlockContent'),
+        ),
+      ),
+      'diff' => ToolCallDiffContent(
+        path: requireString(json, 'path', context: 'ToolCallDiffContent'),
+        oldText: optionalString(json, 'oldText'),
+        newText: requireString(json, 'newText', context: 'ToolCallDiffContent'),
+      ),
+      'terminal' => ToolCallTerminalContent(
+        terminalId: requireString(
+          json,
+          'terminalId',
+          context: 'ToolCallTerminalContent',
+        ),
+      ),
+      _ => ToolCallUnknownContent(
+        type: type,
+        raw: Map<String, Object?>.unmodifiable(json),
+      ),
+    };
+  }
+}
+
+final class ToolCallBlockContent extends ToolCallContent {
+  const ToolCallBlockContent(this.block);
+  final ContentBlock block;
+}
+
+final class ToolCallDiffContent extends ToolCallContent {
+  const ToolCallDiffContent({
+    required this.path,
+    required this.newText,
+    this.oldText,
+  });
+
+  final String path;
+  final String? oldText;
+  final String newText;
+}
+
+final class ToolCallTerminalContent extends ToolCallContent {
+  const ToolCallTerminalContent({required this.terminalId});
+  final String terminalId;
+}
+
+final class ToolCallUnknownContent extends ToolCallContent {
+  const ToolCallUnknownContent({required this.type, required this.raw});
+  final String type;
+  final Map<String, Object?> raw;
+}
+
+/// Lifecycle status of a tool call.
+enum ToolCallStatus {
+  pending('pending'),
+  inProgress('in_progress'),
+  completed('completed'),
+  failed('failed');
+
+  const ToolCallStatus(this.wireValue);
+
+  final String wireValue;
+
+  static ToolCallStatus? tryFromWire(String? value) => switch (value) {
+    'pending' => ToolCallStatus.pending,
+    'in_progress' => ToolCallStatus.inProgress,
+    'completed' => ToolCallStatus.completed,
+    'failed' => ToolCallStatus.failed,
+    _ => null,
+  };
+}
+
+/// Entry in an agent's execution plan (`plan` update).
+final class PlanEntry {
+  const PlanEntry({required this.content, required this.status, this.priority});
+
+  factory PlanEntry.fromJson(Map<String, Object?> json) => PlanEntry(
+    content: requireString(json, 'content', context: 'PlanEntry'),
+    status: optionalString(json, 'status') ?? 'pending',
+    priority: optionalString(json, 'priority'),
+  );
+
+  final String content;
+  final String status;
+  final String? priority;
+}
+
+/// Slash command advertised via `available_commands_update`.
+final class AvailableCommand {
+  const AvailableCommand({
+    required this.name,
+    required this.description,
+    this.inputHint,
+  });
+
+  factory AvailableCommand.fromJson(Map<String, Object?> json) {
+    final inputMap = optionalJsonMap(json['input'], context: 'command.input');
+    return AvailableCommand(
+      name: requireString(json, 'name', context: 'AvailableCommand'),
+      description: optionalString(json, 'description') ?? '',
+      inputHint: inputMap != null ? optionalString(inputMap, 'hint') : null,
+    );
+  }
+
+  final String name;
+  final String description;
+  final String? inputHint;
+}
+
+/// Sealed algebraic type for all ACP `session/update` variants.
+sealed class SessionUpdate {
+  const SessionUpdate();
+
+  factory SessionUpdate.fromJson(Map<String, Object?> json) {
+    final kind = optionalString(json, 'sessionUpdate') ?? 'unknown';
+    return switch (kind) {
+      'agent_message_chunk' => AgentMessageChunkUpdate(
+        content: ContentBlock.fromJson(
+          requireJsonMap(
+            json['content'],
+            context: 'agent_message_chunk.content',
+          ),
+        ),
+        messageId: optionalString(json, 'messageId'),
+      ),
+      'agent_thought_chunk' => AgentThoughtChunkUpdate(
+        content: ContentBlock.fromJson(
+          requireJsonMap(
+            json['content'],
+            context: 'agent_thought_chunk.content',
+          ),
+        ),
+        messageId: optionalString(json, 'messageId'),
+      ),
+      'user_message_chunk' => UserMessageChunkUpdate(
+        content: ContentBlock.fromJson(
+          requireJsonMap(
+            json['content'],
+            context: 'user_message_chunk.content',
+          ),
+        ),
+        messageId: optionalString(json, 'messageId'),
+      ),
+      'tool_call' => _parseToolCallStart(json),
+      'tool_call_update' => _parseToolCallPatch(json),
+      'plan' => PlanUpdate(
+        entries: optionalList(
+          json,
+          'entries',
+          (raw) =>
+              PlanEntry.fromJson(requireJsonMap(raw, context: 'PlanEntry')),
+        ),
+      ),
+      'available_commands_update' => AvailableCommandsUpdate(
+        commands: optionalList(
+          json,
+          'availableCommands',
+          (raw) => AvailableCommand.fromJson(
+            requireJsonMap(raw, context: 'AvailableCommand'),
+          ),
+        ),
+      ),
+      'current_mode_update' => CurrentModeUpdate(
+        currentModeId: requireString(
+          json,
+          'currentModeId',
+          context: 'current_mode_update',
+        ),
+      ),
+      'config_option_update' => ConfigOptionUpdate(
+        configOptions: optionalList(
+          json,
+          'configOptions',
+          (raw) => ConfigOption.fromJson(
+            requireJsonMap(raw, context: 'ConfigOption'),
+          ),
+        ),
+      ),
+      'session_info_update' => SessionInfoUpdate(
+        title: optionalString(json, 'title'),
+        updatedAt: optionalString(json, 'updatedAt'),
+      ),
+      'usage_update' => _parseUsageUpdate(json),
+      _ => UnknownSessionUpdate(
+        kind: kind,
+        raw: Map<String, Object?>.unmodifiable(json),
+      ),
+    };
+  }
+
+  static ToolCallStartUpdate _parseToolCallStart(Map<String, Object?> json) =>
+      ToolCallStartUpdate(
+        toolCallId: requireString(json, 'toolCallId', context: 'tool_call'),
+        title:
+            optionalString(json, 'title') ??
+            optionalString(json, 'name') ??
+            'Tool call',
+        kind: optionalString(json, 'kind'),
+        status:
+            ToolCallStatus.tryFromWire(optionalString(json, 'status')) ??
+            ToolCallStatus.pending,
+        locations: optionalList(
+          json,
+          'locations',
+          (raw) => ToolCallLocation.fromJson(
+            requireJsonMap(raw, context: 'ToolCallLocation'),
+          ),
+        ),
+        content: optionalList(
+          json,
+          'content',
+          (raw) => ToolCallContent.fromJson(
+            requireJsonMap(raw, context: 'ToolCallContent'),
+          ),
+        ),
+        rawInput: json['rawInput'],
+        rawOutput: json['rawOutput'],
+      );
+
+  static ToolCallPatchUpdate _parseToolCallPatch(Map<String, Object?> json) =>
+      ToolCallPatchUpdate(
+        toolCallId: requireString(
+          json,
+          'toolCallId',
+          context: 'tool_call_update',
+        ),
+        title: optionalString(json, 'title'),
+        kind: optionalString(json, 'kind'),
+        status: ToolCallStatus.tryFromWire(optionalString(json, 'status')),
+        locations: json.containsKey('locations')
+            ? optionalList(
+                json,
+                'locations',
+                (raw) => ToolCallLocation.fromJson(
+                  requireJsonMap(raw, context: 'ToolCallLocation'),
+                ),
+              )
+            : null,
+        content: json.containsKey('content')
+            ? optionalList(
+                json,
+                'content',
+                (raw) => ToolCallContent.fromJson(
+                  requireJsonMap(raw, context: 'ToolCallContent'),
+                ),
+              )
+            : null,
+        rawInput: json.containsKey('rawInput') ? json['rawInput'] : null,
+        hasRawInput: json.containsKey('rawInput'),
+        rawOutput: json.containsKey('rawOutput') ? json['rawOutput'] : null,
+        hasRawOutput: json.containsKey('rawOutput'),
+      );
+
+  static UsageUpdate _parseUsageUpdate(Map<String, Object?> json) {
+    final costMap = optionalJsonMap(json['cost'], context: 'usage_update.cost');
+    return UsageUpdate(
+      used: optionalInt(json, 'used') ?? 0,
+      size: optionalInt(json, 'size') ?? 0,
+      costAmount: costMap != null ? optionalDouble(costMap, 'amount') : null,
+      costCurrency: costMap != null
+          ? optionalString(costMap, 'currency')
+          : null,
+    );
+  }
+}
+
+/// Streamed assistant text/content chunk (`agent_message_chunk`).
+final class AgentMessageChunkUpdate extends SessionUpdate {
+  const AgentMessageChunkUpdate({required this.content, this.messageId});
+
+  final ContentBlock content;
+  final String? messageId;
+}
+
+/// Streamed assistant reasoning chunk (`agent_thought_chunk`).
+final class AgentThoughtChunkUpdate extends SessionUpdate {
+  const AgentThoughtChunkUpdate({required this.content, this.messageId});
+
+  final ContentBlock content;
+  final String? messageId;
+}
+
+/// Replayed user content chunk (`user_message_chunk`, e.g., during `session/load`).
+final class UserMessageChunkUpdate extends SessionUpdate {
+  const UserMessageChunkUpdate({required this.content, this.messageId});
+
+  final ContentBlock content;
+  final String? messageId;
+}
+
+/// New tool invocation started by the agent (`tool_call`).
+final class ToolCallStartUpdate extends SessionUpdate {
+  const ToolCallStartUpdate({
+    required this.toolCallId,
+    required this.title,
+    required this.status,
+    this.kind,
+    this.locations = const [],
+    this.content = const [],
+    this.rawInput,
+    this.rawOutput,
+  });
+
+  final String toolCallId;
+  final String title;
+  final String? kind;
+  final ToolCallStatus status;
+  final List<ToolCallLocation> locations;
+  final List<ToolCallContent> content;
+  final Object? rawInput;
+  final Object? rawOutput;
+}
+
+/// Incremental patch/upsert for an existing tool call (`tool_call_update`).
+final class ToolCallPatchUpdate extends SessionUpdate {
+  const ToolCallPatchUpdate({
+    required this.toolCallId,
+    this.title,
+    this.kind,
+    this.status,
+    this.locations,
+    this.content,
+    this.rawInput,
+    this.hasRawInput = false,
+    this.rawOutput,
+    this.hasRawOutput = false,
+  });
+
+  final String toolCallId;
+  final String? title;
+  final String? kind;
+  final ToolCallStatus? status;
+  final List<ToolCallLocation>? locations;
+  final List<ToolCallContent>? content;
+  final Object? rawInput;
+  final bool hasRawInput;
+  final Object? rawOutput;
+  final bool hasRawOutput;
+}
+
+/// Updated execution plan (`plan`).
+final class PlanUpdate extends SessionUpdate {
+  const PlanUpdate({required this.entries});
+  final List<PlanEntry> entries;
+}
+
+/// Updated slash command list (`available_commands_update`).
+final class AvailableCommandsUpdate extends SessionUpdate {
+  const AvailableCommandsUpdate({required this.commands});
+  final List<AvailableCommand> commands;
+}
+
+/// Execution mode changed (`current_mode_update`).
+final class CurrentModeUpdate extends SessionUpdate {
+  const CurrentModeUpdate({required this.currentModeId});
+  final String currentModeId;
+}
+
+/// Session configuration options updated (`config_option_update`).
+final class ConfigOptionUpdate extends SessionUpdate {
+  const ConfigOptionUpdate({required this.configOptions});
+  final List<ConfigOption> configOptions;
+}
+
+/// Session metadata updated (`session_info_update`, e.g., auto-generated title).
+final class SessionInfoUpdate extends SessionUpdate {
+  const SessionInfoUpdate({this.title, this.updatedAt});
+
+  final String? title;
+  final String? updatedAt;
+}
+
+/// Context window usage update (`usage_update`).
+final class UsageUpdate extends SessionUpdate {
+  const UsageUpdate({
+    required this.used,
+    required this.size,
+    this.costAmount,
+    this.costCurrency,
+  });
+
+  final int used;
+  final int size;
+  final double? costAmount;
+  final String? costCurrency;
+}
+
+/// Forward-compatible fallback for unrecognized `sessionUpdate` kinds.
+final class UnknownSessionUpdate extends SessionUpdate {
+  const UnknownSessionUpdate({required this.kind, required this.raw});
+
+  final String kind;
+  final Map<String, Object?> raw;
+}

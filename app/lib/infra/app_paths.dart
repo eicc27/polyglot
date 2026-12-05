@@ -1,0 +1,69 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+/// Resolves platform-standard storage directories for Polyglot.
+final class AppPaths {
+  const AppPaths({required this.appDataDir});
+
+  /// Resolves the default user-scoped app data directory for the current OS.
+  factory AppPaths.resolve({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    final baseDir = _resolveBaseDir(env);
+    return AppPaths(appDataDir: p.normalize(baseDir));
+  }
+
+  /// Root directory for Polyglot settings and local logs.
+  final String appDataDir;
+
+  /// Path to the persisted JSON settings file.
+  String get settingsFilePath => p.join(appDataDir, 'settings.json');
+
+  /// Path to the directory for local diagnostic log files.
+  String get logsDirPath => p.join(appDataDir, 'logs');
+
+  /// Ensures [appDataDir] exists on disk.
+  Future<Directory> ensureAppDataDir() =>
+      Directory(appDataDir).create(recursive: true);
+
+  /// Resolves the current user's home directory, if available.
+  static String? userHomeDir({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    if (Platform.isWindows) {
+      final profile = env['USERPROFILE'];
+      if (profile != null && profile.isNotEmpty) return profile;
+      final drive = env['HOMEDRIVE'];
+      final path = env['HOMEPATH'];
+      if (drive != null &&
+          path != null &&
+          drive.isNotEmpty &&
+          path.isNotEmpty) {
+        return p.join(drive, path);
+      }
+      return null;
+    }
+    final home = env['HOME'];
+    return (home != null && home.isNotEmpty) ? home : null;
+  }
+
+  static String _resolveBaseDir(Map<String, String> env) {
+    if (Platform.isWindows) {
+      final appData = env['APPDATA'];
+      if (appData != null && appData.isNotEmpty) {
+        return p.join(appData, 'Polyglot');
+      }
+      final home = userHomeDir(environment: env) ?? Directory.current.path;
+      return p.join(home, 'AppData', 'Roaming', 'Polyglot');
+    }
+    if (Platform.isMacOS) {
+      final home = userHomeDir(environment: env) ?? Directory.current.path;
+      return p.join(home, 'Library', 'Application Support', 'Polyglot');
+    }
+    final xdgConfig = env['XDG_CONFIG_HOME'];
+    if (xdgConfig != null && xdgConfig.isNotEmpty) {
+      return p.join(xdgConfig, 'polyglot');
+    }
+    final home = userHomeDir(environment: env) ?? Directory.current.path;
+    return p.join(home, '.config', 'polyglot');
+  }
+}

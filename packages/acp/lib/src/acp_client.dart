@@ -1,0 +1,262 @@
+import 'dart:async';
+
+import 'json_rpc.dart';
+import 'protocol_types.dart';
+import 'session_updates.dart';
+
+/// Callback invoked when the agent sends `session/request_permission`.
+typedef PermissionRequestHandler = Future<PermissionOutcome> Function(
+  PermissionRequest request,
+);
+
+/// Typed client for speaking the Agent Client Protocol (ACP) over [JsonRpcPeer].
+final class AcpClient {
+  /// Creates an [AcpClient] backed by raw stdio byte streams.
+  factory AcpClient.fromByteStreams({
+    required Stream<List<int>> incomingBytes,
+    required StreamSink<List<int>> outgoingSink,
+    PermissionRequestHandler? onPermissionRequest,
+    DateTime Function()? clock,
+  }) => AcpClient(
+    peer: JsonRpcPeer.fromByteStreams(
+      incomingBytes: incomingBytes,
+      outgoingSink: outgoingSink,
+      clock: clock,
+    ),
+    onPermissionRequest: onPermissionRequest,
+  );
+
+  /// Creates an [AcpClient] over an existing [JsonRpcPeer].
+  AcpClient({required this._peer, this._onPermissionRequest}) {
+    _peer.registerRequestHandler(
+      'session/request_permission',
+      _handlePermissionRequest,
+    );
+    _notificationSub = _peer.notifications.listen(
+      _handleNotification,
+      onDone: () {
+        if (!_updates.isClosed) {
+          unawaited(_updates.close());
+        }
+      },
+    );
+  }
+
+  final JsonRpcPeer _peer;
+  PermissionRequestHandler? _onPermissionRequest;
+  final StreamController<SessionUpdateEvent> _updates =
+      StreamController<SessionUpdateEvent>.broadcast();
+  final StreamController<AcpTransportException> _parseErrors =
+      StreamController<AcpTransportException>.broadcast();
+  late final StreamSubscription<JsonRpcNotification> _notificationSub;
+
+  /// Stream of typed `session/update` notifications from the agent.
+  Stream<SessionUpdateEvent> get updates => _updates.stream;
+
+  /// Stream of raw incoming and outgoing NDJSON lines.
+  Stream<AcpWireLogEntry> get wireLogs => _peer.wireLogs;
+
+  /// Stream of non-fatal transport or notification parsing errors.
+  Stream<AcpTransportException> get protocolErrors =>
+      _StreamGroup.merge([_peer.protocolErrors, _parseErrors.stream]);
+
+  /// Completes when the underlying transport disconnects or [close] is called.
+  Future<void> get done => _peer.done;
+
+  /// Whether the underlying peer is closed.
+  bool get isClosed => _peer.isClosed;
+
+  /// Sets or replaces the handler for incoming `session/request_permission` calls.
+  set onPermissionRequest(PermissionRequestHandler? handler) {
+    _onPermissionRequest = handler;
+  }
+
+  /// Performs the initial ACP capability negotiation (`initialize`).
+  Future<InitializeResult> initialize({
+    int protocolVersion = acpProtocolVersion,
+    ClientCapabilities clientCapabilities = const ClientCapabilities(),
+    ClientInfo? clientInfo,
+  }) async {
+    final raw = await _peer.sendRequest(
+      'initialize',
+      InitializeParams(
+        protocolVersion: protocolVersion,
+        clientCapabilities: clientCapabilities,
+        clientInfo: clientInfo,
+      ).toJson(),
+    );
+    return InitializeResult.fromJson(raw);
+  }
+
+  /// Triggers an agent-offered authentication method (`authenticate`).
+  Future<void> authenticate({required String methodId}) async {
+    await _peer.sendRequest('authenticate', <String, Object?>{
+      'methodId': methodId,
+    });
+  }
+
+  /// Starts a new session in [cwd] (`session/new`).
+  Future<SessionNewResult> newSession({
+    required String cwd,
+    List<Map<String, Object?>> mcpServers = const [],
+  }) async {
+    final raw = await _peer.sendRequest(
+      'session/new',
+      SessionNewParams(cwd: cwd, mcpServers: mcpServers).toJson(),
+    );
+    return SessionNewResult.fromJson(raw);
+  }
+
+  /// Sends a prompt turn to [sessionId] (`session/prompt`).
+  Future<SessionPromptResult> prompt({
+    required String sessionId,
+    required List<ContentBlock> prompt,
+  }) async {
+    final raw = await _peer.sendRequest('session/prompt', <String, Object?>{
+      'sessionId': sessionId,
+      'prompt': prompt.map((block) => block.toJson()).toList(growable: false),
+    });
+    return SessionPromptResult.fromJson(raw);
+  }
+
+  /// Requests cooperative cancellation of the active turn (`session/cancel`).
+  void cancel({required String sessionId}) {
+    _peer.sendNotification('session/cancel', <String, Object?>{
+      'sessionId': sessionId,
+    });
+  }
+
+  /// Updates a session configuration option (`session/set_config_option`).
+  Future<SetConfigOptionResult> setConfigOption({
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    final raw = await _peer.sendRequest(
+      'session/set_config_option',
+      <String, Object?>{
+        'sessionId': sessionId,
+        'configId': configId,
+        'value': value,
+      },
+    );
+    return SetConfigOptionResult.fromJson(raw);
+  }
+
+  /// Sets the model using the legacy `session/set_model` method for agents that
+  /// advertise `models` without `configOptions`.
+  Future<void> setModel({
+    required String sessionId,
+    required String modelId,
+  }) async {
+    await _peer.sendRequest('session/set_model', <String, Object?>{
+      'sessionId': sessionId,
+      'modelId': modelId,
+    });
+  }
+
+  /// Sets the execution mode using `session/set_mode`.
+  Future<void> setMode({
+    required String sessionId,
+    required String modeId,
+  }) async {
+    await _peer.sendRequest('session/set_mode', <String, Object?>{
+      'sessionId': sessionId,
+      'modeId': modeId,
+    });
+  }
+
+  void _handleNotification(JsonRpcNotification notification) {
+    if (notification.method != 'session/update') return;
+    final params = notification.params;
+    if (params == null) {
+      _emitParseError(
+        const AcpTransportException(
+          'Received session/update with null params.',
+        ),
+      );
+      return;
+    }
+    try {
+      final event = SessionUpdateEvent.fromJson(params);
+      if (!_updates.isClosed) {
+        _updates.add(event);
+      }
+    } on FormatException catch (error) {
+      _emitParseError(
+        AcpTransportException(
+          'Failed to parse session/update: ${error.message}',
+          cause: error,
+        ),
+      );
+    }
+  }
+
+  Future<Map<String, Object?>> _handlePermissionRequest(
+    JsonRpcIncomingRequest request,
+  ) async {
+    final params = request.params;
+    if (params == null) {
+      throw const JsonRpcError(
+        code: AcpErrorCodes.invalidParams,
+        message: 'Missing params for session/request_permission.',
+      );
+    }
+    final parsed = PermissionRequest.fromJson(params);
+    final handler = _onPermissionRequest;
+    if (handler == null) {
+      return const PermissionCancelled().toResponseJson();
+    }
+    final outcome = await handler(parsed);
+    return outcome.toResponseJson();
+  }
+
+  void _emitParseError(AcpTransportException error) {
+    if (!_parseErrors.isClosed) {
+      _parseErrors.add(error);
+    }
+  }
+
+  /// Closes the ACP client and underlying JSON-RPC peer.
+  Future<void> close() async {
+    await _notificationSub.cancel();
+    await _peer.close();
+    if (!_updates.isClosed) await _updates.close();
+    if (!_parseErrors.isClosed) await _parseErrors.close();
+  }
+}
+
+/// Minimal dependency-free broadcast stream merger.
+abstract final class _StreamGroup {
+  static Stream<T> merge<T>(List<Stream<T>> streams) {
+    late final StreamController<T> controller;
+    final subscriptions = <StreamSubscription<T>>[];
+
+    controller = StreamController<T>.broadcast(
+      onListen: () {
+        var remaining = streams.length;
+        for (final stream in streams) {
+          subscriptions.add(
+            stream.listen(
+              controller.add,
+              onError: controller.addError,
+              onDone: () {
+                remaining--;
+                if (remaining == 0 && !controller.isClosed) {
+                  unawaited(controller.close());
+                }
+              },
+            ),
+          );
+        }
+      },
+      onCancel: () async {
+        for (final sub in subscriptions) {
+          await sub.cancel();
+        }
+        subscriptions.clear();
+      },
+    );
+    return controller.stream;
+  }
+}
