@@ -3,6 +3,7 @@
 A native, cross-platform desktop client for ACP (Agent Client Protocol) coding agents, with 3D desktop pet plugins. Google Antigravity (`agy acp`) is the first supported agent; any ACP-compatible agent can plug in.
 
 > **Status:** Early skeleton, no app code yet.
+> See [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
 
 ## Architecture
 
