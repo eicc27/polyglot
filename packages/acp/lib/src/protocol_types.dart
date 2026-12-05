@@ -709,6 +709,12 @@ final class PermissionOption {
   final String optionId;
   final String name;
   final String kind;
+
+  /// Whether this option grants permission (`allow_once`, `allow_always`, ...).
+  bool get isAllow => kind.startsWith('allow');
+
+  /// Whether this option denies permission (`reject_once`, `reject_always`, ...).
+  bool get isReject => kind.startsWith('reject') || kind.startsWith('deny');
 }
 
 /// Incoming `session/request_permission` payload from an agent.
@@ -746,8 +752,65 @@ final class PermissionRequest {
   final List<PermissionOption> options;
 
   String? get toolCallId => optionalString(toolCall, 'toolCallId');
+  String? get toolName => optionalString(toolCall, 'name');
   String? get title => optionalString(toolCall, 'title');
   String? get kind => optionalString(toolCall, 'kind');
+  Object? get rawInput => toolCall['rawInput'] ?? toolCall['args'];
+
+  /// Best shell command string extracted from [rawInput] when executing commands.
+  String? get commandPreview {
+    final input = rawInput;
+    if (input is Map<Object?, Object?>) {
+      for (final key in const [
+        'CommandLine',
+        'commandLine',
+        'command',
+        'cmd',
+        'script',
+      ]) {
+        final value = input[key];
+        if (value is String && value.trim().isNotEmpty) {
+          return value.trim();
+        }
+      }
+    }
+    return null;
+  }
+
+  /// First allow-kind option (`allow_once` preferred over `allow_always`).
+  PermissionOption? get primaryAllowOption {
+    for (final opt in options) {
+      if (opt.kind == 'allow_once') return opt;
+    }
+    for (final opt in options) {
+      if (opt.isAllow) return opt;
+    }
+    return null;
+  }
+
+  /// Persistent/scoped allow option (`allow_always` preferred, or a second
+  /// allow option distinct from [primaryAllowOption]).
+  PermissionOption? get primaryAllowAlwaysOption {
+    for (final opt in options) {
+      if (opt.kind == 'allow_always') return opt;
+    }
+    final primaryId = primaryAllowOption?.optionId;
+    for (final opt in options) {
+      if (opt.isAllow && opt.optionId != primaryId) return opt;
+    }
+    return null;
+  }
+
+  /// First reject-kind option (`reject_once` preferred).
+  PermissionOption? get primaryRejectOption {
+    for (final opt in options) {
+      if (opt.kind == 'reject_once') return opt;
+    }
+    for (final opt in options) {
+      if (opt.isReject) return opt;
+    }
+    return null;
+  }
 }
 
 /// Response outcome sent back for `session/request_permission`.

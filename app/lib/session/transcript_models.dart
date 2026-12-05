@@ -1,10 +1,65 @@
+import 'dart:io';
+
 import 'package:acp/acp.dart';
+import 'package:path/path.dart' as p;
 
 import '../agents/agent_connection.dart';
 import 'agent_state_event.dart';
 
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
+
+/// Normalizes ACP file paths across platforms (strips leading `/C:/` drive
+/// prefixes emitted by some Windows agents and normalizes separators).
+String normalizeAcpPath(String raw) {
+  var cleaned = raw.trim();
+  if (cleaned.startsWith('file://')) {
+    cleaned = Uri.tryParse(cleaned)?.toFilePath() ?? cleaned;
+  }
+  if (RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(cleaned)) {
+    cleaned = cleaned.substring(1);
+  }
+  return cleaned.replaceAll('\\', '/');
+}
+
+/// Computes a display path relative to [workspacePath] when possible.
+String displayRelativePath(String rawPath, String workspacePath) {
+  final normPath = normalizeAcpPath(rawPath);
+  final normWs = normalizeAcpPath(workspacePath).replaceFirst(RegExp(r'/$'), '');
+  final comparePath = Platform.isWindows ? normPath.toLowerCase() : normPath;
+  final compareWs = Platform.isWindows ? normWs.toLowerCase() : normWs;
+  if (compareWs.isNotEmpty && comparePath.startsWith('$compareWs/')) {
+    return normPath.substring(normWs.length + 1);
+  }
+  return normPath;
+}
+
+/// Counts added and removed lines in a single-hunk diff replacement.
+(int added, int removed) countDiffLineDelta(String? oldText, String newText) {
+  final oldLines = (oldText == null || oldText.isEmpty)
+      ? const <String>[]
+      : oldText.split('\n');
+  final newLines = newText.isEmpty ? const <String>[] : newText.split('\n');
+  if (oldLines.isEmpty) return (newLines.length, 0);
+  if (newLines.isEmpty) return (0, oldLines.length);
+
+  var prefix = 0;
+  while (prefix < oldLines.length &&
+      prefix < newLines.length &&
+      oldLines[prefix] == newLines[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (suffix < oldLines.length - prefix &&
+      suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] ==
+          newLines[newLines.length - 1 - suffix]) {
+    suffix++;
+  }
+  final removed = (oldLines.length - prefix - suffix).clamp(0, oldLines.length);
+  final added = (newLines.length - prefix - suffix).clamp(0, newLines.length);
+  return (added, removed);
+}
 
 /// Immutable document-style transcript item rendered in the session view.
 sealed class TranscriptEntry {
@@ -81,7 +136,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
       );
 }
 
-/// Tool invocation row tracked in the transcript (expanded UI in M2).
+/// Tool invocation row tracked in the transcript (expandable in M2).
 final class ToolCallEntry extends TranscriptEntry {
   const ToolCallEntry({
     required super.id,
@@ -105,6 +160,82 @@ final class ToolCallEntry extends TranscriptEntry {
   final Object? rawInput;
   final Object? rawOutput;
 
+  /// All diff payloads attached to this tool call.
+  List<ToolCallDiffContent> get diffs =>
+      content.whereType<ToolCallDiffContent>().toList(growable: false);
+
+  /// All terminal content payloads attached to this tool call.
+  List<ToolCallTerminalContent> get terminals =>
+      content.whereType<ToolCallTerminalContent>().toList(growable: false);
+
+  bool get hasDiff => diffs.isNotEmpty;
+
+  bool get isExecuteKind =>
+      kind == 'execute' || terminals.isNotEmpty || commandPreview != null;
+
+  bool get isEditKind => kind == 'edit' || kind == 'delete' || hasDiff;
+
+  /// Total lines added / removed across all diffs on this tool call.
+  (int added, int removed) get diffDelta {
+    var added = 0;
+    var removed = 0;
+    for (final diff in diffs) {
+      final (a, r) = countDiffLineDelta(diff.oldText, diff.newText);
+      added += a;
+      removed += r;
+    }
+    return (added, removed);
+  }
+
+  /// Extracts shell command text from [rawInput] or [terminals], if any.
+  String? get commandPreview {
+    for (final t in terminals) {
+      if (t.command != null && t.command!.trim().isNotEmpty) {
+        return t.command!.trim();
+      }
+    }
+    final input = rawInput;
+    if (input is Map<Object?, Object?>) {
+      for (final key in const [
+        'CommandLine',
+        'commandLine',
+        'command',
+        'cmd',
+        'script',
+      ]) {
+        final v = input[key];
+        if (v is String && v.trim().isNotEmpty) return v.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Combined text or terminal output attached to this tool call.
+  String? get outputText {
+    final parts = <String>[];
+    for (final item in content) {
+      switch (item) {
+        case ToolCallTerminalContent(:final output?) when output.isNotEmpty:
+          parts.add(output);
+        case ToolCallBlockContent(block: TextContent(:final text))
+            when text.isNotEmpty:
+          parts.add(text);
+        default:
+          break;
+      }
+    }
+    if (parts.isNotEmpty) return parts.join('\n');
+    final raw = rawOutput;
+    if (raw is String && raw.trim().isNotEmpty) return raw;
+    if (raw is Map<Object?, Object?>) {
+      for (final key in const ['output', 'stdout', 'stderr', 'text']) {
+        final v = raw[key];
+        if (v is String && v.trim().isNotEmpty) return v;
+      }
+    }
+    return null;
+  }
+
   ToolCallEntry copyWith({
     String? title,
     String? kind,
@@ -127,6 +258,88 @@ final class ToolCallEntry extends TranscriptEntry {
     rawInput: updateRawInput ? rawInput : this.rawInput,
     rawOutput: updateRawOutput ? rawOutput : this.rawOutput,
   );
+}
+
+/// Diff entry surfaced in the Review tab and expandable tool rows.
+final class SessionDiffEntry {
+  const SessionDiffEntry({
+    required this.id,
+    required this.toolCallId,
+    required this.path,
+    required this.displayPath,
+    required this.newText,
+    required this.status,
+    required this.addedLines,
+    required this.removedLines,
+    this.oldText,
+  });
+
+  final String id;
+  final String toolCallId;
+  final String path;
+  final String displayPath;
+  final String? oldText;
+  final String newText;
+  final ToolCallStatus status;
+  final int addedLines;
+  final int removedLines;
+
+  bool get isPending =>
+      status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
+
+  String get fileName {
+    final base = p.posix.basename(normalizeAcpPath(path));
+    return base.isNotEmpty ? base : displayPath;
+  }
+}
+
+/// Deduplicated file touched during a session (surfaced in the Changes tab).
+final class SessionFileChange {
+  const SessionFileChange({
+    required this.path,
+    required this.displayPath,
+    required this.status,
+    required this.kind,
+    required this.addedLines,
+    required this.removedLines,
+    required this.hasDiff,
+    this.latestToolCallId,
+  });
+
+  final String path;
+  final String displayPath;
+  final ToolCallStatus status;
+  final String kind;
+  final int addedLines;
+  final int removedLines;
+  final bool hasDiff;
+  final String? latestToolCallId;
+
+  bool get isPending =>
+      status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
+
+  String get fileName {
+    final base = p.posix.basename(normalizeAcpPath(path));
+    return base.isNotEmpty ? base : displayPath;
+  }
+}
+
+/// Aggregated plan step progress for the Title Bar pill and Plan tab.
+final class PlanProgress {
+  const PlanProgress({
+    required this.completed,
+    required this.inProgress,
+    required this.total,
+  });
+
+  final int completed;
+  final int inProgress;
+  final int total;
+
+  bool get isEmpty => total == 0;
+  bool get isNotEmpty => total > 0;
+  bool get hasActiveWork => inProgress > 0;
+  double get fraction => total == 0 ? 0.0 : (completed / total).clamp(0.0, 1.0);
 }
 
 /// Pending permission request awaiting user approval/rejection.
@@ -234,6 +447,178 @@ final class SessionSnapshot {
     return null;
   }
 
+  /// Display label for the active thinking effort level, if offered.
+  String? get currentThoughtLevelLabel {
+    final opt = thoughtLevelConfigOption;
+    if (opt == null || opt.options.isEmpty) return null;
+    return opt.currentLabel;
+  }
+
+  /// Active execution mode ID (`default`, `plan`, `auto`, `accept-edits`, ...).
+  String? get currentModeId {
+    final opt = modeConfigOption;
+    if (opt != null && opt.currentValue.isNotEmpty) {
+      return opt.currentValue;
+    }
+    return modes?.currentModeId;
+  }
+
+  /// Display label for the active execution mode, if offered.
+  String? get currentModeLabel {
+    final opt = modeConfigOption;
+    if (opt != null && opt.currentValue.isNotEmpty) {
+      return opt.currentLabel;
+    }
+    final legacy = modes;
+    if (legacy != null) {
+      for (final mode in legacy.availableModes) {
+        if (mode.id == legacy.currentModeId) return mode.name;
+      }
+      return legacy.currentModeId;
+    }
+    return null;
+  }
+
+  /// Unified selectable modes list (modern `configOptions` preferred over legacy).
+  List<ModeInfo> get availableModes {
+    final opt = modeConfigOption;
+    if (opt != null && opt.options.isNotEmpty) {
+      return [
+        for (final choice in opt.options)
+          ModeInfo(
+            id: choice.value,
+            name: choice.name,
+            description: choice.description,
+          ),
+      ];
+    }
+    return modes?.availableModes ?? const [];
+  }
+
+  /// Summary progress of [plan] entries for the Title Bar pill & Plan tab.
+  PlanProgress get planProgress {
+    var completed = 0;
+    var inProgress = 0;
+    for (final entry in plan) {
+      if (entry.status == 'completed' || entry.status == 'done') {
+        completed++;
+      } else if (entry.status == 'in_progress') {
+        inProgress++;
+      }
+    }
+    return PlanProgress(
+      completed: completed,
+      inProgress: inProgress,
+      total: plan.length,
+    );
+  }
+
+  /// All file diffs across tool calls and any pending permission request.
+  List<SessionDiffEntry> get allDiffs {
+    final result = <SessionDiffEntry>[];
+    final seenToolCalls = <String>{};
+    for (final entry in entries) {
+      if (entry is! ToolCallEntry) continue;
+      final diffs = entry.diffs;
+      if (diffs.isEmpty) continue;
+      seenToolCalls.add(entry.toolCallId);
+      for (var i = 0; i < diffs.length; i++) {
+        final d = diffs[i];
+        final norm = normalizeAcpPath(d.path);
+        final (added, removed) = countDiffLineDelta(d.oldText, d.newText);
+        result.add(
+          SessionDiffEntry(
+            id: '${entry.toolCallId}-diff-$i',
+            toolCallId: entry.toolCallId,
+            path: norm,
+            displayPath: displayRelativePath(norm, workspacePath),
+            oldText: d.oldText,
+            newText: d.newText,
+            status: entry.status,
+            addedLines: added,
+            removedLines: removed,
+          ),
+        );
+      }
+    }
+
+    // Also include pending permission diffs if not yet present in tool calls.
+    final pending = pendingPermission?.request;
+    if (pending != null) {
+      final tcId = pending.toolCallId ?? 'pending-permission';
+      if (!seenToolCalls.contains(tcId)) {
+        final pDiffs = pending.diffs;
+        for (var i = 0; i < pDiffs.length; i++) {
+          final d = pDiffs[i];
+          final norm = normalizeAcpPath(d.path);
+          final (added, removed) = countDiffLineDelta(d.oldText, d.newText);
+          result.add(
+            SessionDiffEntry(
+              id: '$tcId-diff-$i',
+              toolCallId: tcId,
+              path: norm,
+              displayPath: displayRelativePath(norm, workspacePath),
+              oldText: d.oldText,
+              newText: d.newText,
+              status: ToolCallStatus.pending,
+              addedLines: added,
+              removedLines: removed,
+            ),
+          );
+        }
+      }
+    }
+    return List<SessionDiffEntry>.unmodifiable(result);
+  }
+
+  /// Deduplicated files modified or targeted by edit/delete tool calls in this session.
+  List<SessionFileChange> get touchedFiles {
+    final byKey = <String, _MutableFileChange>{};
+    for (final entry in entries) {
+      if (entry is! ToolCallEntry || !entry.isEditKind) continue;
+      final paths = <String>{
+        for (final d in entry.diffs) normalizeAcpPath(d.path),
+        for (final loc in entry.locations) normalizeAcpPath(loc.path),
+      };
+      for (final path in paths) {
+        if (path.isEmpty) continue;
+        final key = Platform.isWindows ? path.toLowerCase() : path;
+        final acc = byKey.putIfAbsent(
+          key,
+          () => _MutableFileChange(
+            path: path,
+            displayPath: displayRelativePath(path, workspacePath),
+            kind: entry.kind ?? 'edit',
+          ),
+        );
+        acc.status = entry.status;
+        acc.latestToolCallId = entry.toolCallId;
+        for (final d in entry.diffs) {
+          if (normalizeAcpPath(d.path).toLowerCase() == path.toLowerCase()) {
+            final (a, r) = countDiffLineDelta(d.oldText, d.newText);
+            acc.added += a;
+            acc.removed += r;
+            acc.hasDiff = true;
+          }
+        }
+      }
+    }
+    return byKey.values
+        .map(
+          (item) => SessionFileChange(
+            path: item.path,
+            displayPath: item.displayPath,
+            status: item.status,
+            kind: item.kind,
+            addedLines: item.added,
+            removedLines: item.removed,
+            hasDiff: item.hasDiff,
+            latestToolCallId: item.latestToolCallId,
+          ),
+        )
+        .toList(growable: false);
+  }
+
   ConfigOption? _findConfigOption(String categoryOrId) {
     for (final option in configOptions) {
       if (option.category == categoryOrId || option.id == categoryOrId) {
@@ -281,4 +666,21 @@ final class SessionSnapshot {
     lastStopReason: lastStopReason ?? this.lastStopReason,
     error: clearError ? null : (error ?? this.error),
   );
+}
+
+final class _MutableFileChange {
+  _MutableFileChange({
+    required this.path,
+    required this.displayPath,
+    required this.kind,
+  });
+
+  final String path;
+  final String displayPath;
+  final String kind;
+  ToolCallStatus status = ToolCallStatus.pending;
+  int added = 0;
+  int removed = 0;
+  bool hasDiff = false;
+  String? latestToolCallId;
 }

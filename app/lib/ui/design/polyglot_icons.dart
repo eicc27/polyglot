@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'glow_layer.dart';
+
 /// Semantic icon registry (centralized now so M5 custom icon packs swap cleanly).
 abstract final class PolyglotIcons {
   static const IconData sidebar = Icons.view_sidebar_outlined;
@@ -22,6 +24,16 @@ abstract final class PolyglotIcons {
   static const IconData refresh = Icons.refresh_rounded;
   static const IconData clear = Icons.delete_sweep_outlined;
   static const IconData spark = Icons.auto_awesome_outlined;
+  static const IconData shield = Icons.verified_user_outlined;
+  static const IconData diff = Icons.difference_outlined;
+  static const IconData plan = Icons.checklist_rounded;
+  static const IconData changes = Icons.description_outlined;
+  static const IconData openInNew = Icons.open_in_new_rounded;
+  static const IconData folderOpen = Icons.folder_open_rounded;
+  static const IconData edit = Icons.edit_outlined;
+  static const IconData read = Icons.visibility_outlined;
+  static const IconData mode = Icons.layers_outlined;
+  static const IconData wrapText = Icons.wrap_text_rounded;
 }
 
 /// Signature Aerospace Supernova-Compass emblem (vector CustomPainter, sharp at any DPI).
@@ -105,18 +117,33 @@ final class _SupernovaCompassPainter extends CustomPainter {
       oldDelegate.goldColor != goldColor;
 }
 
-/// Crisp 4-point Kapton-gold star marker used for collapsible Thought rows.
+/// Crisp 4-point Kapton-gold star marker used for collapsible Thought rows,
+/// carrying a soft pinpoint starlight bloom when the Glow Layer is enabled.
 final class CelestialStarMark extends StatelessWidget {
-  const CelestialStarMark({super.key, required this.color, this.size = 12});
+  const CelestialStarMark({
+    super.key,
+    required this.color,
+    this.size = 12,
+    this.glow = true,
+  });
 
   final Color color;
   final double size;
+  final bool glow;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    width: size,
-    height: size,
-    child: CustomPaint(painter: _Star4Painter(color)),
+  Widget build(BuildContext context) => PolyglotGlowLayer(
+    color: color,
+    active: glow,
+    style: PolyglotGlowStyle.pinpoint,
+    radius: size * 0.72,
+    darkOpacity: 0.28,
+    lightOpacity: 0.16,
+    child: SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _Star4Painter(color)),
+    ),
   );
 }
 

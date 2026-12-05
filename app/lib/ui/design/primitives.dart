@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'glow_layer.dart';
 import 'polyglot_theme.dart';
 
 /// Compact hoverable icon button matching Polyglot's quiet desktop chrome.
@@ -197,18 +198,21 @@ final class KbdBadge extends StatelessWidget {
   }
 }
 
-/// Crisp status indicator dot with optional gentle pulse when active.
+/// Crisp status indicator dot with optional gentle pulse and delicate
+/// toggleable pinpoint glow when the Glow Layer is enabled.
 final class StatusDot extends StatefulWidget {
   const StatusDot({
     super.key,
     required this.color,
     this.size = 6.5,
     this.pulsing = false,
+    this.glow = true,
   });
 
   final Color color;
   final double size;
   final bool pulsing;
+  final bool glow;
 
   @override
   State<StatusDot> createState() => _StatusDotState();
@@ -250,22 +254,28 @@ final class _StatusDotState extends State<StatusDot>
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final coreDot = Container(
+      width: widget.size,
+      height: widget.size,
+      decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
+    );
+    final dotWithGlow = PolyglotGlowLayer(
+      color: widget.color,
+      active: widget.glow,
+      style: PolyglotGlowStyle.pinpoint,
+      radius: widget.size * 1.15,
+      darkOpacity: 0.30,
+      lightOpacity: 0.17,
+      child: coreDot,
+    );
     if (!widget.pulsing || reduceMotion) {
-      return Container(
-        width: widget.size,
-        height: widget.size,
-        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
-      );
+      return dotWithGlow;
     }
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) =>
           Opacity(opacity: 0.4 + (_controller.value * 0.6), child: child),
-      child: Container(
-        width: widget.size,
-        height: widget.size,
-        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
-      ),
+      child: dotWithGlow,
     );
   }
 }

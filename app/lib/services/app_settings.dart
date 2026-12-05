@@ -27,9 +27,19 @@ final class AppSettings {
     this.themePreference = ThemePreference.system,
     this.recentWorkspaces = const [],
     this.hasCompletedFirstRun = false,
+    this.preferredModelId,
+    this.preferredThoughtLevel,
+    this.preferredModeId,
+    this.glowEffectsEnabled = true,
+    this.fileIconThemeId = defaultFileIconThemeId,
+    this.sidebarWidth = defaultSidebarWidth,
+    this.contextPanelWidth = defaultContextPanelWidth,
   });
 
   static const String defaultAccentColorId = 'supernova';
+  static const String defaultFileIconThemeId = 'catppuccin';
+  static const double defaultSidebarWidth = 236;
+  static const double defaultContextPanelWidth = 420;
 
   factory AppSettings.fromJson(Map<String, Object?> json) {
     final execPaths = <String, String>{};
@@ -55,6 +65,13 @@ final class AppSettings {
     final accent = json['accentColorId'];
     final theme = json['themePreference'];
     final firstRun = json['hasCompletedFirstRun'];
+    final prefModel = json['preferredModelId'];
+    final prefThought = json['preferredThoughtLevel'];
+    final prefMode = json['preferredModeId'];
+    final glowEnabled = json['glowEffectsEnabled'];
+    final iconTheme = json['fileIconThemeId'];
+    final rawSidebarWidth = json['sidebarWidth'];
+    final rawContextWidth = json['contextPanelWidth'];
 
     return AppSettings(
       agentExecutablePaths: Map<String, String>.unmodifiable(execPaths),
@@ -67,6 +84,26 @@ final class AppSettings {
       themePreference: ThemePreference.fromWire(theme is String ? theme : null),
       recentWorkspaces: List<String>.unmodifiable(recents),
       hasCompletedFirstRun: firstRun is bool ? firstRun : false,
+      preferredModelId: prefModel is String && prefModel.trim().isNotEmpty
+          ? prefModel.trim()
+          : null,
+      preferredThoughtLevel:
+          prefThought is String && prefThought.trim().isNotEmpty
+          ? prefThought.trim()
+          : null,
+      preferredModeId: prefMode is String && prefMode.trim().isNotEmpty
+          ? prefMode.trim()
+          : null,
+      glowEffectsEnabled: glowEnabled is bool ? glowEnabled : true,
+      fileIconThemeId: iconTheme is String && iconTheme.trim().isNotEmpty
+          ? iconTheme.trim()
+          : defaultFileIconThemeId,
+      sidebarWidth: rawSidebarWidth is num
+          ? rawSidebarWidth.toDouble().clamp(180.0, 420.0)
+          : defaultSidebarWidth,
+      contextPanelWidth: rawContextWidth is num
+          ? rawContextWidth.toDouble().clamp(280.0, 1200.0)
+          : defaultContextPanelWidth,
     );
   }
 
@@ -88,6 +125,27 @@ final class AppSettings {
   /// Whether the first-run Agents card has been dismissed/completed.
   final bool hasCompletedFirstRun;
 
+  /// Last model chosen by the user, re-applied on new sessions when supported.
+  final String? preferredModelId;
+
+  /// Last thinking effort chosen by the user (e.g. `low`, `medium`, `high`, `xhigh`).
+  final String? preferredThoughtLevel;
+
+  /// Last execution mode chosen by the user (e.g. `default`, `plan`, `auto`).
+  final String? preferredModeId;
+
+  /// Whether the optional independent Glow Layer renders behind active icons.
+  final bool glowEffectsEnabled;
+
+  /// Selected file icon pack identifier (`catppuccin` or `minimal`).
+  final String fileIconThemeId;
+
+  /// User-adjusted width of the collapsible left sessions sidebar.
+  final double sidebarWidth;
+
+  /// User-adjusted width of the collapsible right context panel (Review/Plan/Changes/Log).
+  final double contextPanelWidth;
+
   /// Returns the configured executable path override for [agentId], if any.
   String? executableOverrideFor(String agentId) =>
       agentExecutablePaths[agentId];
@@ -100,6 +158,13 @@ final class AppSettings {
     ThemePreference? themePreference,
     List<String>? recentWorkspaces,
     bool? hasCompletedFirstRun,
+    String? preferredModelId,
+    String? preferredThoughtLevel,
+    String? preferredModeId,
+    bool? glowEffectsEnabled,
+    String? fileIconThemeId,
+    double? sidebarWidth,
+    double? contextPanelWidth,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -109,6 +174,13 @@ final class AppSettings {
     themePreference: themePreference ?? this.themePreference,
     recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
+    preferredModelId: preferredModelId ?? this.preferredModelId,
+    preferredThoughtLevel: preferredThoughtLevel ?? this.preferredThoughtLevel,
+    preferredModeId: preferredModeId ?? this.preferredModeId,
+    glowEffectsEnabled: glowEffectsEnabled ?? this.glowEffectsEnabled,
+    fileIconThemeId: fileIconThemeId ?? this.fileIconThemeId,
+    sidebarWidth: sidebarWidth ?? this.sidebarWidth,
+    contextPanelWidth: contextPanelWidth ?? this.contextPanelWidth,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -118,6 +190,13 @@ final class AppSettings {
     'themePreference': themePreference.wireValue,
     'recentWorkspaces': recentWorkspaces,
     'hasCompletedFirstRun': hasCompletedFirstRun,
+    'preferredModelId': ?preferredModelId,
+    'preferredThoughtLevel': ?preferredThoughtLevel,
+    'preferredModeId': ?preferredModeId,
+    'glowEffectsEnabled': glowEffectsEnabled,
+    'fileIconThemeId': fileIconThemeId,
+    'sidebarWidth': sidebarWidth,
+    'contextPanelWidth': contextPanelWidth,
   };
 }
 
@@ -195,4 +274,35 @@ final class SettingsService extends ChangeNotifier {
   /// Marks the first-run Agents onboarding card as completed.
   Future<void> markFirstRunCompleted() =>
       update((current) => current.copyWith(hasCompletedFirstRun: true));
+
+  /// Saves the preferred model ID so new sessions reuse it when offered.
+  Future<void> setPreferredModelId(String modelId) =>
+      update((current) => current.copyWith(preferredModelId: modelId));
+
+  /// Saves the preferred thinking effort level so new sessions reuse it.
+  Future<void> setPreferredThoughtLevel(String level) =>
+      update((current) => current.copyWith(preferredThoughtLevel: level));
+
+  /// Saves the preferred execution mode ID so new sessions reuse it.
+  Future<void> setPreferredModeId(String modeId) =>
+      update((current) => current.copyWith(preferredModeId: modeId));
+
+  /// Toggles the optional independent Glow Layer on or off.
+  Future<void> setGlowEffectsEnabled(bool enabled) =>
+      update((current) => current.copyWith(glowEffectsEnabled: enabled));
+
+  /// Selects the active file icon pack (`catppuccin` or `minimal`).
+  Future<void> setFileIconThemeId(String themeId) =>
+      update((current) => current.copyWith(fileIconThemeId: themeId));
+
+  /// Saves the user-resized left sidebar width.
+  Future<void> setSidebarWidth(double width) => update(
+    (current) => current.copyWith(sidebarWidth: width.clamp(180.0, 420.0)),
+  );
+
+  /// Saves the user-resized right context panel width.
+  Future<void> setContextPanelWidth(double width) => update(
+    (current) =>
+        current.copyWith(contextPanelWidth: width.clamp(280.0, 1200.0)),
+  );
 }

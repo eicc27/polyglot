@@ -5,12 +5,15 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../infra/desktop_window.dart';
 import '../../services/command_registry.dart';
+import '../../session/transcript_models.dart';
+import '../design/glow_layer.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 
-/// Custom integrated `40px` desktop title bar with native caption controls
-/// and mathematically centered window title.
+/// Custom integrated `40px` desktop title bar with native caption controls,
+/// quiet immutable workspace breadcrumb, border-diet pills, and mathematically
+/// centered window title.
 final class PolyglotTitleBar extends StatelessWidget {
   const PolyglotTitleBar({
     super.key,
@@ -21,9 +24,12 @@ final class PolyglotTitleBar extends StatelessWidget {
     required this.onToggleSidebar,
     required this.onToggleContextPanel,
     required this.onOpenPalette,
+    this.workspaceLabel,
     this.sessionTitle,
     this.statusColor,
     this.isBusy = false,
+    this.planProgress,
+    this.onOpenPlan,
   });
 
   static const double height = 40;
@@ -35,14 +41,20 @@ final class PolyglotTitleBar extends StatelessWidget {
   final VoidCallback onToggleSidebar;
   final VoidCallback onToggleContextPanel;
   final VoidCallback onOpenPalette;
+
+  /// Quiet read-only workspace folder name shown alongside active session title.
+  final String? workspaceLabel;
   final String? sessionTitle;
   final Color? statusColor;
   final bool isBusy;
+  final PlanProgress? planProgress;
+  final VoidCallback? onOpenPlan;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final brightness = Theme.of(context).brightness;
+    final isFocused = PolyglotWindowScope.isFocusedOf(context);
     final isMac = !Platform.isWindows && Platform.isMacOS;
     final showWindowsCaptions = DesktopWindow.isSupported && !isMac;
 
@@ -50,22 +62,31 @@ final class PolyglotTitleBar extends StatelessWidget {
       height: PolyglotTitleBar.height,
       decoration: BoxDecoration(
         color: colors.bgSubtle,
-        border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+        border: Border(
+          bottom: BorderSide(
+            color: colors.borderSubtle.withValues(alpha: 0.42),
+          ),
+        ),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final rightRailWidth = showWindowsCaptions ? 270.0 : 136.0;
+          final hasPlanPill =
+              planProgress != null &&
+              planProgress!.isNotEmpty &&
+              onOpenPlan != null;
+          final rightRailWidth =
+              (showWindowsCaptions ? 270.0 : 136.0) +
+              (hasPlanPill ? 92.0 : 0.0);
           final leftRailWidth = isMac ? 124.0 : 64.0;
-          final symmetricClearance =
-              rightRailWidth > leftRailWidth ? rightRailWidth : leftRailWidth;
+          final symmetricClearance = rightRailWidth > leftRailWidth
+              ? rightRailWidth
+              : leftRailWidth;
           final canTrueCenter =
               constraints.maxWidth - (symmetricClearance * 2) >= 140;
 
           return Stack(
             fit: StackFit.expand,
             children: [
-              // Entire background is draggable, supports double-click maximize
-              // and Windows system menu on right-click.
               Positioned.fill(
                 child: DragToMoveArea(
                   window: DesktopWindow.current,
@@ -79,13 +100,18 @@ final class PolyglotTitleBar extends StatelessWidget {
                       padding: EdgeInsets.symmetric(
                         horizontal: symmetricClearance,
                       ),
-                      child: Center(child: _buildTitleCenter(colors)),
+                      child: Center(
+                        child: AnimatedOpacity(
+                          opacity: isFocused ? 1.0 : 0.65,
+                          duration: PolyglotMotion.fast(context),
+                          child: _buildTitleCenter(colors),
+                        ),
+                      ),
                     ),
                   ),
                 ),
               Row(
                 children: [
-                  // macOS reserves left clearance for native traffic lights.
                   SizedBox(width: isMac ? 74 : 10),
                   PolyglotIconButton(
                     icon: PolyglotIcons.sidebar,
@@ -101,10 +127,23 @@ final class PolyglotTitleBar extends StatelessWidget {
                       child: IgnorePointer(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Center(child: _buildTitleCenter(colors)),
+                          child: Center(
+                            child: AnimatedOpacity(
+                              opacity: isFocused ? 1.0 : 0.65,
+                              duration: PolyglotMotion.fast(context),
+                              child: _buildTitleCenter(colors),
+                            ),
+                          ),
                         ),
                       ),
                     ),
+                  if (hasPlanPill) ...[
+                    _PlanProgressPill(
+                      progress: planProgress!,
+                      onTap: onOpenPlan!,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   _PalettePillButton(
                     active: isPaletteOpen,
                     onTap: onOpenPalette,
@@ -113,7 +152,7 @@ final class PolyglotTitleBar extends StatelessWidget {
                   PolyglotIconButton(
                     icon: PolyglotIcons.contextPanel,
                     tooltip:
-                        'Toggle Log panel (${DefaultShortcuts.toggleContextPanel.platformLabel})',
+                        'Toggle context panel (${DefaultShortcuts.toggleContextPanel.platformLabel})',
                     active: isContextPanelOpen,
                     onPressed: onToggleContextPanel,
                   ),
@@ -175,12 +214,36 @@ final class PolyglotTitleBar extends StatelessWidget {
         style: PolyglotTypography.heading(colors.textPrimary, size: 14.5),
       );
     }
+    final ws = workspaceLabel;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (statusColor != null) ...[
-          StatusDot(color: statusColor!, size: 7, pulsing: isBusy),
+          StatusDot(color: statusColor!, size: 6.5, pulsing: isBusy),
           const SizedBox(width: 8),
+        ],
+        if (ws != null && ws.isNotEmpty) ...[
+          Text(
+            ws,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.monoBadge(
+              colors.textMuted,
+              size: 11.5,
+              weight: FontWeight.w400,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Text(
+              '/',
+              style: PolyglotTypography.monoBadge(
+                colors.textMuted.withValues(alpha: 0.45),
+                size: 11.5,
+                weight: FontWeight.w400,
+              ),
+            ),
+          ),
         ],
         Flexible(
           child: Text(
@@ -191,6 +254,93 @@ final class PolyglotTitleBar extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+final class _PlanProgressPill extends StatefulWidget {
+  const _PlanProgressPill({required this.progress, required this.onTap});
+
+  final PlanProgress progress;
+  final VoidCallback onTap;
+
+  @override
+  State<_PlanProgressPill> createState() => _PlanProgressPillState();
+}
+
+final class _PlanProgressPillState extends State<_PlanProgressPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final done = widget.progress.completed == widget.progress.total;
+    final accent = done ? colors.statusOk : colors.accentSecondary;
+    final radius = BorderRadius.circular(999);
+
+    return Tooltip(
+      message:
+          'Plan: ${widget.progress.completed} of ${widget.progress.total} completed — click to open Plan',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: done
+                        ? colors.statusOkSubtle
+                        : accent.withValues(
+                            alpha: context.isDark ? 0.14 : 0.13,
+                          ),
+                    borderRadius: radius,
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.textPrimary.withValues(alpha: 0.06),
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (done)
+                      Icon(PolyglotIcons.check, size: 12, color: accent)
+                    else
+                      StatusDot(
+                        color: accent,
+                        size: 5.5,
+                        pulsing: widget.progress.hasActiveWork,
+                      ),
+                    const SizedBox(width: 5.5),
+                    Text(
+                      'plan ${widget.progress.completed}/${widget.progress.total}',
+                      style: PolyglotTypography.monoBadge(accent, size: 10.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -232,13 +382,8 @@ final class _PalettePillButtonState extends State<_PalettePillButton> {
                   decoration: BoxDecoration(
                     color: widget.active
                         ? colors.bgAccentSubtle
-                        : colors.bgCanvas,
+                        : colors.bgElevated.withValues(alpha: 0.72),
                     borderRadius: radius,
-                    border: Border.all(
-                      color: widget.active
-                          ? colors.accentPrimary
-                          : colors.borderSubtle,
-                    ),
                   ),
                 ),
               ),
@@ -251,7 +396,6 @@ final class _PalettePillButtonState extends State<_PalettePillButton> {
                     decoration: BoxDecoration(
                       color: colors.bgHover,
                       borderRadius: radius,
-                      border: Border.all(color: colors.borderStrong),
                     ),
                   ),
                 ),

@@ -330,5 +330,159 @@ void main() {
         await client.close();
       },
     );
+
+    test(
+      'parses recorded edit_file permission request diff, options, and command preview',
+      () {
+        final editReq = PermissionRequest.fromJson(<String, Object?>{
+          'sessionId': 'sess-m2',
+          'toolCall': <String, Object?>{
+            'toolCallId': 'call_1770231510496807735',
+            'name': 'edit_file',
+            'kind': 'edit',
+            'title': 'File hello.txt',
+            'locations': <Object?>[
+              <String, Object?>{'path': 'C:/workspace/hello.txt'},
+            ],
+            'content': <Object?>[
+              <String, Object?>{
+                'type': 'diff',
+                'path': r'C:\workspace\hello.txt',
+                'oldText': 'world',
+                'newText': 'polyglot',
+              },
+            ],
+          },
+          'options': <Object?>[
+            <String, Object?>{
+              'optionId': 'allow',
+              'name': 'Allow',
+              'kind': 'allow_once',
+            },
+            <String, Object?>{
+              'optionId': 'allow_always',
+              'name': 'Allow in workspace',
+              'kind': 'allow_always',
+            },
+            <String, Object?>{
+              'optionId': 'deny',
+              'name': 'Deny',
+              'kind': 'reject_once',
+            },
+          ],
+        });
+
+        expect(editReq.toolName, equals('edit_file'));
+        expect(editReq.primaryAllowOption?.optionId, equals('allow'));
+        expect(
+          editReq.primaryAllowAlwaysOption?.optionId,
+          equals('allow_always'),
+        );
+        expect(editReq.primaryRejectOption?.optionId, equals('deny'));
+        expect(editReq.locations.single.path, equals('C:/workspace/hello.txt'));
+        expect(editReq.primaryDiff?.oldText, equals('world'));
+        expect(editReq.primaryDiff?.newText, equals('polyglot'));
+
+        final cmdReq = PermissionRequest.fromJson(<String, Object?>{
+          'sessionId': 'sess-m2',
+          'toolCall': <String, Object?>{
+            'toolCallId': 'call_cmd',
+            'name': 'run_command',
+            'kind': 'execute',
+            'title': 'echo ok',
+            'rawInput': <String, Object?>{'CommandLine': 'echo ok'},
+          },
+          'options': const <Object?>[],
+        });
+        expect(cmdReq.commandPreview, equals('echo ok'));
+      },
+    );
+
+    test(
+      'parses terminal tool content and dynamic thought_level config options',
+      () async {
+        final termMinimal = ToolCallContent.fromJson(<String, Object?>{
+          'type': 'terminal',
+          'terminalId': 'term-1',
+        });
+        expect(termMinimal, isA<ToolCallTerminalContent>());
+        expect((termMinimal as ToolCallTerminalContent).terminalId, 'term-1');
+
+        final termRich = ToolCallContent.fromJson(<String, Object?>{
+          'type': 'terminal',
+          'terminalId': 'term-2',
+          'command': 'flutter test',
+          'output': '\x1B[32mAll tests passed!\x1B[0m',
+          'exitCode': 0,
+        }) as ToolCallTerminalContent;
+        expect(termRich.command, equals('flutter test'));
+        expect(termRich.output, contains('All tests passed!'));
+        expect(termRich.exitCode, equals(0));
+
+        final incoming = StreamController<String>();
+        final client = AcpClient(
+          peer: JsonRpcPeer(incomingLines: incoming.stream, writeLine: (_) {}),
+        );
+        final fut = client.setConfigOption(
+          sessionId: 'sess-1',
+          configId: 'thought_level',
+          value: 'xhigh',
+        );
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 1,
+            'result': <String, Object?>{
+              'configOptions': <Object?>[
+                <String, Object?>{
+                  'id': 'thought_level',
+                  'name': 'Thinking Level',
+                  'category': 'thought_level',
+                  'type': 'select',
+                  'currentValue': 'xhigh',
+                  'options': <Object?>[
+                    <String, Object?>{'value': 'low', 'name': 'Low'},
+                    <String, Object?>{'value': 'medium', 'name': 'Medium'},
+                    <String, Object?>{'value': 'high', 'name': 'High'},
+                    <String, Object?>{'value': 'xhigh', 'name': 'Extra'},
+                  ],
+                },
+              ],
+            },
+          }),
+        );
+        final res = await fut;
+        expect(res.configOptions.single.currentLabel, equals('Extra'));
+
+        // Recorded live agy acp `update_steps` tool_call payload (name + args/rawInput)
+        final updateSteps =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'call_steps_1',
+                  'name': 'update_steps',
+                  'kind': 'other',
+                  'status': 'completed',
+                  'title': 'Run update_steps',
+                  'args': <String, Object?>{
+                    'steps': <Object?>[
+                      <String, Object?>{
+                        'status': 'done',
+                        'title': 'Say hello',
+                      },
+                      <String, Object?>{
+                        'status': 'in_progress',
+                        'title': 'Edit hello.txt',
+                      },
+                    ],
+                  },
+                })
+                as ToolCallStartUpdate;
+        expect(updateSteps.name, equals('update_steps'));
+        expect(updateSteps.rawInput, isA<Map<Object?, Object?>>());
+
+        await client.close();
+        await incoming.close();
+      },
+    );
   });
 }

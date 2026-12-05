@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
 import '../../agents/agent_detector.dart';
 import '../../agents/agent_profile.dart';
+import '../../infra/desktop_notifier.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/log_buffer.dart';
 import '../../services/app_settings.dart';
@@ -15,6 +18,7 @@ import '../../services/command_registry.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
+import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
@@ -59,10 +63,15 @@ final class _AppShellState extends State<AppShell> {
 
   ListenerId? _windowListenerId;
   bool _isMaximized = false;
+  bool _isWindowFocused = true;
   double _lastShellWidth = 1200;
 
   bool _sidebarOpen = false;
   bool _contextPanelOpen = false;
+  double? _draggingSidebarWidth;
+  double? _draggingContextPanelWidth;
+  ContextPanelTab _contextPanelTab = ContextPanelTab.log;
+  String? _focusedReviewToolCallId;
   bool _paletteOpen = false;
   bool _isDetecting = false;
   AgentDetectionResult? _detection;
@@ -90,6 +99,18 @@ final class _AppShellState extends State<AppShell> {
       final maximized = DesktopWindow.current?.isMaximized ?? false;
       if (maximized != _isMaximized && mounted) {
         setState(() => _isMaximized = maximized);
+      }
+    } else if (event is WindowFocusedEvent) {
+      if (!_isWindowFocused && mounted) {
+        setState(() => _isWindowFocused = true);
+      } else {
+        _isWindowFocused = true;
+      }
+    } else if (event is WindowBlurredEvent) {
+      if (_isWindowFocused && mounted) {
+        setState(() => _isWindowFocused = false);
+      } else {
+        _isWindowFocused = false;
       }
     }
   }
@@ -126,10 +147,72 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'view.toggle_context_panel',
-        title: 'Toggle context panel (Log)',
+        title: 'Toggle context panel',
         category: 'View',
         shortcut: DefaultShortcuts.toggleContextPanel,
         execute: _toggleContextPanel,
+      ),
+      AppCommand(
+        id: 'view.open_review',
+        title: 'Open Review tab (Diffs)',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.review),
+      ),
+      AppCommand(
+        id: 'view.open_plan',
+        title: 'Open Plan tab',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.plan),
+      ),
+      AppCommand(
+        id: 'view.open_changes',
+        title: 'Open Changes tab',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.changes),
+      ),
+      AppCommand(
+        id: 'view.open_log',
+        title: 'Open Log tab',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.log),
+      ),
+      AppCommand(
+        id: 'agent.approve_permission',
+        title: 'Approve pending action (once)',
+        category: 'Agent',
+        shortcut: DefaultShortcuts.approvePermission,
+        isEnabled: () =>
+            widget.sessionManager.activeSession?.state.pendingPermission !=
+            null,
+        execute: _approvePendingPermission,
+      ),
+      AppCommand(
+        id: 'agent.approve_permission_always',
+        title: 'Approve pending action in workspace / always',
+        category: 'Agent',
+        shortcut: DefaultShortcuts.approvePermissionAlways,
+        isEnabled: () =>
+            widget.sessionManager.activeSession?.state.pendingPermission !=
+            null,
+        execute: _approvePendingPermissionAlways,
+      ),
+      AppCommand(
+        id: 'agent.reject_permission',
+        title: 'Reject pending action',
+        category: 'Agent',
+        shortcut: DefaultShortcuts.rejectPermission,
+        isEnabled: () =>
+            widget.sessionManager.activeSession?.state.pendingPermission !=
+            null,
+        execute: _rejectPendingPermission,
+      ),
+      AppCommand(
+        id: 'appearance.toggle_glow',
+        title: 'Toggle Glow Layer (Optional)',
+        category: 'Appearance',
+        execute: () => widget.settingsService.setGlowEffectsEnabled(
+          !widget.settingsService.settings.glowEffectsEnabled,
+        ),
       ),
       AppCommand(
         id: 'composer.focus',
@@ -266,15 +349,92 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _openLogPanel() {
-    if (!_contextPanelOpen) {
-      setState(() {
-        _contextPanelOpen = true;
-        if (_lastShellWidth < _dockBothPanelsMinWidth) {
-          _sidebarOpen = false;
-        }
-      });
+  void _openContextTab(
+    ContextPanelTab tab, {
+    String? focusReviewToolCallId,
+  }) {
+    setState(() {
+      _contextPanelTab = tab;
+      _contextPanelOpen = true;
+      if (focusReviewToolCallId != null) {
+        _focusedReviewToolCallId = focusReviewToolCallId;
+      }
+      if (_lastShellWidth < _dockBothPanelsMinWidth) {
+        _sidebarOpen = false;
+      }
+    });
+  }
+
+  void _openLogPanel() => _openContextTab(ContextPanelTab.log);
+
+  void _openPlanPanel() => _openContextTab(ContextPanelTab.plan);
+
+  void _openDiffInReview(String toolCallId) => _openContextTab(
+    ContextPanelTab.review,
+    focusReviewToolCallId: toolCallId,
+  );
+
+  void _handlePermissionNotification(PermissionRequest request) {
+    if (_isWindowFocused) return;
+    final detail =
+        request.title ??
+        request.commandPreview ??
+        'Agent requires permission to continue';
+    unawaited(
+      DesktopNotifier.notify(
+        title: 'Polyglot — Approval needed',
+        body: detail,
+      ),
+    );
+  }
+
+  void _approvePendingPermission() {
+    final session = widget.sessionManager.activeSession;
+    final pending = session?.state.pendingPermission;
+    if (session == null || pending == null) return;
+    final allow = pending.request.primaryAllowOption;
+    if (allow != null) {
+      session.respondToPermission(PermissionSelected(allow.optionId));
     }
+  }
+
+  void _approvePendingPermissionAlways() {
+    final session = widget.sessionManager.activeSession;
+    final pending = session?.state.pendingPermission;
+    if (session == null || pending == null) return;
+    final allow =
+        pending.request.primaryAllowAlwaysOption ??
+        pending.request.primaryAllowOption;
+    if (allow != null) {
+      session.respondToPermission(PermissionSelected(allow.optionId));
+    }
+  }
+
+  void _rejectPendingPermission() {
+    final session = widget.sessionManager.activeSession;
+    final pending = session?.state.pendingPermission;
+    if (session == null || pending == null) return;
+    final reject = pending.request.primaryRejectOption;
+    if (reject != null) {
+      session.respondToPermission(PermissionSelected(reject.optionId));
+    } else {
+      session.respondToPermission(const PermissionCancelled());
+    }
+  }
+
+  void _selectSessionModel(SessionController session, String modelId) {
+    unawaited(widget.settingsService.setPreferredModelId(modelId));
+    unawaited(session.selectModel(modelId));
+  }
+
+  void _selectSessionThoughtLevel(SessionController session, String level) {
+    unawaited(widget.settingsService.setPreferredThoughtLevel(level));
+    unawaited(session.selectThoughtLevel(level));
+  }
+
+  void _selectSessionMode(SessionController session, String modeId) {
+    unawaited(widget.settingsService.setPreferredModeId(modeId));
+    unawaited(session.selectMode(modeId));
   }
 
   void _focusComposer() {
@@ -322,15 +482,17 @@ final class _AppShellState extends State<AppShell> {
       await widget.workspaceService.selectWorkspace(ws);
     }
 
-    final override = widget.settingsService.settings.executableOverrideFor(
-      widget.defaultProfile.id,
-    );
+    final settings = widget.settingsService.settings;
+    final override = settings.executableOverrideFor(widget.defaultProfile.id);
     final controller = widget.sessionManager.createSession(
       profile: widget.defaultProfile,
       workspacePath: ws,
       executableOverride: override,
-      // M1 does not have the M2 approval bar UI yet; fail safely rather than hanging.
-      autoCancelPermissions: true,
+      autoCancelPermissions: false,
+      preferredModelId: settings.preferredModelId,
+      preferredThoughtLevel: settings.preferredThoughtLevel,
+      preferredModeId: settings.preferredModeId,
+      onPermissionRequested: _handlePermissionNotification,
     );
     await controller.sendPrompt(text);
   }
@@ -362,6 +524,18 @@ final class _AppShellState extends State<AppShell> {
       primary(LogicalKeyboardKey.period): _stopActiveTurn,
       primary(LogicalKeyboardKey.keyL): _focusComposer,
       primary(LogicalKeyboardKey.comma): _openSettings,
+      primary(LogicalKeyboardKey.digit1): () =>
+          _openContextTab(ContextPanelTab.review),
+      primary(LogicalKeyboardKey.digit2): () =>
+          _openContextTab(ContextPanelTab.plan),
+      primary(LogicalKeyboardKey.digit3): () =>
+          _openContextTab(ContextPanelTab.changes),
+      SingleActivator(
+        LogicalKeyboardKey.keyL,
+        meta: isMac,
+        control: !isMac,
+        shift: true,
+      ): () => _openContextTab(ContextPanelTab.log),
     };
   }
 
@@ -383,7 +557,13 @@ final class _AppShellState extends State<AppShell> {
             ]),
             builder: (context, _) {
               final activeSession = widget.sessionManager.activeSession;
-              return Stack(
+              final settings = widget.settingsService.settings;
+              return PolyglotWindowScope(
+                isWindowFocused: _isWindowFocused,
+                glowEnabled: settings.glowEffectsEnabled,
+                fileIconThemeId: settings.fileIconThemeId,
+                accentId: settings.accentColorId,
+                child: Stack(
                 fit: StackFit.expand,
                 children: [
                   Column(
@@ -399,11 +579,48 @@ final class _AppShellState extends State<AppShell> {
                                 (_sidebarOpen &&
                                     _contextPanelOpen &&
                                     width < _dockBothPanelsMinWidth);
-                            final logPanelWidth =
-                                (width - 48).clamp(
-                                  240.0,
-                                  ContextPanel.expandedWidth,
-                                );
+                            const minCenterWidth = 360.0;
+                            final desiredSidebar =
+                                _draggingSidebarWidth ?? settings.sidebarWidth;
+                            final desiredContext =
+                                _draggingContextPanelWidth ??
+                                settings.contextPanelWidth;
+
+                            final double sidebarMax = floatPanels
+                                ? (width - 48).clamp(
+                                    SidebarPanel.minWidth,
+                                    SidebarPanel.maxWidth,
+                                  )
+                                : (width -
+                                          minCenterWidth -
+                                          (_contextPanelOpen
+                                              ? ContextPanel.minWidth
+                                              : 0))
+                                      .clamp(
+                                        SidebarPanel.minWidth,
+                                        SidebarPanel.maxWidth,
+                                      );
+                            final sidebarWidth = desiredSidebar.clamp(
+                              SidebarPanel.minWidth,
+                              sidebarMax,
+                            );
+
+                            final double contextMax = floatPanels
+                                ? (width - 48).clamp(
+                                    ContextPanel.minWidth,
+                                    ContextPanel.maxWidth,
+                                  )
+                                : (width -
+                                          minCenterWidth -
+                                          (_sidebarOpen ? sidebarWidth : 0))
+                                      .clamp(
+                                        ContextPanel.minWidth,
+                                        ContextPanel.maxWidth,
+                                      );
+                            final contextPanelWidth = desiredContext.clamp(
+                              ContextPanel.minWidth,
+                              contextMax,
+                            );
 
                             final centerContent = AnimatedSwitcher(
                               duration: PolyglotMotion.normal(context),
@@ -458,14 +675,32 @@ final class _AppShellState extends State<AppShell> {
                                       recentWorkspaces: widget.workspaceService
                                           .recentWorkspaces(limit: 3),
                                       onOpenLog: _openLogPanel,
+                                      onOpenDiffInReview: _openDiffInReview,
                                       onRetryConnect: () =>
                                           unawaited(activeSession.connect()),
+                                      onSelectModel: (id) =>
+                                          _selectSessionModel(
+                                            activeSession,
+                                            id,
+                                          ),
+                                      onSelectThoughtLevel: (level) =>
+                                          _selectSessionThoughtLevel(
+                                            activeSession,
+                                            level,
+                                          ),
+                                      onSelectMode: (modeId) =>
+                                          _selectSessionMode(
+                                            activeSession,
+                                            modeId,
+                                          ),
                                     ),
                             );
 
                             final sidebar = SidebarPanel(
                               isOpen: _sidebarOpen,
                               sessionManager: widget.sessionManager,
+                              width: sidebarWidth,
+                              isResizing: _draggingSidebarWidth != null,
                               elevatedOverlay: floatPanels,
                               onNewSession: () {
                                 _startNewSessionView();
@@ -487,17 +722,117 @@ final class _AppShellState extends State<AppShell> {
 
                             final contextPanel = ContextPanel(
                               isOpen: _contextPanelOpen,
+                              activeTab: _contextPanelTab,
+                              onSelectTab: (tab) =>
+                                  setState(() => _contextPanelTab = tab),
                               logBuffer: widget.logBuffer,
-                              width: logPanelWidth,
+                              activeSession: activeSession,
+                              focusedReviewToolCallId: _focusedReviewToolCallId,
+                              onInspectDiff: _openDiffInReview,
+                              width: contextPanelWidth,
+                              isResizing: _draggingContextPanelWidth != null,
                               elevatedOverlay: floatPanels,
                             );
 
+                            final sidebarHandle = _PanelResizeHandle(
+                              tooltip: 'Drag to resize sidebar (double-click to reset)',
+                              onDragStart: () => setState(
+                                () => _draggingSidebarWidth = sidebarWidth,
+                              ),
+                              onDragUpdate: (dx) => setState(() {
+                                final base =
+                                    _draggingSidebarWidth ?? sidebarWidth;
+                                _draggingSidebarWidth = (base + dx).clamp(
+                                  SidebarPanel.minWidth,
+                                  sidebarMax,
+                                );
+                              }),
+                              onDragEnd: () {
+                                final finalWidth = _draggingSidebarWidth;
+                                setState(() => _draggingSidebarWidth = null);
+                                if (finalWidth != null) {
+                                  unawaited(
+                                    widget.settingsService.setSidebarWidth(
+                                      finalWidth,
+                                    ),
+                                  );
+                                }
+                              },
+                              onReset: () {
+                                setState(() => _draggingSidebarWidth = null);
+                                unawaited(
+                                  widget.settingsService.setSidebarWidth(
+                                    AppSettings.defaultSidebarWidth,
+                                  ),
+                                );
+                              },
+                            );
+
+                            final contextHandle = _PanelResizeHandle(
+                              tooltip: 'Drag to resize panel (double-click to reset)',
+                              onDragStart: () => setState(
+                                () => _draggingContextPanelWidth =
+                                    contextPanelWidth,
+                              ),
+                              onDragUpdate: (dx) => setState(() {
+                                final base =
+                                    _draggingContextPanelWidth ??
+                                    contextPanelWidth;
+                                _draggingContextPanelWidth = (base - dx).clamp(
+                                  ContextPanel.minWidth,
+                                  contextMax,
+                                );
+                              }),
+                              onDragEnd: () {
+                                final finalWidth = _draggingContextPanelWidth;
+                                setState(
+                                  () => _draggingContextPanelWidth = null,
+                                );
+                                if (finalWidth != null) {
+                                  unawaited(
+                                    widget.settingsService.setContextPanelWidth(
+                                      finalWidth,
+                                    ),
+                                  );
+                                }
+                              },
+                              onReset: () {
+                                setState(
+                                  () => _draggingContextPanelWidth = null,
+                                );
+                                unawaited(
+                                  widget.settingsService.setContextPanelWidth(
+                                    AppSettings.defaultContextPanelWidth,
+                                  ),
+                                );
+                              },
+                            );
+
                             if (!floatPanels) {
-                              return Row(
+                              return Stack(
+                                fit: StackFit.expand,
                                 children: [
-                                  sidebar,
-                                  Expanded(child: centerContent),
-                                  contextPanel,
+                                  Row(
+                                    children: [
+                                      sidebar,
+                                      Expanded(child: centerContent),
+                                      contextPanel,
+                                    ],
+                                  ),
+                                  if (_sidebarOpen)
+                                    Positioned(
+                                      top: 0,
+                                      bottom: 0,
+                                      left: sidebarWidth - 4,
+                                      child: sidebarHandle,
+                                    ),
+                                  if (_contextPanelOpen)
+                                    Positioned(
+                                      top: 0,
+                                      bottom: 0,
+                                      right: contextPanelWidth - 4,
+                                      child: contextHandle,
+                                    ),
                                 ],
                               );
                             }
@@ -529,12 +864,26 @@ final class _AppShellState extends State<AppShell> {
                                   left: 0,
                                   child: sidebar,
                                 ),
+                                if (_sidebarOpen)
+                                  Positioned(
+                                    top: 0,
+                                    bottom: 0,
+                                    left: sidebarWidth - 4,
+                                    child: sidebarHandle,
+                                  ),
                                 Positioned(
                                   top: 0,
                                   bottom: 0,
                                   right: 0,
                                   child: contextPanel,
                                 ),
+                                if (_contextPanelOpen)
+                                  Positioned(
+                                    top: 0,
+                                    bottom: 0,
+                                    right: contextPanelWidth - 4,
+                                    child: contextHandle,
+                                  ),
                               ],
                             );
                           },
@@ -549,6 +898,7 @@ final class _AppShellState extends State<AppShell> {
                         _dismissPalette(restoreComposerFocus: restoreFocus),
                   ),
                 ],
+              ),
               );
             },
           ),
@@ -593,6 +943,7 @@ final class _AppShellState extends State<AppShell> {
           AgentActivityState.done => colors.statusOk,
           AgentActivityState.idle => colors.statusOk,
         };
+        final wsName = p.basename(p.normalize(state.workspacePath));
         return PolyglotTitleBar(
           isSidebarOpen: _sidebarOpen,
           isContextPanelOpen: _contextPanelOpen,
@@ -601,11 +952,87 @@ final class _AppShellState extends State<AppShell> {
           onToggleSidebar: _toggleSidebar,
           onToggleContextPanel: _toggleContextPanel,
           onOpenPalette: _togglePalette,
+          workspaceLabel: wsName.isNotEmpty ? wsName : state.workspacePath,
           sessionTitle: state.title ?? 'New session',
           statusColor: statusColor,
           isBusy: state.isBusy,
+          planProgress: state.planProgress,
+          onOpenPlan: _openPlanPanel,
         );
       },
+    );
+  }
+}
+
+/// Invisible 8px-wide drag handle straddling a panel seam that reveals a subtle
+/// 2px aerospace accent hairline on hover/drag and resets width on double-click.
+final class _PanelResizeHandle extends StatefulWidget {
+  const _PanelResizeHandle({
+    required this.tooltip,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onReset,
+  });
+
+  final String tooltip;
+  final VoidCallback onDragStart;
+  final ValueChanged<double> onDragUpdate;
+  final VoidCallback onDragEnd;
+  final VoidCallback onReset;
+
+  @override
+  State<_PanelResizeHandle> createState() => _PanelResizeHandleState();
+}
+
+final class _PanelResizeHandleState extends State<_PanelResizeHandle> {
+  bool _hovered = false;
+  bool _dragging = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final active = _hovered || _dragging;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 900),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onDoubleTap: widget.onReset,
+          onHorizontalDragStart: (_) {
+            setState(() => _dragging = true);
+            widget.onDragStart();
+          },
+          onHorizontalDragUpdate: (details) =>
+              widget.onDragUpdate(details.delta.dx),
+          onHorizontalDragEnd: (_) {
+            setState(() => _dragging = false);
+            widget.onDragEnd();
+          },
+          onHorizontalDragCancel: () {
+            setState(() => _dragging = false);
+            widget.onDragEnd();
+          },
+          child: SizedBox(
+            width: 8,
+            child: Center(
+              child: AnimatedContainer(
+                duration: PolyglotMotion.fast(context),
+                width: active ? 2 : 0,
+                color: active
+                    ? colors.accentPrimary.withValues(
+                        alpha: _dragging ? 0.85 : 0.45,
+                      )
+                    : Colors.transparent,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

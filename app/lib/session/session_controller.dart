@@ -29,6 +29,10 @@ final class SessionController extends ChangeNotifier {
     required this._connectAgent,
     this.executableOverride,
     this.autoCancelPermissions = false,
+    this.preferredModelId,
+    this.preferredThoughtLevel,
+    this.preferredModeId,
+    this.onPermissionRequested,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
        _state = SessionSnapshot(
@@ -40,6 +44,10 @@ final class SessionController extends ChangeNotifier {
   final AgentProfile profile;
   final String? executableOverride;
   final bool autoCancelPermissions;
+  final String? preferredModelId;
+  final String? preferredThoughtLevel;
+  final String? preferredModeId;
+  final ValueChanged<PermissionRequest>? onPermissionRequested;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
   final DateTime Function() _clock;
@@ -101,6 +109,7 @@ final class SessionController extends ChangeNotifier {
       });
 
       _applyReduceResult(SessionReducer.applySessionCreated(_state, created));
+      await _applyPreferredDefaults();
     } catch (error) {
       final classified = AgentConnection.classifyError(error, profile);
       _applyReduceResult(
@@ -172,16 +181,29 @@ final class SessionController extends ChangeNotifier {
   Future<void> setConfigOption(String configId, String value) async {
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null) return;
+    if (conn == null || acpSessionId == null || _disposed) return;
 
-    final result = await conn.client.setConfigOption(
-      sessionId: acpSessionId,
-      configId: configId,
-      value: value,
-    );
-    if (_disposed) return;
-    if (result.configOptions.isNotEmpty) {
-      _updateState(_state.copyWith(configOptions: result.configOptions));
+    try {
+      final result = await conn.client.setConfigOption(
+        sessionId: acpSessionId,
+        configId: configId,
+        value: value,
+      );
+      if (_disposed) return;
+      if (result.configOptions.isNotEmpty) {
+        var nextState = _state.copyWith(configOptions: result.configOptions);
+        final modeOpt = nextState.modeConfigOption;
+        if (modeOpt != null && nextState.modes != null) {
+          nextState = nextState.copyWith(
+            modes: nextState.modes!.copyWith(
+              currentModeId: modeOpt.currentValue,
+            ),
+          );
+        }
+        _updateState(nextState);
+      }
+    } catch (error) {
+      debugPrint('SessionController.setConfigOption($configId=$value) failed: $error');
     }
   }
 
@@ -190,7 +212,7 @@ final class SessionController extends ChangeNotifier {
   Future<void> selectModel(String modelId) async {
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null) return;
+    if (conn == null || acpSessionId == null || _disposed) return;
 
     final modelOption = _state.modelConfigOption;
     if (modelOption != null &&
@@ -199,14 +221,85 @@ final class SessionController extends ChangeNotifier {
       return;
     }
 
-    await conn.client.setModel(sessionId: acpSessionId, modelId: modelId);
-    if (_disposed) return;
-    if (_state.models != null) {
-      _updateState(
-        _state.copyWith(
-          models: _state.models!.copyWith(currentModelId: modelId),
+    try {
+      await conn.client.setModel(sessionId: acpSessionId, modelId: modelId);
+      if (_disposed) return;
+      if (_state.models != null) {
+        _updateState(
+          _state.copyWith(
+            models: _state.models!.copyWith(currentModelId: modelId),
+          ),
+        );
+      }
+    } catch (error) {
+      debugPrint('SessionController.selectModel($modelId) failed: $error');
+    }
+  }
+
+  /// Switches the active model's thinking effort (`low`, `medium`, `high`, `xhigh`, ...).
+  Future<void> selectThoughtLevel(String level) async {
+    final thoughtOption = _state.thoughtLevelConfigOption;
+    if (thoughtOption == null || _disposed) return;
+    if (!thoughtOption.options.any((choice) => choice.value == level)) return;
+    await setConfigOption(thoughtOption.id, level);
+  }
+
+  /// Switches the active execution mode (`default`, `accept-edits`, `auto`, `plan`, ...).
+  Future<void> selectMode(String modeId) async {
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+    if (conn == null || acpSessionId == null || _disposed) return;
+
+    final modeOption = _state.modeConfigOption;
+    if (modeOption != null &&
+        modeOption.options.any((choice) => choice.value == modeId)) {
+      await setConfigOption(modeOption.id, modeId);
+      return;
+    }
+
+    try {
+      await conn.client.setMode(sessionId: acpSessionId, modeId: modeId);
+      if (_disposed) return;
+      _applyReduceResult(
+        SessionReducer.reduceUpdate(
+          _state,
+          CurrentModeUpdate(currentModeId: modeId),
+          now: _clock(),
+          nextEntryId: _nextEntryId,
         ),
       );
+    } catch (error) {
+      debugPrint('SessionController.selectMode($modeId) failed: $error');
+    }
+  }
+
+  Future<void> _applyPreferredDefaults() async {
+    final prefModel = preferredModelId;
+    if (prefModel != null && prefModel.isNotEmpty) {
+      final modelOpt = _state.modelConfigOption;
+      if (modelOpt != null &&
+          modelOpt.currentValue != prefModel &&
+          modelOpt.options.any((o) => o.value == prefModel)) {
+        await selectModel(prefModel);
+      }
+    }
+    final prefThought = preferredThoughtLevel;
+    if (prefThought != null && prefThought.isNotEmpty) {
+      final thoughtOpt = _state.thoughtLevelConfigOption;
+      if (thoughtOpt != null &&
+          thoughtOpt.currentValue != prefThought &&
+          thoughtOpt.options.any((o) => o.value == prefThought)) {
+        await selectThoughtLevel(prefThought);
+      }
+    }
+    final prefMode = preferredModeId;
+    if (prefMode != null && prefMode.isNotEmpty) {
+      final modeOpt = _state.modeConfigOption;
+      if (modeOpt != null &&
+          modeOpt.currentValue != prefMode &&
+          modeOpt.options.any((o) => o.value == prefMode)) {
+        await selectMode(prefMode);
+      }
     }
   }
 
@@ -235,6 +328,7 @@ final class SessionController extends ChangeNotifier {
       ),
       errorDetail: request.title,
     );
+    onPermissionRequested?.call(request);
     return completer.future;
   }
 
@@ -344,6 +438,10 @@ final class SessionManager extends ChangeNotifier {
     required String workspacePath,
     String? executableOverride,
     bool autoCancelPermissions = false,
+    String? preferredModelId,
+    String? preferredThoughtLevel,
+    String? preferredModeId,
+    ValueChanged<PermissionRequest>? onPermissionRequested,
   }) {
     final id = 'session-${++_sessionCounter}';
     final controller = SessionController(
@@ -354,6 +452,10 @@ final class SessionManager extends ChangeNotifier {
       connectAgent: _connectionFactory,
       executableOverride: executableOverride,
       autoCancelPermissions: autoCancelPermissions,
+      preferredModelId: preferredModelId,
+      preferredThoughtLevel: preferredThoughtLevel,
+      preferredModeId: preferredModeId,
+      onPermissionRequested: onPermissionRequested,
       clock: _clock,
     );
     _sessions.insert(0, controller);

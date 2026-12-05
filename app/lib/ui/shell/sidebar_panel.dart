@@ -19,10 +19,14 @@ final class SidebarPanel extends StatelessWidget {
     required this.onSelectSession,
     required this.onCloseSession,
     required this.onOpenSettings,
+    this.width = expandedWidth,
+    this.isResizing = false,
     this.elevatedOverlay = false,
   });
 
   static const double expandedWidth = 236;
+  static const double minWidth = 180;
+  static const double maxWidth = 420;
 
   final bool isOpen;
   final SessionManager sessionManager;
@@ -30,6 +34,8 @@ final class SidebarPanel extends StatelessWidget {
   final ValueChanged<String> onSelectSession;
   final ValueChanged<String> onCloseSession;
   final VoidCallback onOpenSettings;
+  final double width;
+  final bool isResizing;
   final bool elevatedOverlay;
 
   @override
@@ -37,15 +43,15 @@ final class SidebarPanel extends StatelessWidget {
     final colors = context.colors;
     return ClipRect(
       child: AnimatedContainer(
-        duration: PolyglotMotion.normal(context),
+        duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
         curve: PolyglotMotion.easeOut,
-        width: isOpen ? expandedWidth : 0,
+        width: isOpen ? width : 0,
         child: OverflowBox(
           // Anchor on the right edge so collapsing slides the sidebar smoothly
           // off the left edge of the window instead of cropping from the right.
           alignment: Alignment.topRight,
-          minWidth: expandedWidth,
-          maxWidth: expandedWidth,
+          minWidth: width,
+          maxWidth: width,
           child: ExcludeFocus(
             excluding: !isOpen,
             child: IgnorePointer(
@@ -55,7 +61,7 @@ final class SidebarPanel extends StatelessWidget {
                 duration: PolyglotMotion.fast(context),
                 curve: PolyglotMotion.easeOut,
                 child: Container(
-                  width: expandedWidth,
+                  width: width,
                   decoration: BoxDecoration(
                     color: colors.bgSubtle,
                     border: Border(

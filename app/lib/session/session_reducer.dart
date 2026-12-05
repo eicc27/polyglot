@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:acp/acp.dart';
 
 import '../agents/agent_connection.dart';
@@ -100,10 +102,9 @@ abstract final class SessionReducer {
         availableCommands: List<AvailableCommand>.unmodifiable(cmds.commands),
       ),
     ),
-    final CurrentModeUpdate modeUpdate => SessionReduceResult(
-      state.copyWith(
-        modes: state.modes?.copyWith(currentModeId: modeUpdate.currentModeId),
-      ),
+    final CurrentModeUpdate modeUpdate => _applyModeUpdate(
+      state,
+      modeUpdate.currentModeId,
     ),
     final ConfigOptionUpdate cfgUpdate => SessionReduceResult(
       state.copyWith(
@@ -171,18 +172,46 @@ abstract final class SessionReducer {
   }
 
   /// Records an active `session/request_permission` prompt awaiting user action.
+  ///
+  /// Also merges any diff/location content carried on [request] onto the
+  /// matching [ToolCallEntry] so Review & Changes stay accurate even after a
+  /// subsequent status-only `tool_call_update`.
   static SessionReduceResult setPendingPermission(
     SessionSnapshot state, {
     required PermissionRequest request,
     required DateTime now,
-  }) => SessionReduceResult(
-    state.copyWith(
-      status: SessionStatus.needsPermission,
-      activityState: AgentActivityState.needsPermission,
-      pendingPermission: PendingPermission(request: request, receivedAt: now),
-    ),
-    activityTransition: AgentActivityState.needsPermission,
-  );
+  }) {
+    var nextEntries = state.entries;
+    final tcId = request.toolCallId;
+    final reqContent = request.content;
+    final reqLocations = request.locations;
+    if (tcId != null && (reqContent.isNotEmpty || reqLocations.isNotEmpty)) {
+      final idx = state.entries.indexWhere(
+        (entry) => entry is ToolCallEntry && entry.toolCallId == tcId,
+      );
+      if (idx >= 0) {
+        final copy = List<TranscriptEntry>.of(state.entries);
+        final existing = copy[idx] as ToolCallEntry;
+        copy[idx] = existing.copyWith(
+          locations: existing.locations.isEmpty && reqLocations.isNotEmpty
+              ? reqLocations
+              : existing.locations,
+          content: _mergeToolContent(existing.content, reqContent),
+        );
+        nextEntries = List<TranscriptEntry>.unmodifiable(copy);
+      }
+    }
+
+    return SessionReduceResult(
+      state.copyWith(
+        status: SessionStatus.needsPermission,
+        activityState: AgentActivityState.needsPermission,
+        entries: nextEntries,
+        pendingPermission: PendingPermission(request: request, receivedAt: now),
+      ),
+      activityTransition: AgentActivityState.needsPermission,
+    );
+  }
 
   /// Clears a resolved permission prompt and returns to `working`.
   static SessionReduceResult clearPendingPermission(SessionSnapshot state) =>
@@ -308,6 +337,27 @@ abstract final class SessionReducer {
     required DateTime now,
     required String Function() nextEntryId,
   }) {
+    // Some ACP agents (including live `agy acp`) publish live execution plans
+    // via checklist tool calls (`update_steps`, `update_plan`, `TodoWrite`,
+    // `write_todos`) instead of emitting `sessionUpdate: "plan"`. Map them
+    // directly into `state.plan` and avoid cluttering the transcript.
+    if (_isPlanChecklistTool(tool.name, tool.title)) {
+      final extracted = _extractPlanEntriesFromInput(tool.rawInput);
+      if (extracted != null) {
+        final entries = List<TranscriptEntry>.of(state.entries)
+          ..removeWhere(
+            (entry) =>
+                entry is ToolCallEntry && entry.toolCallId == tool.toolCallId,
+          );
+        return SessionReduceResult(
+          state.copyWith(
+            entries: List<TranscriptEntry>.unmodifiable(entries),
+            plan: List<PlanEntry>.unmodifiable(extracted),
+          ),
+        );
+      }
+    }
+
     final entries = List<TranscriptEntry>.of(
       _finalizeStreamingTail(state.entries, now),
     );
@@ -358,6 +408,28 @@ abstract final class SessionReducer {
     final existingIdx = entries.indexWhere(
       (entry) => entry is ToolCallEntry && entry.toolCallId == patch.toolCallId,
     );
+    final existingTitle = existingIdx >= 0
+        ? (entries[existingIdx] as ToolCallEntry).title
+        : null;
+    if (_isPlanChecklistTool(patch.name, patch.title ?? existingTitle)) {
+      final candidateInput = patch.hasRawInput
+          ? patch.rawInput
+          : (existingIdx >= 0
+                ? (entries[existingIdx] as ToolCallEntry).rawInput
+                : null);
+      final extracted = _extractPlanEntriesFromInput(candidateInput);
+      if (extracted != null) {
+        if (existingIdx >= 0) {
+          entries.removeAt(existingIdx);
+        }
+        return SessionReduceResult(
+          state.copyWith(
+            entries: List<TranscriptEntry>.unmodifiable(entries),
+            plan: List<PlanEntry>.unmodifiable(extracted),
+          ),
+        );
+      }
+    }
 
     if (existingIdx >= 0) {
       final existing = entries[existingIdx] as ToolCallEntry;
@@ -366,7 +438,9 @@ abstract final class SessionReducer {
         kind: patch.kind,
         status: patch.status,
         locations: patch.locations,
-        content: patch.content,
+        content: patch.content != null
+            ? _mergeToolContent(existing.content, patch.content!)
+            : null,
         rawInput: patch.rawInput,
         updateRawInput: patch.hasRawInput,
         rawOutput: patch.rawOutput,
@@ -403,6 +477,53 @@ abstract final class SessionReducer {
     );
   }
 
+  static SessionReduceResult _applyModeUpdate(
+    SessionSnapshot state,
+    String modeId,
+  ) {
+    final updatedConfigs = state.configOptions
+        .map(
+          (opt) => (opt.category == 'mode' || opt.id == 'mode')
+              ? ConfigOption(
+                  id: opt.id,
+                  name: opt.name,
+                  type: opt.type,
+                  currentValue: modeId,
+                  category: opt.category,
+                  description: opt.description,
+                  options: opt.options,
+                )
+              : opt,
+        )
+        .toList(growable: false);
+    return SessionReduceResult(
+      state.copyWith(
+        modes: state.modes?.copyWith(currentModeId: modeId),
+        configOptions: List<ConfigOption>.unmodifiable(updatedConfigs),
+      ),
+    );
+  }
+
+  /// Preserves previously captured [ToolCallDiffContent] items when a later
+  /// status/output patch omits diffs.
+  static List<ToolCallContent> _mergeToolContent(
+    List<ToolCallContent> existing,
+    List<ToolCallContent> incoming,
+  ) {
+    if (incoming.isEmpty) return existing;
+    final incomingHasDiff = incoming.any((c) => c is ToolCallDiffContent);
+    if (incomingHasDiff) {
+      return List<ToolCallContent>.unmodifiable(incoming);
+    }
+    final preservedDiffs = existing
+        .whereType<ToolCallDiffContent>()
+        .toList(growable: false);
+    if (preservedDiffs.isEmpty) {
+      return List<ToolCallContent>.unmodifiable(incoming);
+    }
+    return List<ToolCallContent>.unmodifiable([...preservedDiffs, ...incoming]);
+  }
+
   static List<TranscriptEntry> _finalizeStreamingTail(
     List<TranscriptEntry> entries,
     DateTime now,
@@ -420,6 +541,92 @@ abstract final class SessionReducer {
       return List<TranscriptEntry>.unmodifiable(copy);
     }
     return entries;
+  }
+
+  static bool _isPlanChecklistTool(String? name, String? title) {
+    const toolNames = <String>{
+      'update_steps',
+      'update_plan',
+      'todowrite',
+      'todo_write',
+      'write_todos',
+    };
+    final normName = name?.toLowerCase().trim();
+    if (normName != null && toolNames.contains(normName)) return true;
+    final normTitle = title?.toLowerCase().trim() ?? '';
+    for (final candidate in toolNames) {
+      if (normTitle == candidate ||
+          normTitle == 'run $candidate' ||
+          normTitle.endsWith(' $candidate')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static List<PlanEntry>? _extractPlanEntriesFromInput(Object? rawInput) {
+    Object? root = rawInput;
+    if (root is String && root.trim().isNotEmpty) {
+      try {
+        root = jsonDecode(root);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    Object? rawItems;
+    if (root is List<Object?>) {
+      rawItems = root;
+    } else if (root is Map<Object?, Object?>) {
+      for (final key in const ['steps', 'plan', 'todos', 'entries']) {
+        if (root.containsKey(key)) {
+          rawItems = root[key];
+          break;
+        }
+      }
+    }
+    if (rawItems is String && rawItems.trim().isNotEmpty) {
+      try {
+        rawItems = jsonDecode(rawItems);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (rawItems is! List<Object?> || rawItems.isEmpty) return null;
+
+    final entries = <PlanEntry>[];
+    for (final item in rawItems) {
+      if (item is! Map<Object?, Object?>) continue;
+      String? content;
+      for (final key in const ['title', 'content', 'step', 'subject', 'text']) {
+        final v = item[key];
+        if (v is String && v.trim().isNotEmpty) {
+          content = v.trim();
+          break;
+        }
+      }
+      if (content == null) continue;
+      final rawStatus = (item['status'] is String
+              ? (item['status']! as String)
+              : 'pending')
+          .toLowerCase()
+          .trim();
+      final status = switch (rawStatus) {
+        'done' || 'completed' || 'complete' => 'completed',
+        'in_progress' || 'inprogress' || 'running' || 'active' => 'in_progress',
+        'skipped' || 'cancelled' || 'canceled' => 'skipped',
+        'failed' || 'error' => 'failed',
+        _ => 'pending',
+      };
+      final rawPriority = item['priority'];
+      final priority = rawPriority is String && rawPriority.trim().isNotEmpty
+          ? rawPriority.trim().toLowerCase()
+          : null;
+      entries.add(
+        PlanEntry(content: content, status: status, priority: priority),
+      );
+    }
+    return entries.isEmpty ? null : entries;
   }
 
   static String _extractText(ContentBlock block) => switch (block) {

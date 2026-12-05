@@ -29,20 +29,19 @@ final class JsonStore {
     };
   }
 
-  /// Writes [data] atomically using a sibling temp file and rename.
+  /// Writes [data] atomically without interleaving across rapid setting updates.
   Future<void> write(Map<String, Object?> data) async {
     final file = File(filePath);
-    await file.parent.create(recursive: true);
+    file.parent.createSync(recursive: true);
 
     final encoded = const JsonEncoder.withIndent('  ').convert(data);
     final tempPath = p.join(file.parent.path, '${p.basename(filePath)}.tmp');
     final tempFile = File(tempPath);
-    await tempFile.writeAsString('$encoded\n', flush: true);
+    tempFile.writeAsStringSync('$encoded\n', flush: true);
 
-    // On Windows, rename fails if the target exists; overwrite cleanly.
-    if (Platform.isWindows && await file.exists()) {
-      await file.delete();
+    if (Platform.isWindows && file.existsSync()) {
+      file.deleteSync();
     }
-    await tempFile.rename(filePath);
+    tempFile.renameSync(filePath);
   }
 }

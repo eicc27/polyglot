@@ -145,4 +145,21 @@ abstract final class DefaultShortcuts {
     macLabel: '⌘L',
     windowsLabel: 'Ctrl+L',
   );
+  static const ShortcutDescriptor approvePermission = ShortcutDescriptor(
+    keyId: 'enter',
+    macLabel: '↵',
+    windowsLabel: 'Enter',
+    primaryModifier: false,
+  );
+  static const ShortcutDescriptor approvePermissionAlways = ShortcutDescriptor(
+    keyId: 'enter',
+    macLabel: '⌘↵',
+    windowsLabel: 'Ctrl+Enter',
+  );
+  static const ShortcutDescriptor rejectPermission = ShortcutDescriptor(
+    keyId: 'escape',
+    macLabel: 'Esc',
+    windowsLabel: 'Esc',
+    primaryModifier: false,
+  );
 }

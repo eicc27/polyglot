@@ -10,9 +10,14 @@ enum _LogFilter { all, acp, stderr }
 
 /// Log tab displaying live ACP protocol frames and agent stderr output.
 final class LogTab extends StatefulWidget {
-  const LogTab({super.key, required this.logBuffer});
+  const LogTab({
+    super.key,
+    required this.logBuffer,
+    this.showHeader = true,
+  });
 
   final LogBuffer logBuffer;
+  final bool showHeader;
 
   @override
   State<LogTab> createState() => _LogTabState();
@@ -97,67 +102,71 @@ final class _LogTabState extends State<LogTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-          child: SizedBox(
-            height: 28,
-            child: Row(
-              children: [
-                Icon(
-                  PolyglotIcons.terminal,
-                  size: 15,
-                  color: colors.accentPrimary,
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  'Log',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 12.5,
-                    weight: FontWeight.w600,
+        if (widget.showHeader) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+            child: SizedBox(
+              height: 28,
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.terminal,
+                    size: 15,
+                    color: colors.accentPrimary,
                   ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.bgHover,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    'ACP · stderr',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10,
-                      weight: FontWeight.w400,
+                  const SizedBox(width: 7),
+                  Text(
+                    'Log',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                      weight: FontWeight.w600,
                     ),
                   ),
-                ),
-                const Spacer(),
-                PolyglotIconButton(
-                  icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                  tooltip: _copied ? 'Copied diagnostics' : 'Copy diagnostics',
-                  size: 14,
-                  color: _copied ? colors.statusOk : null,
-                  onPressed: _copyDiagnostics,
-                ),
-                const SizedBox(width: 2),
-                PolyglotIconButton(
-                  icon: PolyglotIcons.clear,
-                  tooltip: 'Clear logs',
-                  size: 15,
-                  onPressed: widget.logBuffer.clear,
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgHover,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'ACP · stderr',
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  PolyglotIconButton(
+                    icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+                    tooltip: _copied
+                        ? 'Copied diagnostics'
+                        : 'Copy diagnostics',
+                    size: 14,
+                    color: _copied ? colors.statusOk : null,
+                    onPressed: _copyDiagnostics,
+                  ),
+                  const SizedBox(width: 2),
+                  PolyglotIconButton(
+                    icon: PolyglotIcons.clear,
+                    tooltip: 'Clear logs',
+                    size: 15,
+                    onPressed: widget.logBuffer.clear,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+          Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+        ],
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: EdgeInsets.fromLTRB(12, 8, widget.showHeader ? 12 : 6, 8),
           child: Row(
             children: [
               for (final (filter, label) in const [
@@ -171,6 +180,25 @@ final class _LogTabState extends State<LogTab> {
                   onTap: () => setState(() => _filter = filter),
                 ),
                 const SizedBox(width: 6),
+              ],
+              if (!widget.showHeader) ...[
+                const Spacer(),
+                PolyglotIconButton(
+                  icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+                  tooltip: _copied ? 'Copied diagnostics' : 'Copy diagnostics',
+                  size: 14,
+                  padding: const EdgeInsets.all(4),
+                  color: _copied ? colors.statusOk : null,
+                  onPressed: _copyDiagnostics,
+                ),
+                const SizedBox(width: 2),
+                PolyglotIconButton(
+                  icon: PolyglotIcons.clear,
+                  tooltip: 'Clear logs',
+                  size: 15,
+                  padding: const EdgeInsets.all(4),
+                  onPressed: widget.logBuffer.clear,
+                ),
               ],
             ],
           ),

@@ -1,0 +1,214 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../../infra/desktop_window.dart';
+import '../../../session/transcript_models.dart';
+import '../../design/file_icon_theme.dart';
+import '../../design/polyglot_icons.dart';
+import '../../design/polyglot_theme.dart';
+import '../../design/primitives.dart';
+
+/// Files touched during the active session displayed with MIT Catppuccin
+/// file-type icons on calm borderless tonal rows (with Reveal / Open / Review).
+final class ChangesTab extends StatelessWidget {
+  const ChangesTab({
+    super.key,
+    required this.changes,
+    required this.workspacePath,
+    required this.onInspectDiff,
+  });
+
+  final List<SessionFileChange> changes;
+  final String? workspacePath;
+  final ValueChanged<String> onInspectDiff;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    if (changes.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(PolyglotIcons.changes, size: 22, color: colors.textMuted),
+              const SizedBox(height: 10),
+              Text(
+                'No files changed yet.',
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 12.5,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Files edited or created during this session will be listed here.',
+                textAlign: TextAlign.center,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(10, 12, 10, 16),
+      itemCount: changes.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 4),
+      itemBuilder: (context, index) => _FileChangeRow(
+        change: changes[index],
+        workspacePath: workspacePath,
+        onInspectDiff: onInspectDiff,
+      ),
+    );
+  }
+}
+
+final class _FileChangeRow extends StatefulWidget {
+  const _FileChangeRow({
+    required this.change,
+    required this.workspacePath,
+    required this.onInspectDiff,
+  });
+
+  final SessionFileChange change;
+  final String? workspacePath;
+  final ValueChanged<String> onInspectDiff;
+
+  @override
+  State<_FileChangeRow> createState() => _FileChangeRowState();
+}
+
+final class _FileChangeRowState extends State<_FileChangeRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final change = widget.change;
+    final dir = p.posix.dirname(change.displayPath);
+    final showDir = dir.isNotEmpty && dir != '.';
+    final canOpenDiff = change.hasDiff && change.latestToolCallId != null;
+
+    return MouseRegion(
+      cursor: canOpenDiff ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: canOpenDiff
+            ? () => widget.onInspectDiff(change.latestToolCallId!)
+            : null,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          curve: PolyglotMotion.easeOut,
+          padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? colors.bgElevated.withValues(alpha: 0.85)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              PolyglotFileIcon(filePath: change.path, size: 16),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            change.fileName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12.5,
+                            ),
+                          ),
+                        ),
+                        if (change.addedLines > 0 ||
+                            change.removedLines > 0) ...[
+                          const SizedBox(width: 6),
+                          if (change.addedLines > 0)
+                            Text(
+                              '+${change.addedLines}',
+                              style: PolyglotTypography.monoBadge(
+                                colors.statusOk,
+                                size: 10.5,
+                              ),
+                            ),
+                          if (change.addedLines > 0 && change.removedLines > 0)
+                            const SizedBox(width: 4),
+                          if (change.removedLines > 0)
+                            Text(
+                              '-${change.removedLines}',
+                              style: PolyglotTypography.monoBadge(
+                                colors.statusDanger,
+                                size: 10.5,
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                    if (showDir) ...[
+                      const SizedBox(height: 1.5),
+                      Text(
+                        dir,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              AnimatedOpacity(
+                opacity: _hovered ? 1.0 : 0.45,
+                duration: PolyglotMotion.fast(context),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PolyglotIconButton(
+                      icon: PolyglotIcons.folderOpen,
+                      tooltip: 'Reveal in folder',
+                      size: 13.5,
+                      padding: const EdgeInsets.all(4),
+                      onPressed: () => DesktopWindow.revealInFileManager(
+                        change.path,
+                        workspacePath: widget.workspacePath,
+                      ),
+                    ),
+                    PolyglotIconButton(
+                      icon: PolyglotIcons.openInNew,
+                      tooltip: 'Open in editor',
+                      size: 13.5,
+                      padding: const EdgeInsets.all(4),
+                      onPressed: () => DesktopWindow.openInDefaultApp(
+                        change.path,
+                        workspacePath: widget.workspacePath,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

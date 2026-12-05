@@ -41,7 +41,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 - [x] Connect to the agent in a workspace (`initialize`, `session/new`); auth errors with fix hints
 - [x] Document-style transcript: streaming markdown, code highlighting + copy (`agent_message_chunk`)
 - [x] Collapsible "Thought for Ns" rows (`agent_thought_chunk`)
-- [ ] Composer: multiline, CJK IME QA *(IME composing guard implemented; manual live QA pending)*, [agent · model] chip (models from `session/new`), Stop replaces Send (`session/cancel`)
+- [ ] Composer: multiline, CJK IME QA *(IME composing guard implemented; manual live QA pending)*, [agent · model] + thinking effort (`thought_level`) chips (from `session/new` `configOptions`), Stop replaces Send (`session/cancel`)
 - [x] Basic ⌘K / Ctrl+K command palette + default shortcuts
 - [x] Log tab (agent stderr / protocol)
 - [x] Settings: agent executable path, default workspace, accent color
@@ -51,19 +51,20 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 **Done when:** a full day of real work with agy is comfortable.
 
 ## M2: Act (v0.2)
-- [ ] One-line tool summary rows that expand into dense details (`tool_call`, `tool_call_update`)
-- [ ] Approval bar above the composer with compact diff/command and shortcuts (`session/request_permission`)
-- [ ] Review tab: full diff viewer (tool-call `diff` content)
-- [ ] Plan tab + title-bar plan pill (`plan`)
-- [ ] Changes tab: files touched this session (reveal in folder / open in editor)
-- [ ] Terminal output inside tool rows (tool-call `terminal` content, ANSI colors)
-- [ ] Mode chip when the agent offers modes (`current_mode_update`, set mode)
-- [ ] OS notifications when approval is needed and the window is unfocused
+- [x] One-line tool summary rows that expand into dense details (`tool_call`, `tool_call_update`)
+- [x] Approval bar above the composer with compact diff/command and shortcuts (`session/request_permission`)
+- [x] Review tab: full diff viewer (tool-call `diff` content)
+- [x] Plan tab + title-bar plan pill (`plan`)
+- [x] Changes tab: files touched this session (reveal in folder / open in editor)
+- [x] Terminal output inside tool rows (tool-call `terminal` content, ANSI colors)
+- [x] Mode chip when the agent offers modes (`current_mode_update`, set mode)
+- [x] OS notifications when approval is needed and the window is unfocused
 
 **Done when:** an agent implements a small feature in a real repo and every change is reviewable in the UI.
 
 ## M3: Polyglot (v0.3)
 - [ ] Agent profiles UI with presets: agy, Gemini CLI, Codex (ACP adapter); verify exact launch commands when implementing
+- [ ] Empty state: cache per-agent `configOptions` locally so Model, Reasoning Effort, and Mode can be selected alongside the Agent before sending the first prompt (without eagerly spawning an idle agent)
 - [ ] Agents card detects all three agents
 - [ ] Capability-aware UI (hide features an agent doesn't support)
 - [ ] Per-agent auth flows (ACP `authenticate`)

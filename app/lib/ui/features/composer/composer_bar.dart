@@ -6,14 +6,16 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
-import '../../../services/command_registry.dart';
 import '../../../services/workspace_service.dart';
+import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 
-/// Aerospace Composer supporting both prominent Hero (empty state) and Docked
-/// (active transcript) presentations, with safe CJK IME submission handling.
+/// Aerospace Composer supporting both prominent Hero (empty state) and
+/// single-surface integrated borderless Docked (active transcript) presentations,
+/// with safe CJK IME submission handling, animated lunar reasoning effort,
+/// semantic approval-level / Plan workflow selection, and orbital context ring.
 final class ComposerBar extends StatefulWidget {
   const ComposerBar({
     super.key,
@@ -32,8 +34,15 @@ final class ComposerBar extends StatefulWidget {
     this.modelConfigOption,
     this.legacyModels,
     this.onSelectModel,
+    this.thoughtLevelConfigOption,
+    this.onSelectThoughtLevel,
+    this.modeLabel,
+    this.currentModeId,
+    this.availableModes = const [],
+    this.onSelectMode,
     this.contextUsed = 0,
     this.contextSize = 0,
+    this.hasPendingPermission = false,
   });
 
   final TextEditingController controller;
@@ -53,8 +62,15 @@ final class ComposerBar extends StatefulWidget {
   final ConfigOption? modelConfigOption;
   final SessionModels? legacyModels;
   final ValueChanged<String>? onSelectModel;
+  final ConfigOption? thoughtLevelConfigOption;
+  final ValueChanged<String>? onSelectThoughtLevel;
+  final String? modeLabel;
+  final String? currentModeId;
+  final List<ModeInfo> availableModes;
+  final ValueChanged<String>? onSelectMode;
   final int contextUsed;
   final int contextSize;
+  final bool hasPendingPermission;
 
   @override
   State<ComposerBar> createState() => _ComposerBarState();
@@ -63,6 +79,8 @@ final class ComposerBar extends StatefulWidget {
 final class _ComposerBarState extends State<ComposerBar> {
   final GlobalKey _workspaceKey = GlobalKey();
   final GlobalKey _modelKey = GlobalKey();
+  final GlobalKey _thoughtKey = GlobalKey();
+  final GlobalKey _modeKey = GlobalKey();
   bool _focused = false;
 
   @override
@@ -124,9 +142,21 @@ final class _ComposerBarState extends State<ComposerBar> {
       return KeyEventResult.ignored;
     }
 
+    // Let Ctrl+Enter / Cmd+Enter bubble up for M2 workspace permission approval.
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed) {
+      return KeyEventResult.ignored;
+    }
+
     final isShift = HardwareKeyboard.instance.isShiftPressed;
     if (isShift) {
       return KeyEventResult.ignored; // Insert newline naturally
+    }
+
+    // When an approval prompt is pending and the composer draft is empty, let
+    // bare Enter bubble up to approve once (safe against accidental send).
+    if (widget.hasPendingPermission && widget.controller.text.trim().isEmpty) {
+      return KeyEventResult.ignored;
     }
 
     _submitIfReady();
@@ -143,7 +173,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final colors = context.colors;
     final rows = <Widget>[];
     if (widget.recentWorkspaces.isNotEmpty) {
-      rows.add(_MenuSectionHeader(label: 'RECENT WORKSPACES'));
+      rows.add(const _MenuSectionHeader(label: 'RECENT WORKSPACES'));
       for (final ws in widget.recentWorkspaces) {
         final isSelected = _samePath(ws.path, widget.workspacePath);
         rows.add(
@@ -206,7 +236,11 @@ final class _ComposerBarState extends State<ComposerBar> {
       rows.add(
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+          child: Divider(
+            height: 1,
+            thickness: 1,
+            color: colors.borderSubtle.withValues(alpha: 0.45),
+          ),
         ),
       );
     }
@@ -254,6 +288,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     onSelect(selected);
   }
 
+  /// Pure Model Picker — single source of truth for model selection (reasoning
+  /// effort lives exclusively in the dedicated moon-phase trigger).
   Future<void> _showModelMenu() async {
     final onSelect = widget.onSelectModel;
     final options = _availableModelChoices();
@@ -268,26 +304,46 @@ final class _ComposerBarState extends State<ComposerBar> {
       context: context,
       triggerBox: renderBox,
       preferAbove: !widget.heroMode,
-      minWidth: 248,
-      maxWidth: 320,
+      minWidth: 260,
+      maxWidth: 330,
       children: [
-        _MenuSectionHeader(label: 'MODEL · ${widget.agentName.toUpperCase()}'),
-        for (final (id, name, isCurrent) in options)
+        _MenuSectionHeader(
+          label: 'MODEL · ${widget.agentName.toUpperCase()}',
+          trailing: '${options.length} available',
+        ),
+        for (final (id, name, desc, isCurrent) in options)
           _AnchoredMenuItem(
             selected: isCurrent,
             onTap: () => Navigator.of(context).pop<String>(id),
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12.5,
-                      weight: isCurrent ? FontWeight.w600 : FontWeight.w400,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: isCurrent ? FontWeight.w600 : FontWeight.w400,
+                        ),
+                      ),
+                      if (desc != null && desc.isNotEmpty)
+                        Text(
+                          desc,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.monoBadge(
+                            colors.textMuted,
+                            size: 10,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 if (isCurrent)
@@ -310,19 +366,242 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
   }
 
-  List<(String id, String name, bool current)> _availableModelChoices() {
+  /// Dynamic N-level Reasoning Effort popover with programmatic true silver
+  /// moon phases (supports 2, 3, 4, 5, 6+ levels seamlessly).
+  Future<void> _showThoughtLevelMenu() async {
+    final opt = widget.thoughtLevelConfigOption;
+    final onSelect = widget.onSelectThoughtLevel;
+    if (opt == null || opt.options.isEmpty || onSelect == null) return;
+
+    final renderBox =
+        _thoughtKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final colors = context.colors;
+
+    final selected = await _showAnchoredMenu<String>(
+      context: context,
+      triggerBox: renderBox,
+      preferAbove: !widget.heroMode,
+      minWidth: 218,
+      maxWidth: 270,
+      children: [
+        _MenuSectionHeader(
+          label: 'REASONING EFFORT',
+          trailing: '${opt.options.length} levels',
+        ),
+        for (final choice in opt.options)
+          _AnchoredMenuItem(
+            selected: choice.value == opt.currentValue,
+            onTap: () => Navigator.of(context).pop<String>(choice.value),
+            child: Row(
+              children: [
+                LunarPhaseIcon(
+                  phase: lunarPhaseForOption(opt.options, choice.value),
+                  size: 15,
+                  glowActive: choice.value == opt.currentValue,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        choice.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: choice.value == opt.currentValue
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                      if (choice.description != null &&
+                          choice.description!.isNotEmpty)
+                        Text(
+                          choice.description!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 10.5,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (choice.value == opt.currentValue)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Icon(
+                      PolyglotIcons.check,
+                      size: 14,
+                      color: colors.accentPrimary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+
+    if (selected != null) {
+      onSelect(selected);
+    }
+  }
+
+  /// Semantically split Approval Level (`Default` / `Accept edits` / `Auto`)
+  /// vs. Workflow (`Plan`) popover matching the real distinction between
+  /// permission autonomy and read-only planning.
+  Future<void> _showModeMenu() async {
+    final onSelect = widget.onSelectMode;
+    final modes = widget.availableModes;
+    if (onSelect == null || modes.isEmpty) return;
+
+    final renderBox = _modeKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final colors = context.colors;
+
+    final approvalModes = <ModeInfo>[];
+    final workflowModes = <ModeInfo>[];
+    for (final mode in modes) {
+      if (approvalModeKindForId(mode.id) == ApprovalModeKind.plan) {
+        workflowModes.add(mode);
+      } else {
+        approvalModes.add(mode);
+      }
+    }
+
+    Widget buildModeRow(ModeInfo mode) {
+      final isSelected = mode.id == widget.currentModeId;
+      final kind = approvalModeKindForId(mode.id);
+      final iconColor = isSelected
+          ? colors.accentPrimary
+          : (kind == ApprovalModeKind.plan
+                ? colors.accentSecondary
+                : colors.textSecondary);
+      return _AnchoredMenuItem(
+        selected: isSelected,
+        onTap: () => Navigator.of(context).pop<String>(mode.id),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1.5),
+              child: AnimatedApprovalModeIcon(
+                kind: kind,
+                color: iconColor,
+                size: 15,
+                glowActive: isSelected,
+                glowIntensity: 0.85,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    mode.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                      weight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                  if (mode.description != null && mode.description!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Text(
+                        mode.description!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 10.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (isSelected)
+              Padding(
+                padding: const EdgeInsets.only(left: 8, top: 2),
+                child: Icon(
+                  PolyglotIcons.check,
+                  size: 14,
+                  color: colors.accentPrimary,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    final selected = await _showAnchoredMenu<String>(
+      context: context,
+      triggerBox: renderBox,
+      preferAbove: !widget.heroMode,
+      minWidth: 278,
+      maxWidth: 340,
+      children: [
+        if (approvalModes.isNotEmpty) ...[
+          const _MenuSectionHeader(label: 'APPROVAL LEVEL'),
+          for (final mode in approvalModes) buildModeRow(mode),
+        ],
+        if (approvalModes.isNotEmpty && workflowModes.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.45),
+            ),
+          ),
+        if (workflowModes.isNotEmpty) ...[
+          const _MenuSectionHeader(label: 'WORKFLOW'),
+          for (final mode in workflowModes) buildModeRow(mode),
+        ],
+      ],
+    );
+
+    if (selected != null) {
+      onSelect(selected);
+    }
+  }
+
+  List<(String id, String name, String? description, bool current)>
+  _availableModelChoices() {
     final opt = widget.modelConfigOption;
     if (opt != null && opt.options.isNotEmpty) {
       return [
         for (final choice in opt.options)
-          (choice.value, choice.name, choice.value == opt.currentValue),
+          (
+            choice.value,
+            choice.name,
+            choice.description,
+            choice.value == opt.currentValue,
+          ),
       ];
     }
     final legacy = widget.legacyModels;
     if (legacy != null && legacy.availableModels.isNotEmpty) {
       return [
         for (final model in legacy.availableModels)
-          (model.modelId, model.name, model.modelId == legacy.currentModelId),
+          (
+            model.modelId,
+            model.name,
+            model.description,
+            model.modelId == legacy.currentModelId,
+          ),
       ];
     }
     return const [];
@@ -333,7 +612,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final colors = context.colors;
     final isDark = context.isDark;
     final canSend = widget.controller.text.trim().isNotEmpty && !widget.isBusy;
-    final radius = BorderRadius.circular(widget.heroMode ? 16 : 13);
+    final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
     final heroShadows = widget.heroMode
         ? (isDark
@@ -364,9 +643,12 @@ final class _ComposerBarState extends State<ComposerBar> {
                 ])
         : const <BoxShadow>[];
 
-    // Base themed card stays static for instant 0 ms theme switching; only the
-    // focus accent border fades smoothly via AnimatedOpacity.
-    final composerCard = Stack(
+    final hasThoughtLevel =
+        widget.thoughtLevelConfigOption != null &&
+        widget.thoughtLevelConfigOption!.options.isNotEmpty;
+    final hasModes = widget.availableModes.isNotEmpty;
+
+    return Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
@@ -375,7 +657,9 @@ final class _ComposerBarState extends State<ComposerBar> {
               color: colors.bgElevated,
               borderRadius: radius,
               border: Border.all(
-                color: colors.borderStrong,
+                color: widget.heroMode
+                    ? colors.borderStrong
+                    : colors.borderSubtle.withValues(alpha: 0.65),
                 width: widget.heroMode ? 1.15 : 1.0,
               ),
               boxShadow: heroShadows,
@@ -405,7 +689,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         Padding(
           padding: widget.heroMode
               ? const EdgeInsets.fromLTRB(18, 18, 18, 14)
-              : const EdgeInsets.fromLTRB(16, 8, 8, 8),
+              : const EdgeInsets.fromLTRB(14, 10, 10, 8),
           child: widget.heroMode
               ? Column(
                   mainAxisSize: MainAxisSize.min,
@@ -418,9 +702,9 @@ final class _ComposerBarState extends State<ComposerBar> {
                         Expanded(
                           child: Row(
                             children: [
-                              Flexible(child: _buildAgentModelChip(colors)),
+                              Flexible(child: _buildHeroAgentChip(colors)),
                               const SizedBox(width: 8),
-                              Flexible(child: _buildWorkspaceChip(colors)),
+                              Flexible(child: _buildHeroWorkspaceChip(colors)),
                             ],
                           ),
                         ),
@@ -439,63 +723,59 @@ final class _ComposerBarState extends State<ComposerBar> {
                     ),
                   ],
                 )
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+              // Single-surface integrated borderless active composer:
+              // textarea + action button on top, quiet borderless controls +
+              // Orbital Context Ring integrated cleanly in the footer!
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: _buildTextField(
-                          colors,
-                          minLines: 1,
-                          maxLines: 6,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: _buildTextField(
+                              colors,
+                              minLines: 1,
+                              maxLines: 6,
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 10),
+                        _buildActionButton(colors, canSend: canSend),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    _buildActionButton(colors, canSend: canSend),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              _buildInlineModelControl(colors),
+                              if (hasThoughtLevel) ...[
+                                _MicroDot(color: colors.textMuted),
+                                _buildInlineEffortControl(colors),
+                              ],
+                              if (hasModes) ...[
+                                _MicroDot(color: colors.textMuted),
+                                _buildInlineModeControl(colors),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (widget.contextSize > 0) ...[
+                          const SizedBox(width: 10),
+                          _buildContextRingMeter(colors),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
-        ),
-      ],
-    );
-
-    if (widget.heroMode) {
-      return composerCard;
-    }
-
-    // Active transcript mode: quiet chip row tucked flush underneath composer
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        composerCard,
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: _buildAgentModelChip(colors, compact: true),
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(child: _buildWorkspaceChip(colors, compact: true)),
-                ],
-              ),
-            ),
-            if (widget.contextSize > 0) ...[
-              const SizedBox(width: 12),
-              Text(
-                '${_formatTokenCount(widget.contextUsed)} / ${_formatTokenCount(widget.contextSize)}',
-                style: PolyglotTypography.monoBadge(
-                  colors.textMuted,
-                  size: 11,
-                  weight: FontWeight.w400,
-                ),
-              ),
-            ],
-          ],
         ),
       ],
     );
@@ -516,66 +796,210 @@ final class _ComposerBarState extends State<ComposerBar> {
       textInputAction: TextInputAction.newline,
       style: PolyglotTypography.body(
         colors.textPrimary,
-        size: widget.heroMode ? 15 : 14,
+        size: widget.heroMode ? 15 : 13.5,
       ),
       decoration: InputDecoration(
         isDense: true,
         border: InputBorder.none,
         contentPadding: EdgeInsets.zero,
-        hintText: widget.isBusy
-            ? 'Agent is responding…'
-            : (widget.heroMode
-                  ? 'Describe a feature, inspect a repo, or start a conversation…'
-                  : 'Follow up… (Shift+Enter for newline)'),
+        hintText: widget.hasPendingPermission
+            ? 'Agent is awaiting permission…'
+            : (widget.isBusy
+                  ? 'Agent is responding…'
+                  : (widget.heroMode
+                        ? 'Describe a feature, inspect a repo, or start a conversation…'
+                        : 'Follow up… (Shift+Enter for newline)')),
         hintStyle: PolyglotTypography.body(
           widget.heroMode ? colors.textSecondary : colors.textMuted,
-          size: widget.heroMode ? 15 : 14,
+          size: widget.heroMode ? 15 : 13.5,
         ),
       ),
     ),
   );
 
-  Widget _buildAgentModelChip(PolyglotColors colors, {bool compact = false}) {
+  /// Borderless quiet model selector inside active composer footer.
+  Widget _buildInlineModelControl(PolyglotColors colors) {
+    final hasModelChoices =
+        widget.onSelectModel != null && _availableModelChoices().isNotEmpty;
+    final display = (widget.modelLabel != null && widget.modelLabel!.isNotEmpty)
+        ? widget.modelLabel!
+        : widget.agentName;
+    return _GhostInlineTrigger(
+      key: _modelKey,
+      onTap: hasModelChoices ? _showModelMenu : null,
+      tooltip: '${widget.agentName} · $display',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 190),
+            child: Text(
+              display,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                colors.textSecondary,
+                size: 11.5,
+              ),
+            ),
+          ),
+          if (hasModelChoices) ...[
+            const SizedBox(width: 3),
+            Icon(PolyglotIcons.chevronDown, size: 13, color: colors.textMuted),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Borderless animated Moon-Phase reasoning effort trigger (true silver
+  /// moonlight, smooth phase morph on level change).
+  Widget _buildInlineEffortControl(PolyglotColors colors) {
+    final opt = widget.thoughtLevelConfigOption!;
+    final interactive = widget.onSelectThoughtLevel != null;
+    final phase = lunarPhaseForOption(opt.options, opt.currentValue);
+    return _GhostInlineTrigger(
+      key: _thoughtKey,
+      onTap: interactive ? _showThoughtLevelMenu : null,
+      tooltip: '${opt.name}: ${opt.currentLabel} (${opt.options.length} levels)',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          LunarPhaseIcon(
+            phase: phase,
+            size: 13.5,
+            glowActive: phase > 0.02,
+          ),
+          const SizedBox(width: 5.5),
+          Text(
+            opt.currentLabel,
+            style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
+          ),
+          if (interactive) ...[
+            const SizedBox(width: 3),
+            Icon(PolyglotIcons.chevronDown, size: 13, color: colors.textMuted),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Borderless animated Approval Level / Plan Workflow trigger.
+  /// Visually transforms into a highlighted Plan Route pill when in Plan mode!
+  Widget _buildInlineModeControl(PolyglotColors colors) {
+    final interactive = widget.onSelectMode != null;
+    final label = widget.modeLabel ?? widget.currentModeId ?? 'Default';
+    final kind = approvalModeKindForId(widget.currentModeId);
+    final isPlan = kind == ApprovalModeKind.plan;
+    final isElevated =
+        kind == ApprovalModeKind.auto || kind == ApprovalModeKind.acceptEdits;
+
+    final fg = isPlan
+        ? colors.accentPrimary
+        : (isElevated ? colors.statusOk : colors.textSecondary);
+    final iconColor = isPlan
+        ? colors.accentPrimary
+        : (isElevated ? colors.statusOk : colors.textMuted);
+
+    return _GhostInlineTrigger(
+      key: _modeKey,
+      onTap: interactive ? _showModeMenu : null,
+      tooltip: isPlan ? 'Workflow: $label' : 'Approval level: $label',
+      restingBackground: isPlan
+          ? colors.bgAccentSubtle
+          : (isElevated ? colors.statusOkSubtle.withValues(alpha: 0.75) : null),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedApprovalModeIcon(
+            kind: kind,
+            color: iconColor,
+            size: 13.5,
+            glowActive: true,
+            glowIntensity: isPlan ? 1.0 : (isElevated ? 0.92 : 0.65),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: PolyglotTypography.uiLabel(
+              fg,
+              size: 11.5,
+              weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+            ),
+          ),
+          if (interactive) ...[
+            const SizedBox(width: 3),
+            Icon(
+              PolyglotIcons.chevronDown,
+              size: 13,
+              color: isPlan ? colors.accentPrimary : colors.textMuted,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildContextRingMeter(PolyglotColors colors) {
+    final fraction = widget.contextSize > 0
+        ? (widget.contextUsed / widget.contextSize).clamp(0.0, 1.0)
+        : 0.0;
+    final pct = (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
+    final usedText = _formatTokenCount(widget.contextUsed);
+    final totalText = _formatTokenCount(widget.contextSize);
+    return Tooltip(
+      message: 'Context: $usedText / $totalText ($pct%)',
+      child: Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            OrbitalContextRing(fraction: fraction, size: 13.5),
+            const SizedBox(width: 6),
+            Text(
+              usedText,
+              style: PolyglotTypography.monoBadge(
+                colors.textMuted,
+                size: 10.5,
+                weight: FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroAgentChip(PolyglotColors colors) {
     final hasModelChoices =
         widget.onSelectModel != null && _availableModelChoices().isNotEmpty;
     final modelText = widget.modelLabel;
     return PolyglotChip(
       key: _modelKey,
       onTap: hasModelChoices ? _showModelMenu : null,
-      padding: compact
-          ? const EdgeInsets.symmetric(horizontal: 9, vertical: 4)
-          : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      borderRadius: compact ? 7 : 9,
-      backgroundColor: compact ? colors.bgSubtle : colors.bgHover,
-      borderColor: compact ? colors.borderSubtle : null,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      borderRadius: 9,
+      backgroundColor: colors.bgHover,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!compact) ...[
-            StatusDot(
-              color: widget.isAgentReady ? colors.statusOk : colors.textMuted,
-              size: 6,
-            ),
-            const SizedBox(width: 6),
-          ],
+          StatusDot(
+            color: widget.isAgentReady ? colors.statusOk : colors.textMuted,
+            size: 6,
+          ),
+          const SizedBox(width: 6),
           Flexible(
             child: Text(
               widget.agentName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                compact ? colors.textSecondary : colors.textPrimary,
-                size: compact ? 11.5 : 12.5,
-              ),
+              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
             ),
           ),
           if (modelText != null && modelText.isNotEmpty) ...[
             Text(
               ' · ',
-              style: PolyglotTypography.uiLabel(
-                colors.textMuted,
-                size: compact ? 11.5 : 12.5,
-              ),
+              style: PolyglotTypography.uiLabel(colors.textMuted, size: 12.5),
             ),
             Flexible(
               child: ConstrainedBox(
@@ -586,7 +1010,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
                     colors.textSecondary,
-                    size: compact ? 11.5 : 12.5,
+                    size: 12.5,
                     weight: FontWeight.w400,
                   ),
                 ),
@@ -602,7 +1026,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  Widget _buildWorkspaceChip(PolyglotColors colors, {bool compact = false}) {
+  Widget _buildHeroWorkspaceChip(PolyglotColors colors) {
     final ws = widget.workspacePath;
     final interactive = widget.onSelectWorkspace != null;
     final label = (ws != null && ws.isNotEmpty)
@@ -611,23 +1035,16 @@ final class _ComposerBarState extends State<ComposerBar> {
               : ws)
         : 'Choose folder…';
 
-    final chip = PolyglotChip(
+    return PolyglotChip(
       key: _workspaceKey,
       onTap: interactive ? _showWorkspaceMenu : null,
-      padding: compact
-          ? const EdgeInsets.symmetric(horizontal: 8, vertical: 4)
-          : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      borderRadius: compact ? 7 : 9,
-      backgroundColor: compact ? colors.bgSubtle : colors.bgHover,
-      borderColor: compact ? colors.borderSubtle : null,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      borderRadius: 9,
+      backgroundColor: colors.bgHover,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            PolyglotIcons.folder,
-            size: compact ? 12.5 : 13.5,
-            color: colors.accentSecondary,
-          ),
+          Icon(PolyglotIcons.folder, size: 13.5, color: colors.accentSecondary),
           const SizedBox(width: 6),
           Flexible(
             child: ConstrainedBox(
@@ -637,8 +1054,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: PolyglotTypography.uiLabel(
-                  compact ? colors.textSecondary : colors.textPrimary,
-                  size: compact ? 11.5 : 12.5,
+                  colors.textPrimary,
+                  size: 12.5,
                 ),
               ),
             ),
@@ -650,13 +1067,6 @@ final class _ComposerBarState extends State<ComposerBar> {
         ],
       ),
     );
-
-    if (interactive) return chip;
-    return Tooltip(
-      message:
-          '${ws ?? label} · ${DefaultShortcuts.newSession.platformLabel} to start in another folder',
-      child: chip,
-    );
   }
 
   Widget _buildActionButton(PolyglotColors colors, {required bool canSend}) {
@@ -666,11 +1076,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         child: GestureDetector(
           onTap: widget.onStop,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
               color: colors.bgHover,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: colors.borderStrong),
+              borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -691,7 +1100,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       );
     }
 
-    final radius = BorderRadius.circular(10);
+    final radius = BorderRadius.circular(9);
     return MouseRegion(
       cursor: canSend ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
@@ -704,7 +1113,6 @@ final class _ComposerBarState extends State<ComposerBar> {
                 decoration: BoxDecoration(
                   color: colors.bgHover,
                   borderRadius: radius,
-                  border: Border.all(color: colors.borderSubtle),
                 ),
               ),
             ),
@@ -722,10 +1130,10 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(7.5),
               child: Icon(
                 PolyglotIcons.send,
-                size: 16,
+                size: 15,
                 color: canSend ? colors.accentOnPrimary : colors.textMuted,
               ),
             ),
@@ -754,8 +1162,97 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 }
 
-/// Shows an aerospace-styled popover anchored cleanly above or below [triggerBox]
-/// with zero overlap on the trigger chip and calibrated entrance motion.
+final class _MicroDot extends StatelessWidget {
+  const _MicroDot({required this.color});
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 2),
+    child: Container(
+      width: 2.5,
+      height: 2.5,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.4),
+        shape: BoxShape.circle,
+      ),
+    ),
+  );
+}
+
+/// Borderless hoverable inline control inside the integrated composer footer.
+final class _GhostInlineTrigger extends StatefulWidget {
+  const _GhostInlineTrigger({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.tooltip,
+    this.restingBackground,
+  });
+
+  final Widget child;
+  final VoidCallback? onTap;
+  final String? tooltip;
+  final Color? restingBackground;
+
+  @override
+  State<_GhostInlineTrigger> createState() => _GhostInlineTriggerState();
+}
+
+final class _GhostInlineTriggerState extends State<_GhostInlineTrigger> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final interactive = widget.onTap != null;
+    final radius = BorderRadius.circular(6);
+    final trigger = MouseRegion(
+      cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: widget.restingBackground ?? Colors.transparent,
+                  borderRadius: radius,
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: (_hovered && interactive) ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover,
+                    borderRadius: radius,
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              child: widget.child,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (widget.tooltip == null) return trigger;
+    return Tooltip(message: widget.tooltip!, child: trigger);
+  }
+}
+
+/// Shows an aerospace-styled border-diet popover anchored cleanly above or
+/// below [triggerBox] with soft shadow elevation and calibrated entrance motion.
 Future<T?> _showAnchoredMenu<T>({
   required BuildContext context,
   required RenderBox triggerBox,
@@ -821,11 +1318,13 @@ Future<T?> _showAnchoredMenu<T>({
                   decoration: BoxDecoration(
                     color: colors.bgElevated,
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: colors.borderStrong),
+                    border: Border.all(
+                      color: colors.borderSubtle.withValues(alpha: 0.55),
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Colors.black.withValues(
-                          alpha: isDark ? 0.44 : 0.14,
+                          alpha: isDark ? 0.48 : 0.14,
                         ),
                         offset: Offset(0, openAbove ? -8 : 10),
                         blurRadius: 28,
@@ -870,19 +1369,35 @@ Future<T?> _showAnchoredMenu<T>({
 }
 
 final class _MenuSectionHeader extends StatelessWidget {
-  const _MenuSectionHeader({required this.label});
+  const _MenuSectionHeader({required this.label, this.trailing});
+
   final String label;
+  final String? trailing;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-    child: Text(
-      label,
-      style: PolyglotTypography.mono(
-        context.colors.textMuted,
-        size: 10,
-        weight: FontWeight.w500,
-      ),
+    child: Row(
+      children: [
+        Text(
+          label,
+          style: PolyglotTypography.mono(
+            context.colors.textMuted,
+            size: 10,
+            weight: FontWeight.w500,
+          ),
+        ),
+        if (trailing != null) ...[
+          const Spacer(),
+          Text(
+            trailing!,
+            style: PolyglotTypography.mono(
+              context.colors.textMuted.withValues(alpha: 0.8),
+              size: 10,
+            ),
+          ),
+        ],
+      ],
     ),
   );
 }
@@ -923,9 +1438,9 @@ final class _AnchoredMenuItemState extends State<_AnchoredMenuItem> {
               color: _hovered
                   ? colors.bgHover
                   : (widget.selected
-                        ? colors.bgAccentSubtle.withValues(alpha: 0.5)
+                        ? colors.bgAccentSubtle.withValues(alpha: 0.65)
                         : Colors.transparent),
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(8),
             ),
             child: widget.child,
           ),

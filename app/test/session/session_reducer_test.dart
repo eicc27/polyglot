@@ -261,6 +261,221 @@ void main() {
       expect(failed.state.error?.isAuthError, isTrue);
       expect(failed.activityTransition, equals(AgentActivityState.error));
     });
+
+    test(
+      'preserves permission diffs across tool_call_update, tracks plan progress, modes, thought_level, and deduplicates file changes',
+      () {
+        final t0 = DateTime.utc(2026, 12, 5, 11, 0, 0);
+        var state = const SessionSnapshot(
+          id: 's2',
+          agentProfileId: 'agy',
+          workspacePath: r'C:\workspace\polyglot',
+        );
+
+        state = SessionReducer.applySessionCreated(
+          state,
+          const SessionNewResult(
+            sessionId: 'acp-m2',
+            modes: SessionModes(
+              currentModeId: 'default',
+              availableModes: [
+                ModeInfo(id: 'default', name: 'Default'),
+                ModeInfo(id: 'plan', name: 'Plan'),
+              ],
+            ),
+            configOptions: [
+              ConfigOption(
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  ConfigOptionChoice(
+                    value: 'gemini-4-neon',
+                    name: 'Gemini 4 Neon',
+                  ),
+                ],
+              ),
+              ConfigOption(
+                id: 'thought_level',
+                name: 'Thinking Level',
+                category: 'thought_level',
+                type: 'select',
+                currentValue: 'high',
+                options: [
+                  ConfigOptionChoice(value: 'low', name: 'Low'),
+                  ConfigOptionChoice(value: 'high', name: 'High'),
+                  ConfigOptionChoice(value: 'xhigh', name: 'Extra'),
+                ],
+              ),
+              ConfigOption(
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                type: 'select',
+                currentValue: 'default',
+                options: [
+                  ConfigOptionChoice(value: 'default', name: 'Default'),
+                  ConfigOptionChoice(value: 'plan', name: 'Plan'),
+                ],
+              ),
+            ],
+          ),
+        ).state;
+
+        expect(state.currentThoughtLevelLabel, equals('High'));
+        expect(state.currentModeLabel, equals('Default'));
+
+        // Mode update syncs both legacy modes and configOptions
+        state = SessionReducer.reduceUpdate(
+          state,
+          const CurrentModeUpdate(currentModeId: 'plan'),
+          now: t0,
+          nextEntryId: nextId,
+        ).state;
+        expect(state.currentModeId, equals('plan'));
+        expect(state.currentModeLabel, equals('Plan'));
+        expect(state.modes?.currentModeId, equals('plan'));
+
+        // Plan progress calculation
+        state = SessionReducer.reduceUpdate(
+          state,
+          const PlanUpdate(
+            entries: [
+              PlanEntry(content: 'Inspect files', status: 'completed'),
+              PlanEntry(content: 'Edit hello.txt', status: 'in_progress'),
+              PlanEntry(content: 'Run tests', status: 'pending'),
+            ],
+          ),
+          now: t0.add(const Duration(seconds: 1)),
+          nextEntryId: nextId,
+        ).state;
+        expect(state.planProgress.completed, equals(1));
+        expect(state.planProgress.inProgress, equals(1));
+        expect(state.planProgress.total, equals(3));
+
+        // Tool call starts -> permission attaches diff -> status patch sends text only
+        state = SessionReducer.reduceUpdate(
+          state,
+          const ToolCallStartUpdate(
+            toolCallId: 'call_edit_1',
+            title: 'File hello.txt',
+            kind: 'edit',
+            status: ToolCallStatus.pending,
+            locations: [ToolCallLocation(path: 'C:/workspace/polyglot/hello.txt')],
+          ),
+          now: t0.add(const Duration(seconds: 2)),
+          nextEntryId: nextId,
+        ).state;
+
+        state = SessionReducer.setPendingPermission(
+          state,
+          request: const PermissionRequest(
+            sessionId: 'acp-m2',
+            toolCall: <String, Object?>{
+              'toolCallId': 'call_edit_1',
+              'kind': 'edit',
+              'title': 'File hello.txt',
+              'content': <Object?>[
+                <String, Object?>{
+                  'type': 'diff',
+                  'path': r'C:\workspace\polyglot\hello.txt',
+                  'oldText': 'hello\nworld',
+                  'newText': 'hello\npolyglot\nM2',
+                },
+              ],
+            },
+            options: [
+              PermissionOption(
+                optionId: 'allow',
+                name: 'Allow',
+                kind: 'allow_once',
+              ),
+            ],
+          ),
+          now: t0.add(const Duration(seconds: 3)),
+        ).state;
+
+        // Subsequent tool_call_update carries text output and leading `/C:/` path
+        state = SessionReducer.reduceUpdate(
+          state,
+          const ToolCallPatchUpdate(
+            toolCallId: 'call_edit_1',
+            status: ToolCallStatus.completed,
+            locations: [
+              ToolCallLocation(path: '/C:/workspace/polyglot/hello.txt'),
+            ],
+            content: [ToolCallBlockContent(TextContent('Applied edit.'))],
+          ),
+          now: t0.add(const Duration(seconds: 4)),
+          nextEntryId: nextId,
+        ).state;
+
+        // Diff must still be preserved after text-only patch!
+        expect(state.allDiffs, hasLength(1));
+        expect(state.allDiffs.single.displayPath, equals('hello.txt'));
+        expect(state.allDiffs.single.addedLines, equals(2));
+        expect(state.allDiffs.single.removedLines, equals(1));
+
+        // Windows slash/prefix variants deduplicate cleanly to 1 touched file
+        expect(state.touchedFiles, hasLength(1));
+        expect(state.touchedFiles.single.displayPath, equals('hello.txt'));
+        expect(state.touchedFiles.single.hasDiff, isTrue);
+      },
+    );
+
+    test(
+      'maps live agy update_steps tool calls directly into Plan without transcript clutter',
+      () {
+        final t0 = DateTime.utc(2026, 12, 6, 0, 1, 0);
+        var state = const SessionSnapshot(
+          id: 's-plan',
+          agentProfileId: 'agy',
+          workspacePath: r'C:\Users\chen\Documents\Code',
+          acpSessionId: 'acp-plan',
+        );
+
+        state = SessionReducer.reduceUpdate(
+          state,
+          const ToolCallStartUpdate(
+            toolCallId: 'call_8673964839090101996',
+            name: 'update_steps',
+            title: 'Run update_steps',
+            kind: 'other',
+            status: ToolCallStatus.completed,
+            rawInput: <String, Object?>{
+              'steps': <Object?>[
+                <String, Object?>{
+                  'status': 'done',
+                  'title': 'Say hello to the user',
+                },
+                <String, Object?>{
+                  'status': 'in_progress',
+                  'title': 'Edit hello.txt in workspace',
+                },
+                <String, Object?>{
+                  'status': 'pending',
+                  'title': 'Verify edit and write walkthrough',
+                },
+              ],
+            },
+          ),
+          now: t0,
+          nextEntryId: nextId,
+        ).state;
+
+        expect(state.entries, isEmpty);
+        expect(state.plan, hasLength(3));
+        expect(state.plan[0].content, equals('Say hello to the user'));
+        expect(state.plan[0].status, equals('completed'));
+        expect(state.plan[1].status, equals('in_progress'));
+        expect(state.plan[2].status, equals('pending'));
+        expect(state.planProgress.completed, equals(1));
+        expect(state.planProgress.inProgress, equals(1));
+        expect(state.planProgress.total, equals(3));
+      },
+    );
   });
 
   group('AgentStateEventBus', () {

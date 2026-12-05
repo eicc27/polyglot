@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
@@ -12,10 +13,12 @@ import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import 'markdown_view.dart';
+import 'tool_call_row.dart';
 
-/// Document-style streaming transcript paired with a docked composer.
+/// Document-style streaming transcript paired with approval bar & docked composer.
 final class TranscriptView extends StatefulWidget {
   const TranscriptView({
     super.key,
@@ -24,7 +27,11 @@ final class TranscriptView extends StatefulWidget {
     required this.composerFocusNode,
     required this.recentWorkspaces,
     required this.onOpenLog,
+    required this.onOpenDiffInReview,
     required this.onRetryConnect,
+    this.onSelectModel,
+    this.onSelectThoughtLevel,
+    this.onSelectMode,
   });
 
   final SessionController controller;
@@ -32,7 +39,11 @@ final class TranscriptView extends StatefulWidget {
   final FocusNode composerFocusNode;
   final List<WorkspaceEntry> recentWorkspaces;
   final VoidCallback onOpenLog;
+  final ValueChanged<String> onOpenDiffInReview;
   final VoidCallback onRetryConnect;
+  final ValueChanged<String>? onSelectModel;
+  final ValueChanged<String>? onSelectThoughtLevel;
+  final ValueChanged<String>? onSelectMode;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -128,8 +139,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
         final state = widget.controller.state;
         final entries = state.entries;
         final error = state.error;
+        final pending = state.pendingPermission;
+        final isMac = Platform.isMacOS;
 
-        return Column(
+        final body = Column(
           children: [
             Expanded(
               child: NotificationListener<ScrollNotification>(
@@ -146,7 +159,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                     Key revealKey;
                     if (index < entries.length) {
                       final entry = entries[index];
-                      item = _buildEntry(entry);
+                      item = _buildEntry(entry, state.workspacePath);
                       revealKey = ValueKey<String>('entry-${entry.id}');
                     } else if (state.isBusy && index == entries.length) {
                       item = _StreamingIndicator(
@@ -181,60 +194,166 @@ final class _TranscriptViewState extends State<TranscriptView> {
               ),
             ),
             Container(
-              padding: const EdgeInsets.fromLTRB(32, 10, 32, 16),
-              decoration: BoxDecoration(
-                color: colors.bgCanvas,
-                border: Border(
-                  top: BorderSide(
-                    color: colors.borderSubtle.withValues(alpha: 0.65),
-                  ),
-                ),
-              ),
+              padding: const EdgeInsets.fromLTRB(32, 8, 32, 18),
+              color: colors.bgCanvas,
               child: Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 740),
-                  child: ComposerBar(
-                    controller: widget.composerController,
-                    focusNode: widget.composerFocusNode,
-                    heroMode: false,
-                    agentName: widget.controller.profile.name,
-                    isAgentReady: state.isConnected || state.error == null,
-                    isBusy: state.isBusy,
-                    workspacePath: state.workspacePath,
-                    recentWorkspaces: widget.recentWorkspaces,
-                    onSubmit: (text) =>
-                        unawaited(widget.controller.sendPrompt(text)),
-                    onStop: widget.controller.cancelTurn,
-                    modelLabel: state.currentModelLabel,
-                    modelConfigOption: state.modelConfigOption,
-                    legacyModels: state.models,
-                    onSelectModel: state.isConnected
-                        ? (id) => unawaited(widget.controller.selectModel(id))
-                        : null,
-                    contextUsed: state.usage.contextUsed,
-                    contextSize: state.usage.contextSize,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AnimatedSize(
+                        duration: PolyglotMotion.normal(context),
+                        curve: PolyglotMotion.easeOut,
+                        alignment: Alignment.bottomCenter,
+                        child: state.pendingPermission != null
+                            ? ApprovalBar(
+                                pending: state.pendingPermission!,
+                                workspacePath: state.workspacePath,
+                                onSelectOption: (optionId) => widget.controller
+                                    .respondToPermission(
+                                      PermissionSelected(optionId),
+                                    ),
+                                onCancel: () => widget.controller
+                                    .respondToPermission(
+                                      const PermissionCancelled(),
+                                    ),
+                                onViewFullDiff: widget.onOpenDiffInReview,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      ComposerBar(
+                        controller: widget.composerController,
+                        focusNode: widget.composerFocusNode,
+                        heroMode: false,
+                        agentName: widget.controller.profile.name,
+                        isAgentReady: state.isConnected || state.error == null,
+                        isBusy: state.isBusy,
+                        workspacePath: state.workspacePath,
+                        recentWorkspaces: widget.recentWorkspaces,
+                        onSubmit: (text) =>
+                            unawaited(widget.controller.sendPrompt(text)),
+                        onStop: widget.controller.cancelTurn,
+                        modelLabel: state.currentModelLabel,
+                        modelConfigOption: state.modelConfigOption,
+                        legacyModels: state.models,
+                        onSelectModel: state.isConnected
+                            ? (id) =>
+                                  (widget.onSelectModel ??
+                                          (v) => unawaited(
+                                            widget.controller.selectModel(v),
+                                          ))
+                                      .call(id)
+                            : null,
+                        thoughtLevelConfigOption:
+                            state.thoughtLevelConfigOption,
+                        onSelectThoughtLevel: state.isConnected
+                            ? (level) =>
+                                  (widget.onSelectThoughtLevel ??
+                                          (v) => unawaited(
+                                            widget.controller
+                                                .selectThoughtLevel(v),
+                                          ))
+                                      .call(level)
+                            : null,
+                        modeLabel: state.currentModeLabel,
+                        currentModeId: state.currentModeId,
+                        availableModes: state.availableModes,
+                        onSelectMode: state.isConnected
+                            ? (modeId) =>
+                                  (widget.onSelectMode ??
+                                          (v) => unawaited(
+                                            widget.controller.selectMode(v),
+                                          ))
+                                      .call(modeId)
+                            : null,
+                        contextUsed: state.usage.contextUsed,
+                        contextSize: state.usage.contextSize,
+                        hasPendingPermission: pending != null,
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ],
         );
+
+        if (pending == null) return body;
+
+        void allowOnce() {
+          if (widget.composerController.text.trim().isNotEmpty) return;
+          final allow = pending.request.primaryAllowOption;
+          if (allow != null) {
+            widget.controller.respondToPermission(
+              PermissionSelected(allow.optionId),
+            );
+          }
+        }
+
+        void allowAlways() {
+          final allow =
+              pending.request.primaryAllowAlwaysOption ??
+              pending.request.primaryAllowOption;
+          if (allow != null) {
+            widget.controller.respondToPermission(
+              PermissionSelected(allow.optionId),
+            );
+          }
+        }
+
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.enter): allowOnce,
+            const SingleActivator(LogicalKeyboardKey.numpadEnter): allowOnce,
+            SingleActivator(
+              LogicalKeyboardKey.enter,
+              meta: isMac,
+              control: !isMac,
+            ): allowAlways,
+            SingleActivator(
+              LogicalKeyboardKey.numpadEnter,
+              meta: isMac,
+              control: !isMac,
+            ): allowAlways,
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              final reject = pending.request.primaryRejectOption;
+              if (reject != null) {
+                widget.controller.respondToPermission(
+                  PermissionSelected(reject.optionId),
+                );
+              } else {
+                widget.controller.respondToPermission(
+                  const PermissionCancelled(),
+                );
+              }
+            },
+          },
+          child: body,
+        );
       },
     );
   }
 
-  Widget _buildEntry(TranscriptEntry entry) => switch (entry) {
-    final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
-    final ThoughtEntry thought => _ThoughtRow(
-      key: ValueKey<String>(thought.id),
-      entry: thought,
-    ),
-    final AssistantMessageEntry message => PolyglotMarkdownView(
-      key: ValueKey<String>(message.id),
-      data: message.text,
-    ),
-    final ToolCallEntry tool => _ToolCallOneLineRow(entry: tool),
-  };
+  Widget _buildEntry(TranscriptEntry entry, String workspacePath) =>
+      switch (entry) {
+        final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
+        final ThoughtEntry thought => _ThoughtRow(
+          key: ValueKey<String>(thought.id),
+          entry: thought,
+        ),
+        final AssistantMessageEntry message => PolyglotMarkdownView(
+          key: ValueKey<String>(message.id),
+          data: message.text,
+        ),
+        final ToolCallEntry tool => ToolCallRow(
+          key: ValueKey<String>(tool.id),
+          entry: tool,
+          workspacePath: workspacePath,
+          onOpenDiffInReview: widget.onOpenDiffInReview,
+        ),
+      };
 }
 
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
@@ -310,11 +429,10 @@ final class _UserPromptCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 16, 12),
+      padding: const EdgeInsets.fromLTRB(14, 13, 16, 13),
       decoration: BoxDecoration(
         color: colors.bgUserCard,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: colors.borderSubtle),
       ),
       child: IntrinsicHeight(
         child: Row(
@@ -463,46 +581,6 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
               widget.entry.text.trim(),
               style: PolyglotTypography.body(colors.textMuted, size: 12.5),
             ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-final class _ToolCallOneLineRow extends StatelessWidget {
-  const _ToolCallOneLineRow({required this.entry});
-
-  final ToolCallEntry entry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final statusColor = switch (entry.status) {
-      ToolCallStatus.completed => colors.statusOk,
-      ToolCallStatus.failed => colors.statusDanger,
-      ToolCallStatus.pending ||
-      ToolCallStatus.inProgress => colors.accentPrimary,
-    };
-    return Row(
-      children: [
-        SizedBox(
-          width: 12,
-          child: Center(
-            child: StatusDot(
-              color: statusColor,
-              size: 6,
-              pulsing: entry.status == ToolCallStatus.inProgress,
-            ),
-          ),
-        ),
-        const SizedBox(width: 7),
-        Expanded(
-          child: Text(
-            entry.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.mono(colors.textMuted, size: 11.5),
           ),
         ),
       ],

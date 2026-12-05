@@ -290,6 +290,7 @@ abstract final class PolyglotTypography {
     fontFamilyFallback: cjkFallback,
     fontSize: size,
     height: 1.35,
+    leadingDistribution: TextLeadingDistribution.even,
     fontWeight: weight,
     color: color,
   );
@@ -304,6 +305,7 @@ abstract final class PolyglotTypography {
     fontFamilyFallback: cjkFallback,
     fontSize: size,
     height: height,
+    leadingDistribution: TextLeadingDistribution.even,
     fontWeight: weight,
     color: color,
   );

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
+import '../../design/glow_layer.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
@@ -113,17 +114,36 @@ final class PolyglotMarkdownView extends StatelessWidget {
                   children: [
                     SizedBox(
                       width: ordered ? 20 : 19,
-                      child: Padding(
-                        padding: EdgeInsets.only(left: ordered ? 0 : 3),
-                        child: Text(
-                          ordered ? '${i + 1}.' : '•',
-                          style: PolyglotTypography.body(
-                            colors.accentSecondary,
-                            size: 13.5,
-                            weight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
+                      child: ordered
+                          ? Text(
+                              '${i + 1}.',
+                              style: PolyglotTypography.body(
+                                colors.accentSecondary,
+                                size: 13.5,
+                                weight: FontWeight.w500,
+                              ),
+                            )
+                          : Padding(
+                              padding: const EdgeInsets.only(left: 4, top: 8),
+                              child: Align(
+                                alignment: Alignment.topLeft,
+                                child: PolyglotGlowLayer(
+                                  color: colors.accentSecondary,
+                                  style: PolyglotGlowStyle.pinpoint,
+                                  radius: 5.5,
+                                  darkOpacity: 0.28,
+                                  lightOpacity: 0.16,
+                                  child: Container(
+                                    width: 4.5,
+                                    height: 4.5,
+                                    decoration: BoxDecoration(
+                                      color: colors.accentSecondary,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
                     ),
                     Expanded(child: _buildListItem(context, items[i])),
                   ],

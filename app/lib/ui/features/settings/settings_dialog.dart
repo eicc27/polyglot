@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_detector.dart';
 import '../../../services/app_settings.dart';
+import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
@@ -352,6 +353,84 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 ],
                             ],
                           ),
+                          const SizedBox(height: 18),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Optional glow layer',
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textPrimary,
+                                        size: 13,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Subtle bloom on active telemetry icons',
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 11.5,
+                                        weight: FontWeight.w400,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _SegmentedChoice<bool>(
+                                      value: settings.glowEffectsEnabled,
+                                      items: const [
+                                        (true, 'On'),
+                                        (false, 'Off'),
+                                      ],
+                                      onChanged: (enabled) => unawaited(
+                                        widget.settingsService
+                                            .setGlowEffectsEnabled(enabled),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 20),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'File icon pack',
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textPrimary,
+                                        size: 13,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Pluggable SVG icons for diffs and changes',
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 11.5,
+                                        weight: FontWeight.w400,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _SegmentedChoice<String>(
+                                      value: settings.fileIconThemeId,
+                                      items: [
+                                        for (final pack
+                                            in FileIconPackDescriptor.all)
+                                          (pack.id, pack.name),
+                                      ],
+                                      onChanged: (id) => unawaited(
+                                        widget.settingsService
+                                            .setFileIconThemeId(id),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -485,6 +564,31 @@ final class _ThemeSegmentedControl extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return _SegmentedChoice<ThemePreference>(
+      value: value,
+      items: const [
+        (ThemePreference.system, 'System'),
+        (ThemePreference.light, 'Light'),
+        (ThemePreference.dark, 'Dark'),
+      ],
+      onChanged: onChanged,
+    );
+  }
+}
+
+final class _SegmentedChoice<T> extends StatelessWidget {
+  const _SegmentedChoice({
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<(T, String)> items;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
     final colors = context.colors;
     return Container(
       padding: const EdgeInsets.all(3),
@@ -496,14 +600,10 @@ final class _ThemeSegmentedControl extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final (pref, label) in const [
-            (ThemePreference.system, 'System'),
-            (ThemePreference.light, 'Light'),
-            (ThemePreference.dark, 'Dark'),
-          ])
+          for (final (itemValue, label) in items)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => onChanged(pref),
+              onTap: () => onChanged(itemValue),
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: Container(
@@ -512,20 +612,24 @@ final class _ThemeSegmentedControl extends StatelessWidget {
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: value == pref
+                    color: value == itemValue
                         ? colors.bgElevated
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(6),
-                    border: value == pref
+                    border: value == itemValue
                         ? Border.all(color: colors.borderSubtle)
                         : null,
                   ),
                   child: Text(
                     label,
                     style: PolyglotTypography.uiLabel(
-                      value == pref ? colors.textPrimary : colors.textSecondary,
+                      value == itemValue
+                          ? colors.textPrimary
+                          : colors.textSecondary,
                       size: 12,
-                      weight: value == pref ? FontWeight.w500 : FontWeight.w400,
+                      weight: value == itemValue
+                          ? FontWeight.w500
+                          : FontWeight.w400,
                     ),
                   ),
                 ),

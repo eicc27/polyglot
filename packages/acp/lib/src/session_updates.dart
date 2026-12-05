@@ -62,6 +62,9 @@ sealed class ToolCallContent {
           'terminalId',
           context: 'ToolCallTerminalContent',
         ),
+        command: optionalString(json, 'command'),
+        output: optionalString(json, 'output'),
+        exitCode: optionalInt(json, 'exitCode'),
       ),
       _ => ToolCallUnknownContent(
         type: type,
@@ -89,8 +92,17 @@ final class ToolCallDiffContent extends ToolCallContent {
 }
 
 final class ToolCallTerminalContent extends ToolCallContent {
-  const ToolCallTerminalContent({required this.terminalId});
+  const ToolCallTerminalContent({
+    required this.terminalId,
+    this.command,
+    this.output,
+    this.exitCode,
+  });
+
   final String terminalId;
+  final String? command;
+  final String? output;
+  final int? exitCode;
 }
 
 final class ToolCallUnknownContent extends ToolCallContent {
@@ -124,7 +136,11 @@ final class PlanEntry {
   const PlanEntry({required this.content, required this.status, this.priority});
 
   factory PlanEntry.fromJson(Map<String, Object?> json) => PlanEntry(
-    content: requireString(json, 'content', context: 'PlanEntry'),
+    content:
+        optionalString(json, 'content') ??
+        optionalString(json, 'title') ??
+        optionalString(json, 'step') ??
+        requireString(json, 'content', context: 'PlanEntry'),
     status: optionalString(json, 'status') ?? 'pending',
     priority: optionalString(json, 'priority'),
   );
@@ -240,6 +256,7 @@ sealed class SessionUpdate {
   static ToolCallStartUpdate _parseToolCallStart(Map<String, Object?> json) =>
       ToolCallStartUpdate(
         toolCallId: requireString(json, 'toolCallId', context: 'tool_call'),
+        name: optionalString(json, 'name'),
         title:
             optionalString(json, 'title') ??
             optionalString(json, 'name') ??
@@ -262,7 +279,7 @@ sealed class SessionUpdate {
             requireJsonMap(raw, context: 'ToolCallContent'),
           ),
         ),
-        rawInput: json['rawInput'],
+        rawInput: json.containsKey('rawInput') ? json['rawInput'] : json['args'],
         rawOutput: json['rawOutput'],
       );
 
@@ -273,6 +290,7 @@ sealed class SessionUpdate {
           'toolCallId',
           context: 'tool_call_update',
         ),
+        name: optionalString(json, 'name'),
         title: optionalString(json, 'title'),
         kind: optionalString(json, 'kind'),
         status: ToolCallStatus.tryFromWire(optionalString(json, 'status')),
@@ -294,8 +312,10 @@ sealed class SessionUpdate {
                 ),
               )
             : null,
-        rawInput: json.containsKey('rawInput') ? json['rawInput'] : null,
-        hasRawInput: json.containsKey('rawInput'),
+        rawInput: json.containsKey('rawInput')
+            ? json['rawInput']
+            : (json.containsKey('args') ? json['args'] : null),
+        hasRawInput: json.containsKey('rawInput') || json.containsKey('args'),
         rawOutput: json.containsKey('rawOutput') ? json['rawOutput'] : null,
         hasRawOutput: json.containsKey('rawOutput'),
       );
@@ -343,6 +363,7 @@ final class ToolCallStartUpdate extends SessionUpdate {
     required this.toolCallId,
     required this.title,
     required this.status,
+    this.name,
     this.kind,
     this.locations = const [],
     this.content = const [],
@@ -351,6 +372,7 @@ final class ToolCallStartUpdate extends SessionUpdate {
   });
 
   final String toolCallId;
+  final String? name;
   final String title;
   final String? kind;
   final ToolCallStatus status;
@@ -364,6 +386,7 @@ final class ToolCallStartUpdate extends SessionUpdate {
 final class ToolCallPatchUpdate extends SessionUpdate {
   const ToolCallPatchUpdate({
     required this.toolCallId,
+    this.name,
     this.title,
     this.kind,
     this.status,
@@ -376,6 +399,7 @@ final class ToolCallPatchUpdate extends SessionUpdate {
   });
 
   final String toolCallId;
+  final String? name;
   final String? title;
   final String? kind;
   final ToolCallStatus? status;
@@ -440,4 +464,58 @@ final class UnknownSessionUpdate extends SessionUpdate {
 
   final String kind;
   final Map<String, Object?> raw;
+}
+
+/// Typed inspection helpers for the nested `toolCall` payload of a
+/// [PermissionRequest].
+extension PermissionRequestToolCallDetails on PermissionRequest {
+  /// Typed `locations` attached to this permission request's tool call.
+  List<ToolCallLocation> get locations {
+    final rawList = toolCall['locations'];
+    if (rawList is! List<Object?>) return const [];
+    final parsed = <ToolCallLocation>[];
+    for (final raw in rawList) {
+      if (raw is Map<Object?, Object?>) {
+        try {
+          parsed.add(
+            ToolCallLocation.fromJson(raw.cast<String, Object?>()),
+          );
+        } on FormatException {
+          // Ignore malformed optional location items.
+        }
+      }
+    }
+    return List<ToolCallLocation>.unmodifiable(parsed);
+  }
+
+  /// Typed `content` items (diffs, blocks, terminals) attached to the tool call.
+  List<ToolCallContent> get content {
+    final rawList = toolCall['content'];
+    if (rawList is! List<Object?>) return const [];
+    final parsed = <ToolCallContent>[];
+    for (final raw in rawList) {
+      if (raw is Map<Object?, Object?>) {
+        try {
+          parsed.add(
+            ToolCallContent.fromJson(raw.cast<String, Object?>()),
+          );
+        } on FormatException {
+          // Ignore malformed optional content items.
+        }
+      }
+    }
+    return List<ToolCallContent>.unmodifiable(parsed);
+  }
+
+  /// All typed [ToolCallDiffContent] blocks present on the permission request.
+  List<ToolCallDiffContent> get diffs =>
+      content.whereType<ToolCallDiffContent>().toList(growable: false);
+
+  /// First diff block if this permission request proposes a file edit.
+  ToolCallDiffContent? get primaryDiff {
+    for (final item in content) {
+      if (item is ToolCallDiffContent) return item;
+    }
+    return null;
+  }
 }

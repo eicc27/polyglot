@@ -72,7 +72,7 @@ Decided in a design interview on 2026-12-05. This is the source of truth for UI 
 | Toggle context panel | ⌘J | Ctrl+J |
 | Stop agent | ⌘. | Ctrl+. |
 | Focus composer | ⌘L | Ctrl+L |
-| Approve / Reject | ⌘↵ / Esc | Ctrl+↵ / Esc |
+| Approve once / Allow in workspace / Reject | ↵ / ⌘↵ / Esc | Enter / Ctrl+↵ / Esc |
 
 ## Visual style (Aerospace / Flight Manual)
 - Follows the system light/dark setting; **both themes designed equally**.
