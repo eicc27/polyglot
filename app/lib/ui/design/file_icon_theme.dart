@@ -171,6 +171,52 @@ abstract final class CatppuccinFileIconResolver {
     final iconName = resolveIconName(filePath);
     return 'assets/icons/catppuccin/$flavor/$iconName.svg';
   }
+
+  /// Asset path for the bundled Catppuccin folder icon matching [isDark].
+  static String folderAssetPath({required bool isDark}) {
+    final flavor = isDark ? 'mocha' : 'latte';
+    return 'assets/icons/catppuccin/$flavor/folder.svg';
+  }
+}
+
+/// Displays the bundled MIT Catppuccin folder SVG icon (`mocha` / `latte`)
+/// or a minimal outline glyph when `minimal` pack is selected.
+final class PolyglotFolderIcon extends StatelessWidget {
+  const PolyglotFolderIcon({
+    super.key,
+    this.size = 15,
+    this.themeIdOverride,
+  });
+
+  final double size;
+  final String? themeIdOverride;
+
+  @override
+  Widget build(BuildContext context) {
+    final themeId =
+        themeIdOverride ?? PolyglotWindowScope.fileIconThemeIdOf(context);
+    final colors = context.colors;
+
+    if (themeId == 'minimal') {
+      return Icon(PolyglotIcons.folder, size: size, color: colors.textMuted);
+    }
+
+    final assetPath = CatppuccinFileIconResolver.folderAssetPath(
+      isDark: context.isDark,
+    );
+    return SizedBox(
+      width: size,
+      height: size,
+      child: SvgPicture.asset(
+        assetPath,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        placeholderBuilder: (_) =>
+            Icon(PolyglotIcons.folder, size: size, color: colors.textMuted),
+      ),
+    );
+  }
 }
 
 /// Displays the active file-icon pack glyph for [filePath].

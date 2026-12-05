@@ -3,31 +3,48 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
+import '../../../agents/agent_profile.dart';
+import '../../../agents/agent_registry.dart';
+import '../../../infra/polyglot_db.dart';
 import '../../../services/app_settings.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
+import 'agent_auth_dialog.dart';
+import 'custom_agent_dialog.dart';
 
-/// M1 Settings sheet: agent executable path, default workspace, and theme/accent.
+/// Top-level tabs inside the M3 Settings dialog.
+enum SettingsTab { appearance, agents, workspace }
+
+/// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Workspace`).
+///
+/// - Zero nested card borders (tonal fill hierarchy with a single outer frame)
+/// - `Agents` tab manages built-in Antigravity & Codex (with symmetric tier
+///   badges), pluggable Custom ACP servers, and the OFF-by-default
+///   `Developer diagnostics` toggle (which gates ACP logs & SQLite telemetry).
 final class SettingsDialog extends StatefulWidget {
   const SettingsDialog({
     super.key,
     required this.settingsService,
-    required this.detection,
-    required this.onRecheckAgent,
+    required this.agentRegistry,
+    this.workingDirectory,
+    this.initialTab = SettingsTab.appearance,
   });
 
   final SettingsService settingsService;
-  final AgentDetectionResult? detection;
-  final Future<void> Function() onRecheckAgent;
+  final AgentRegistry agentRegistry;
+  final String? workingDirectory;
+  final SettingsTab initialTab;
 
   static Future<void> show(
     BuildContext context, {
     required SettingsService settingsService,
-    required AgentDetectionResult? detection,
-    required Future<void> Function() onRecheckAgent,
+    required AgentRegistry agentRegistry,
+    String? workingDirectory,
+    SettingsTab initialTab = SettingsTab.appearance,
   }) {
     final duration = PolyglotMotion.normal(context);
     return showGeneralDialog<void>(
@@ -38,8 +55,9 @@ final class SettingsDialog extends StatefulWidget {
       transitionDuration: duration,
       pageBuilder: (_, _, _) => SettingsDialog(
         settingsService: settingsService,
-        detection: detection,
-        onRecheckAgent: onRecheckAgent,
+        agentRegistry: agentRegistry,
+        workingDirectory: workingDirectory,
+        initialTab: initialTab,
       ),
       transitionBuilder: (_, animation, _, child) {
         final curved = CurvedAnimation(
@@ -63,24 +81,37 @@ final class SettingsDialog extends StatefulWidget {
 }
 
 final class _SettingsDialogState extends State<SettingsDialog> {
-  late final TextEditingController _agyPathController;
+  late SettingsTab _activeTab;
   late final TextEditingController _workspaceController;
-  final FocusNode _agyFocusNode = FocusNode();
   final FocusNode _workspaceFocusNode = FocusNode();
-  bool _checking = false;
+
+  final Map<String, TextEditingController> _execControllers = {};
+  final Map<String, FocusNode> _execFocusNodes = {};
 
   @override
   void initState() {
     super.initState();
+    _activeTab = widget.initialTab;
     final s = widget.settingsService.settings;
-    _agyPathController = TextEditingController(
-      text: s.executableOverrideFor('agy') ?? '',
-    );
     _workspaceController = TextEditingController(
       text: s.defaultWorkspace ?? '',
     );
-    _agyFocusNode.addListener(_onFocusChanged);
     _workspaceFocusNode.addListener(_onFocusChanged);
+    _ensureExecControllers();
+  }
+
+  void _ensureExecControllers() {
+    final s = widget.settingsService.settings;
+    for (final adapter in widget.agentRegistry.adapters) {
+      if (!adapter.isBuiltIn) continue;
+      if (!_execControllers.containsKey(adapter.id)) {
+        _execControllers[adapter.id] = TextEditingController(
+          text: s.executableOverrideFor(adapter.id) ?? '',
+        );
+        final focus = FocusNode()..addListener(_onFocusChanged);
+        _execFocusNodes[adapter.id] = focus;
+      }
+    }
   }
 
   void _onFocusChanged() {
@@ -89,25 +120,29 @@ final class _SettingsDialogState extends State<SettingsDialog> {
 
   @override
   void dispose() {
-    _agyFocusNode
-      ..removeListener(_onFocusChanged)
-      ..dispose();
     _workspaceFocusNode
       ..removeListener(_onFocusChanged)
       ..dispose();
-    _agyPathController.dispose();
     _workspaceController.dispose();
+    for (final focus in _execFocusNodes.values) {
+      focus
+        ..removeListener(_onFocusChanged)
+        ..dispose();
+    }
+    for (final controller in _execControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
-  Future<void> _saveAgyPathIfChanged(String raw) async {
+  Future<void> _saveExecOverrideIfChanged(String agentId, String raw) async {
     final next = raw.trim();
     final current =
-        (widget.settingsService.settings.executableOverrideFor('agy') ?? '')
+        (widget.settingsService.settings.executableOverrideFor(agentId) ?? '')
             .trim();
     if (next == current) return;
-    await widget.settingsService.setAgentExecutablePath('agy', next);
-    await _runRecheck();
+    await widget.settingsService.setAgentExecutablePath(agentId, next);
+    await widget.agentRegistry.detectAgent(agentId);
   }
 
   Future<void> _saveWorkspaceIfChanged(String raw) async {
@@ -118,11 +153,11 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     await widget.settingsService.setDefaultWorkspace(next);
   }
 
-  Future<void> _browseExecutable() async {
+  Future<void> _browseExecutable(String agentId) async {
     final file = await openFile(confirmButtonText: 'Select Executable');
     if (file == null || !mounted) return;
-    _agyPathController.text = file.path;
-    await _saveAgyPathIfChanged(file.path);
+    _execControllers[agentId]?.text = file.path;
+    await _saveExecOverrideIfChanged(agentId, file.path);
   }
 
   Future<void> _browseWorkspace() async {
@@ -137,13 +172,37 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     await _saveWorkspaceIfChanged(dir);
   }
 
-  Future<void> _runRecheck() async {
-    setState(() => _checking = true);
-    try {
-      await widget.onRecheckAgent();
-    } finally {
-      if (mounted) setState(() => _checking = false);
-    }
+  Future<void> _openAddCustomAgent() async {
+    await CustomAgentDialog.show(
+      context,
+      agentRegistry: widget.agentRegistry,
+      workingDirectory: widget.workingDirectory,
+    );
+  }
+
+  Future<void> _openEditCustomAgent(AgentProfile profile) async {
+    await CustomAgentDialog.show(
+      context,
+      agentRegistry: widget.agentRegistry,
+      existing: profile,
+      workingDirectory: widget.workingDirectory,
+    );
+  }
+
+  Future<void> _openAuthenticate(AgentAdapter adapter) async {
+    await AgentAuthDialog.show(
+      context,
+      adapter: adapter,
+      agentRegistry: widget.agentRegistry,
+      workingDirectory: widget.workingDirectory,
+    );
+  }
+
+  void _configureBuiltInAgent(String agentId) {
+    setState(() => _activeTab = SettingsTab.workspace);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _execFocusNodes[agentId]?.requestFocus();
+    });
   }
 
   @override
@@ -155,7 +214,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       shadowColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620),
+        constraints: const BoxConstraints(maxWidth: 660, maxHeight: 680),
         child: Container(
           decoration: BoxDecoration(
             color: colors.bgCanvas,
@@ -163,7 +222,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             border: Border.all(color: colors.borderStrong),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
+                color: Colors.black.withValues(alpha: 0.32),
                 offset: const Offset(0, 18),
                 blurRadius: 42,
                 spreadRadius: -6,
@@ -172,267 +231,83 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           clipBehavior: Clip.antiAlias,
           child: ListenableBuilder(
-            listenable: widget.settingsService,
+            listenable: Listenable.merge([
+              widget.settingsService,
+              widget.agentRegistry,
+            ]),
             builder: (context, _) {
+              _ensureExecControllers();
               final settings = widget.settingsService.settings;
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  // Header
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 18, 18, 16),
+                    padding: const EdgeInsets.fromLTRB(24, 18, 18, 12),
                     child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Settings',
-                                style: PolyglotTypography.displayTitle(
-                                  colors.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                'Saved automatically to settings.json',
-                                style: PolyglotTypography.uiLabel(
-                                  colors.textMuted,
-                                  size: 12,
-                                  weight: FontWeight.w400,
-                                ),
-                              ),
-                            ],
+                        Text(
+                          'Settings',
+                          style: PolyglotTypography.displayTitle(
+                            colors.textPrimary,
                           ),
                         ),
-                        PolyglotIconButton(
-                          icon: PolyglotIcons.close,
-                          tooltip: 'Close',
-                          onPressed: () => Navigator.of(context).pop(),
+                        const Spacer(),
+                        _CloseIconButton(
+                          onTap: () => Navigator.of(context).pop(),
                         ),
                       ],
                     ),
                   ),
-                  Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+                  // Tab bar (calm tonal pill tabs, no heavy chrome)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+                    child: Row(
+                      children: [
+                        _TabButton(
+                          label: 'Appearance',
+                          selected: _activeTab == SettingsTab.appearance,
+                          onTap: () =>
+                              setState(() => _activeTab = SettingsTab.appearance),
+                        ),
+                        const SizedBox(width: 6),
+                        _TabButton(
+                          label: 'Agents',
+                          badgeCount: widget.agentRegistry.adapters.length,
+                          selected: _activeTab == SettingsTab.agents,
+                          onTap: () =>
+                              setState(() => _activeTab = SettingsTab.agents),
+                        ),
+                        const SizedBox(width: 6),
+                        _TabButton(
+                          label: 'Workspace',
+                          selected: _activeTab == SettingsTab.workspace,
+                          onTap: () =>
+                              setState(() => _activeTab = SettingsTab.workspace),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: colors.borderSubtle.withValues(alpha: 0.55),
+                  ),
                   Flexible(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildPathSection(
-                            colors,
-                            label: 'Agent executable path (agy)',
-                            controller: _agyPathController,
-                            focusNode: _agyFocusNode,
-                            hintText:
-                                widget.detection?.resolvedPath ??
-                                'Auto-detect agy on PATH',
-                            onCommit: (val) =>
-                                unawaited(_saveAgyPathIfChanged(val)),
-                            onBrowse: _browseExecutable,
-                            footer: Row(
-                              children: [
-                                if (widget.detection != null &&
-                                    widget.detection!.installed) ...[
-                                  Icon(
-                                    PolyglotIcons.check,
-                                    size: 13,
-                                    color: colors.statusOk,
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    'agy ${widget.detection!.version ?? ''} · '
-                                    '${widget.detection!.authStatus == AgentAuthStatus.signedIn ? 'Signed in' : 'Installed'}',
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.statusOk,
-                                      size: 11.5,
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                    ),
-                                    child: Text(
-                                      '·',
-                                      style: PolyglotTypography.uiLabel(
-                                        colors.textMuted,
-                                        size: 11.5,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                Expanded(
-                                  child: Text(
-                                    'Leave blank to auto-detect',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.textMuted,
-                                      size: 11.5,
-                                      weight: FontWeight.w400,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                PolyglotChip(
-                                  onTap: _checking ? null : _runRecheck,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 3,
-                                  ),
-                                  borderRadius: 6,
-                                  backgroundColor: colors.bgSubtle,
-                                  borderColor: colors.borderSubtle,
-                                  child: Text(
-                                    _checking ? 'Checking…' : 'Re-check',
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.textSecondary,
-                                      size: 11,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          _buildPathSection(
-                            colors,
-                            label: 'Default workspace',
-                            controller: _workspaceController,
-                            focusNode: _workspaceFocusNode,
-                            hintText: 'Choose a default project folder…',
-                            onCommit: (val) =>
-                                unawaited(_saveWorkspaceIfChanged(val)),
-                            onBrowse: _browseWorkspace,
-                            footer: Text(
-                              'Selected automatically when starting a new session',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textMuted,
-                                size: 11.5,
-                                weight: FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-                          Text(
-                            'Appearance & Aerospace Accent',
-                            style: PolyglotTypography.uiLabel(
-                              colors.textPrimary,
-                              size: 13,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              _ThemeSegmentedControl(
-                                value: settings.themePreference,
-                                onChanged: (pref) => unawaited(
-                                  widget.settingsService.setThemePreference(
-                                    pref,
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              for (var i = 0; i < AccentPreset.all.length; i++)
-                                ...[
-                                  if (i > 0) const SizedBox(width: 8),
-                                  _AccentSwatch(
-                                    preset: AccentPreset.all[i],
-                                    selected:
-                                        settings.accentColorId ==
-                                        AccentPreset.all[i].id,
-                                    onTap: () => unawaited(
-                                      widget.settingsService.setAccentColorId(
-                                        AccentPreset.all[i].id,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                            ],
-                          ),
-                          const SizedBox(height: 18),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Optional glow layer',
-                                      style: PolyglotTypography.uiLabel(
-                                        colors.textPrimary,
-                                        size: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      'Subtle bloom on active telemetry icons',
-                                      style: PolyglotTypography.uiLabel(
-                                        colors.textMuted,
-                                        size: 11.5,
-                                        weight: FontWeight.w400,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    _SegmentedChoice<bool>(
-                                      value: settings.glowEffectsEnabled,
-                                      items: const [
-                                        (true, 'On'),
-                                        (false, 'Off'),
-                                      ],
-                                      onChanged: (enabled) => unawaited(
-                                        widget.settingsService
-                                            .setGlowEffectsEnabled(enabled),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 20),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'File icon pack',
-                                      style: PolyglotTypography.uiLabel(
-                                        colors.textPrimary,
-                                        size: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      'Pluggable SVG icons for diffs and changes',
-                                      style: PolyglotTypography.uiLabel(
-                                        colors.textMuted,
-                                        size: 11.5,
-                                        weight: FontWeight.w400,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    _SegmentedChoice<String>(
-                                      value: settings.fileIconThemeId,
-                                      items: [
-                                        for (final pack
-                                            in FileIconPackDescriptor.all)
-                                          (pack.id, pack.name),
-                                      ],
-                                      onChanged: (id) => unawaited(
-                                        widget.settingsService
-                                            .setFileIconThemeId(id),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                      child: switch (_activeTab) {
+                        SettingsTab.appearance => _buildAppearanceTab(
+                          colors,
+                          settings,
+                        ),
+                        SettingsTab.agents => _buildAgentsTab(colors, settings),
+                        SettingsTab.workspace => _buildWorkspaceTab(
+                          colors,
+                          settings,
+                        ),
+                      },
                     ),
                   ),
                 ],
@@ -440,6 +315,353 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             },
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildAgentsTab(PolyglotColors colors, AppSettings settings) {
+    final adapters = widget.agentRegistry.adapters;
+    final defaultId = widget.agentRegistry.defaultAgentId;
+    final devDiag = settings.developerDiagnosticsEnabled;
+    final stats = devDiag ? widget.agentRegistry.readStorageStats() : null;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(
+              'ACP PROVIDERS',
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 10.5,
+                weight: FontWeight.w600,
+              ).copyWith(letterSpacing: 0.7),
+            ),
+            const Spacer(),
+            _QuietActionChip(
+              label: 'Refresh all',
+              onTap: () => unawaited(widget.agentRegistry.detectAll()),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        for (var i = 0; i < adapters.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          _AgentProviderCard(
+            adapter: adapters[i],
+            detection: widget.agentRegistry.detectionFor(adapters[i].id),
+            capabilities: widget.agentRegistry.capabilitiesFor(adapters[i].id),
+            tierLabel: widget.agentRegistry.tierLabelFor(adapters[i].id),
+            isDefault: adapters[i].id == defaultId,
+            isProbing: widget.agentRegistry.isProbing(adapters[i].id),
+            onSetDefault: () => unawaited(
+              widget.settingsService.setDefaultAgentId(adapters[i].id),
+            ),
+            onRefresh: () => unawaited(
+              widget.agentRegistry.detectAgent(adapters[i].id),
+            ),
+            onSignIn: () => unawaited(_openAuthenticate(adapters[i])),
+            onConfigure: adapters[i].isBuiltIn
+                ? () => _configureBuiltInAgent(adapters[i].id)
+                : () => unawaited(_openEditCustomAgent(adapters[i].profile)),
+            onDelete: adapters[i].isBuiltIn
+                ? null
+                : () => unawaited(
+                    widget.agentRegistry.removeCustomProfile(adapters[i].id),
+                  ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _AddCustomAgentButton(
+            onTap: () => unawaited(_openAddCustomAgent()),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Divider(
+          height: 1,
+          thickness: 1,
+          color: colors.borderSubtle.withValues(alpha: 0.55),
+        ),
+        const SizedBox(height: 16),
+        // Developer diagnostics switch (OFF by default — gates ACP log tab & DB telemetry)
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Developer diagnostics',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 13,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Show ACP event log tab, raw protocol frames, and storage metrics',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            _TonalToggleSwitch(
+              value: devDiag,
+              onChanged: (next) => unawaited(
+                widget.settingsService.setDeveloperDiagnosticsEnabled(next),
+              ),
+            ),
+          ],
+        ),
+        if (devDiag && stats != null) ...[
+          const SizedBox(height: 12),
+          _DiagnosticsTelemetryCard(stats: stats),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAppearanceTab(PolyglotColors colors, AppSettings settings) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Theme & Aerospace Accent',
+          style: PolyglotTypography.uiLabel(
+            colors.textPrimary,
+            size: 13,
+            weight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            _SegmentedChoice<ThemePreference>(
+              value: settings.themePreference,
+              items: const [
+                (ThemePreference.system, 'System'),
+                (ThemePreference.light, 'Light'),
+                (ThemePreference.dark, 'Dark'),
+              ],
+              onChanged: (pref) =>
+                  unawaited(widget.settingsService.setThemePreference(pref)),
+            ),
+            const Spacer(),
+            for (var i = 0; i < AccentPreset.all.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              _AccentSwatch(
+                preset: AccentPreset.all[i],
+                selected: settings.accentColorId == AccentPreset.all[i].id,
+                onTap: () => unawaited(
+                  widget.settingsService.setAccentColorId(
+                    AccentPreset.all[i].id,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 22),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Optional glow layer',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 13,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Subtle bloom on active telemetry icons',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _SegmentedChoice<bool>(
+                      value: settings.glowEffectsEnabled,
+                      items: const [(true, 'On'), (false, 'Off')],
+                      onChanged: (enabled) => unawaited(
+                        widget.settingsService.setGlowEffectsEnabled(enabled),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'File icon pack',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 13,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Bundled SVGs for @mentions, diffs, and changes',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _SegmentedChoice<String>(
+                      value: settings.fileIconThemeId,
+                      items: [
+                        for (final pack in FileIconPackDescriptor.all)
+                          (pack.id, pack.name),
+                      ],
+                      onChanged: (id) => unawaited(
+                        widget.settingsService.setFileIconThemeId(id),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildWorkspaceTab(PolyglotColors colors, AppSettings settings) {
+    final builtIns = widget.agentRegistry.adapters
+        .where((a) => a.isBuiltIn)
+        .toList(growable: false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildPathSection(
+          colors,
+          label: 'Default workspace',
+          controller: _workspaceController,
+          focusNode: _workspaceFocusNode,
+          hintText: 'Choose a default project folder…',
+          onCommit: (val) => unawaited(_saveWorkspaceIfChanged(val)),
+          onBrowse: _browseWorkspace,
+          footer: Text(
+            'Selected automatically when starting a new session',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 11.5,
+              weight: FontWeight.w400,
+            ),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Text(
+          'EXECUTABLE OVERRIDES',
+          style: PolyglotTypography.uiLabel(
+            colors.textMuted,
+            size: 10.5,
+            weight: FontWeight.w600,
+          ).copyWith(letterSpacing: 0.7),
+        ),
+        const SizedBox(height: 12),
+        for (var i = 0; i < builtIns.length; i++) ...[
+          if (i > 0) const SizedBox(height: 16),
+          _buildAgentExecOverride(colors, builtIns[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAgentExecOverride(PolyglotColors colors, AgentAdapter adapter) {
+    final detection = widget.agentRegistry.detectionFor(adapter.id);
+    final probing = widget.agentRegistry.isProbing(adapter.id);
+    final ctrl = _execControllers[adapter.id]!;
+    final focus = _execFocusNodes[adapter.id]!;
+
+    return _buildPathSection(
+      colors,
+      label: '${adapter.name} executable (${adapter.profile.command})',
+      controller: ctrl,
+      focusNode: focus,
+      hintText:
+          detection?.resolvedPath ??
+          'Auto-detect ${adapter.profile.command} on PATH',
+      onCommit: (val) => unawaited(_saveExecOverrideIfChanged(adapter.id, val)),
+      onBrowse: () => unawaited(_browseExecutable(adapter.id)),
+      footer: Row(
+        children: [
+          if (detection != null && detection.installed) ...[
+            Icon(PolyglotIcons.check, size: 13, color: colors.statusOk),
+            const SizedBox(width: 5),
+            Text(
+              '${adapter.profile.command}${detection.version != null ? ' ${detection.version}' : ''}',
+              style: PolyglotTypography.uiLabel(colors.statusOk, size: 11.5),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7),
+              child: Text(
+                '·',
+                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+              ),
+            ),
+          ],
+          Expanded(
+            child: Text(
+              'Leave blank to auto-detect',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 11.5,
+                weight: FontWeight.w400,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _QuietActionChip(
+            label: probing ? 'Checking…' : 'Re-check',
+            onTap: probing
+                ? null
+                : () => unawaited(widget.agentRegistry.detectAgent(adapter.id)),
+          ),
+        ],
       ),
     );
   }
@@ -460,11 +682,15 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       children: [
         Text(
           label,
-          style: PolyglotTypography.uiLabel(colors.textPrimary, size: 13),
+          style: PolyglotTypography.uiLabel(
+            colors.textPrimary,
+            size: 12.5,
+            weight: FontWeight.w500,
+          ),
         ),
         const SizedBox(height: 6),
         SizedBox(
-          height: 38,
+          height: 36,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -476,7 +702,6 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       decoration: BoxDecoration(
                         color: colors.bgElevated,
                         borderRadius: radius,
-                        border: Border.all(color: colors.borderSubtle),
                       ),
                     ),
                     IgnorePointer(
@@ -489,7 +714,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                             borderRadius: radius,
                             border: Border.all(
                               color: colors.accentPrimary.withValues(
-                                alpha: 0.65,
+                                alpha: 0.6,
                               ),
                             ),
                           ),
@@ -498,7 +723,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     Center(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
                         child: TextField(
                           controller: controller,
                           focusNode: focusNode,
@@ -530,21 +755,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 8),
-              PolyglotChip(
-                onTap: onBrowse,
+              _QuietActionChip(
+                label: 'Browse…',
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                borderRadius: 8,
-                backgroundColor: colors.bgSubtle,
-                borderColor: colors.borderStrong,
-                child: Center(
-                  child: Text(
-                    'Browse…',
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12,
-                    ),
-                  ),
-                ),
+                onTap: onBrowse,
               ),
             ],
           ),
@@ -556,22 +770,571 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 }
 
-final class _ThemeSegmentedControl extends StatelessWidget {
-  const _ThemeSegmentedControl({required this.value, required this.onChanged});
+final class _AgentProviderCard extends StatefulWidget {
+  const _AgentProviderCard({
+    required this.adapter,
+    required this.detection,
+    required this.capabilities,
+    required this.tierLabel,
+    required this.isDefault,
+    required this.isProbing,
+    required this.onSetDefault,
+    required this.onRefresh,
+    required this.onSignIn,
+    required this.onConfigure,
+    this.onDelete,
+  });
 
-  final ThemePreference value;
-  final ValueChanged<ThemePreference> onChanged;
+  final AgentAdapter adapter;
+  final AgentDetectionResult? detection;
+  final AgentCapabilityProfile? capabilities;
+  final String? tierLabel;
+  final bool isDefault;
+  final bool isProbing;
+  final VoidCallback onSetDefault;
+  final VoidCallback onRefresh;
+  final VoidCallback onSignIn;
+  final VoidCallback onConfigure;
+  final VoidCallback? onDelete;
+
+  @override
+  State<_AgentProviderCard> createState() => _AgentProviderCardState();
+}
+
+final class _AgentProviderCardState extends State<_AgentProviderCard> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    return _SegmentedChoice<ThemePreference>(
-      value: value,
-      items: const [
-        (ThemePreference.system, 'System'),
-        (ThemePreference.light, 'Light'),
-        (ThemePreference.dark, 'Dark'),
-      ],
-      onChanged: onChanged,
+    final colors = context.colors;
+    final det = widget.detection;
+    final installed = det?.installed ?? true;
+    final needsSignIn =
+        installed && det?.authStatus == AgentAuthStatus.notSignedIn;
+    final dotColor = !installed
+        ? colors.textMuted
+        : needsSignIn
+        ? colors.accentSecondary
+        : colors.statusOk;
+
+    final version =
+        det?.version ?? widget.capabilities?.agentVersion;
+    final modelCount =
+        widget.capabilities?.optionForSlot(AgentConfigSlot.model)?.options.length ??
+        0;
+
+    final metaParts = <String>[
+      if (version != null && version.isNotEmpty)
+        version.startsWith('v') ? version : 'v$version',
+      if (widget.tierLabel != null && widget.tierLabel!.isNotEmpty)
+        widget.tierLabel!,
+      if (!installed)
+        'Not found on PATH'
+      else if (needsSignIn)
+        'Sign-in required'
+      else if (modelCount > 0)
+        '$modelCount models',
+    ];
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: PolyglotMotion.fast(context),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: _hovered
+              ? colors.bgSubtle.withValues(alpha: 0.95)
+              : colors.bgElevated,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            // Official provider icon on calm tonal tile
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: colors.bgCanvas.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Center(
+                child: ProviderIcon(
+                  kind: widget.adapter.providerKind,
+                  size: 18,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 6.5,
+                        height: 6.5,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          widget.adapter.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 13,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (widget.isDefault) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.accentPrimary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            'DEFAULT',
+                            style: PolyglotTypography.uiLabel(
+                              colors.accentPrimary,
+                              size: 9.5,
+                              weight: FontWeight.w600,
+                            ).copyWith(letterSpacing: 0.5),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    metaParts.isNotEmpty
+                        ? metaParts.join(' · ')
+                        : widget.adapter.profile.commandSummary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!widget.isDefault) ...[
+                  _QuietActionChip(
+                    label: 'Set default',
+                    onTap: widget.onSetDefault,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                if (needsSignIn ||
+                    (widget.adapter.providerKind == AgentProviderKind.codex &&
+                        (widget.capabilities?.authMethods.isNotEmpty ??
+                            false))) ...[
+                  _QuietActionChip(
+                    label: 'Sign in',
+                    accented: needsSignIn,
+                    onTap: widget.onSignIn,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                _QuietActionChip(
+                  label: widget.isProbing ? '…' : 'Refresh',
+                  onTap: widget.isProbing ? null : widget.onRefresh,
+                ),
+                const SizedBox(width: 6),
+                _QuietActionChip(
+                  label: widget.adapter.isBuiltIn ? 'Configure' : 'Edit',
+                  onTap: widget.onConfigure,
+                ),
+                if (widget.onDelete != null) ...[
+                  const SizedBox(width: 4),
+                  _DeleteIconButton(onTap: widget.onDelete!),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _DiagnosticsTelemetryCard extends StatelessWidget {
+  const _DiagnosticsTelemetryCard({required this.stats});
+
+  final PolyglotStorageStats stats;
+
+  String get _formattedSize {
+    final bytes = stats.fileSizeBytes;
+    if (bytes <= 0) return 'in-memory';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Row(
+        children: [
+          Icon(PolyglotIcons.terminal, size: 13.5, color: colors.textMuted),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              'polyglot.db ($_formattedSize) · '
+              '${stats.sessionCount} sessions · '
+              '${stats.agentCount} agents · '
+              '${stats.cachedModelCount} cached models',
+              style: PolyglotTypography.mono(colors.textSecondary, size: 11),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _TabButton extends StatefulWidget {
+  const _TabButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.badgeCount,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final int? badgeCount;
+
+  @override
+  State<_TabButton> createState() => _TabButtonState();
+}
+
+final class _TabButtonState extends State<_TabButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? colors.bgElevated
+                : _hovered
+                ? colors.bgSubtle.withValues(alpha: 0.7)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.label,
+                style: PolyglotTypography.uiLabel(
+                  widget.selected ? colors.textPrimary : colors.textSecondary,
+                  size: 12.5,
+                  weight: widget.selected ? FontWeight.w500 : FontWeight.w400,
+                ),
+              ),
+              if (widget.badgeCount != null) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '${widget.badgeCount}',
+                  style: PolyglotTypography.mono(
+                    colors.textMuted,
+                    size: 10.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _AddCustomAgentButton extends StatefulWidget {
+  const _AddCustomAgentButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_AddCustomAgentButton> createState() => _AddCustomAgentButtonState();
+}
+
+final class _AddCustomAgentButtonState extends State<_AddCustomAgentButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgElevated : colors.bgSubtle,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                PolyglotIcons.newSession,
+                size: 13.5,
+                color: colors.accentPrimary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Add custom ACP agent…',
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12,
+                  weight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _QuietActionChip extends StatefulWidget {
+  const _QuietActionChip({
+    required this.label,
+    required this.onTap,
+    this.accented = false,
+    this.padding = const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final bool accented;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  State<_QuietActionChip> createState() => _QuietActionChipState();
+}
+
+final class _QuietActionChipState extends State<_QuietActionChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final enabled = widget.onTap != null;
+    final bg = widget.accented
+        ? colors.accentPrimary.withValues(alpha: _hovered ? 0.22 : 0.14)
+        : _hovered && enabled
+        ? colors.bgCanvas.withValues(alpha: 0.9)
+        : colors.bgSubtle.withValues(alpha: 0.8);
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          padding: widget.padding,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Center(
+            child: Text(
+              widget.label,
+              style: PolyglotTypography.uiLabel(
+                widget.accented
+                    ? colors.accentPrimary
+                    : enabled
+                    ? colors.textSecondary
+                    : colors.textMuted,
+                size: 11.5,
+                weight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _TonalToggleSwitch extends StatelessWidget {
+  const _TonalToggleSwitch({required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged(!value),
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          width: 36,
+          height: 20,
+          padding: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            color: value ? colors.accentPrimary : colors.bgSubtle,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: AnimatedAlign(
+            duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: value ? Colors.white : colors.textMuted,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _CloseIconButton extends StatefulWidget {
+  const _CloseIconButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_CloseIconButton> createState() => _CloseIconButtonState();
+}
+
+final class _CloseIconButtonState extends State<_CloseIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgElevated : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Center(
+            child: Icon(
+              PolyglotIcons.close,
+              size: 15,
+              color: _hovered ? colors.textPrimary : colors.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _DeleteIconButton extends StatefulWidget {
+  const _DeleteIconButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_DeleteIconButton> createState() => _DeleteIconButtonState();
+}
+
+final class _DeleteIconButtonState extends State<_DeleteIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Tooltip(
+      message: 'Remove custom agent',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: PolyglotMotion.fast(context),
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? colors.statusDanger.withValues(alpha: 0.14)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Center(
+              child: Icon(
+                PolyglotIcons.close,
+                size: 13.5,
+                color: _hovered ? colors.statusDanger : colors.textMuted,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -595,7 +1358,6 @@ final class _SegmentedChoice<T> extends StatelessWidget {
       decoration: BoxDecoration(
         color: colors.bgSubtle,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colors.borderSubtle),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -606,19 +1368,17 @@ final class _SegmentedChoice<T> extends StatelessWidget {
               onTap: () => onChanged(itemValue),
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
-                child: Container(
+                child: AnimatedContainer(
+                  duration: PolyglotMotion.fast(context),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: 11,
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
                     color: value == itemValue
-                        ? colors.bgElevated
+                        ? colors.bgCanvas
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(6),
-                    border: value == itemValue
-                        ? Border.all(color: colors.borderSubtle)
-                        : null,
                   ),
                   child: Text(
                     label,

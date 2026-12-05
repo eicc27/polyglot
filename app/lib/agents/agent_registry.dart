@@ -1,0 +1,601 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:acp/acp.dart';
+import 'package:flutter/foundation.dart';
+
+import '../infra/log_buffer.dart';
+import '../infra/polyglot_db.dart';
+import '../infra/process_runner.dart';
+import '../services/app_settings.dart';
+import 'agent_adapter.dart';
+import 'agent_connection.dart';
+import 'agent_detector.dart';
+import 'agent_profile.dart';
+
+/// Central registry managing built-in ACP providers (`Antigravity`, `Codex`)
+/// and user-configured Custom ACP agents, backed by SQLite capability caching.
+final class AgentRegistry extends ChangeNotifier {
+  AgentRegistry({
+    required this.processRunner,
+    required this.settingsService,
+    this.database,
+    this.logBuffer,
+    this._environment,
+  }) {
+    _reloadFromStorage();
+  }
+
+  final ProcessRunner processRunner;
+  final SettingsService settingsService;
+  final PolyglotDatabase? database;
+  final LogBuffer? logBuffer;
+  final Map<String, String>? _environment;
+
+  final List<AgentAdapter> _adapters = <AgentAdapter>[];
+  final Map<String, AgentDetectionResult> _detections = {};
+  final Map<String, AgentCapabilityProfile> _capabilities = {};
+  final Set<String> _probingIds = <String>{};
+
+  /// All registered adapters (built-in Antigravity & Codex first, then custom).
+  List<AgentAdapter> get adapters => List<AgentAdapter>.unmodifiable(_adapters);
+
+  /// All registered profiles.
+  List<AgentProfile> get profiles =>
+      _adapters.map((a) => a.profile).toList(growable: false);
+
+  /// Active default agent ID (falls back safely to `agy` if deleted).
+  String get defaultAgentId {
+    final desired = settingsService.settings.defaultAgentId;
+    if (_adapters.any((a) => a.id == desired)) return desired;
+    return _adapters.isNotEmpty ? _adapters.first.id : 'agy';
+  }
+
+  /// Active default [AgentAdapter].
+  AgentAdapter get defaultAdapter =>
+      adapterById(defaultAgentId) ?? _adapters.first;
+
+  /// Looks up a registered adapter by [id].
+  AgentAdapter? adapterById(String id) {
+    for (final adapter in _adapters) {
+      if (adapter.id == id) return adapter;
+    }
+    return null;
+  }
+
+  /// Latest local detection snapshot for [agentId], if probed.
+  AgentDetectionResult? detectionFor(String agentId) => _detections[agentId];
+
+  /// Cached capability schema for [agentId] (loaded from SQLite on launch).
+  AgentCapabilityProfile? capabilitiesFor(String agentId) =>
+      _capabilities[agentId];
+
+  /// Whether [agentId] is currently being probed.
+  bool isProbing(String agentId) => _probingIds.contains(agentId);
+
+  /// Best known subscription/account tier label for [agentId] (e.g.
+  /// `"Google AI Ultra"` for Antigravity, `"ChatGPT Plus"` for Codex).
+  String? tierLabelFor(String agentId) =>
+      _capabilities[agentId]?.tierLabel ?? _detections[agentId]?.tierLabel;
+
+  /// Storage summary stats (only displayed when Developer diagnostics is ON).
+  PolyglotStorageStats? readStorageStats() =>
+      database?.readStorageStats(totalAgentCount: _adapters.length);
+
+  void _reloadFromStorage() {
+    _adapters.clear();
+    for (final builtIn in AgentPresets.defaults(environment: _environment)) {
+      _adapters.add(
+        AgentAdapterFactory.forProfile(builtIn, environment: _environment),
+      );
+    }
+    final custom = database?.loadCustomAgentProfiles() ?? const <AgentProfile>[];
+    for (final profile in custom) {
+      if (_adapters.any((a) => a.id == profile.id)) continue;
+      _adapters.add(
+        AgentAdapterFactory.forProfile(profile, environment: _environment),
+      );
+    }
+
+    final cached = database?.loadAllCapabilityProfiles() ?? const {};
+    _capabilities
+      ..clear()
+      ..addAll(cached);
+    _seedDefaultFallbackCapabilitiesIfEmpty();
+  }
+
+  /// Seeds minimal offline fallback capability profiles ONLY when an agent has
+  /// never been connected yet so the UI has sane labels until first handshake.
+  void _seedDefaultFallbackCapabilitiesIfEmpty() {
+    if (!_capabilities.containsKey('agy')) {
+      _capabilities['agy'] = const AgentCapabilityProfile(
+        agentId: 'agy',
+        agentName: 'Antigravity',
+        agentVersion: '1.5.25',
+        capabilities: AgentCapabilities(
+          loadSession: true,
+          promptCapabilities: PromptCapabilities(
+            image: true,
+            embeddedContext: true,
+          ),
+          sessionCapabilities: SessionCapabilities(
+            list: true,
+            load: true,
+            resume: true,
+            close: true,
+            fork: true,
+          ),
+        ),
+        configOptions: [
+          ConfigOption(
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'gemini-4-neon',
+            options: [
+              ConfigOptionChoice(value: 'gemini-4-neon', name: 'Gemini 4 Neon'),
+              ConfigOptionChoice(
+                value: 'gemini-4-carbon',
+                name: 'Gemini 4 Carbon',
+              ),
+              ConfigOptionChoice(
+                value: 'gemini-4-hydrogen',
+                name: 'Gemini 4 Hydrogen',
+              ),
+              ConfigOptionChoice(
+                value: 'claude-opus-5-5',
+                name: 'Claude Opus 5.5',
+              ),
+              ConfigOptionChoice(
+                value: 'claude-sonnet-5-5',
+                name: 'Claude Sonnet 5.5',
+              ),
+            ],
+          ),
+          ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+              ConfigOptionChoice(value: 'xhigh', name: 'Extra'),
+            ],
+          ),
+          ConfigOption(
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              ConfigOptionChoice(
+                value: 'default',
+                name: 'Default',
+                description: 'Ask before edits and commands.',
+              ),
+              ConfigOptionChoice(
+                value: 'accept-edits',
+                name: 'Accept edits',
+                description: 'Approve workspace file edits automatically.',
+              ),
+              ConfigOptionChoice(
+                value: 'auto',
+                name: 'Auto',
+                description: 'Approve safe actions automatically.',
+              ),
+              ConfigOptionChoice(
+                value: 'plan',
+                name: 'Plan',
+                description: 'Plan carefully before executing.',
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    if (!_capabilities.containsKey('codex')) {
+      _capabilities['codex'] = const AgentCapabilityProfile(
+        agentId: 'codex',
+        agentName: 'Codex',
+        agentVersion: '2.13.0',
+        capabilities: AgentCapabilities(
+          loadSession: true,
+          promptCapabilities: PromptCapabilities(
+            image: true,
+            embeddedContext: true,
+          ),
+          sessionCapabilities: SessionCapabilities(
+            list: true,
+            load: true,
+            resume: true,
+            close: true,
+            fork: true,
+          ),
+        ),
+        authMethods: [
+          AuthMethod(
+            id: 'chat-gpt',
+            name: 'ChatGPT Subscription (OAuth)',
+            description:
+                'Sign in with your ChatGPT Plus / Pro account in the browser.',
+          ),
+          AuthMethod(
+            id: 'api-key',
+            name: 'OpenAI API Key',
+            description:
+                'Use a pay-as-you-go OPENAI_API_KEY from your environment or keychain.',
+          ),
+        ],
+        configOptions: [
+          ConfigOption(
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: '6.2-astra',
+            options: [
+              ConfigOptionChoice(value: '6.2-astra', name: '6.2 Astra'),
+              ConfigOptionChoice(value: '6.2-sol', name: '6.2 Sol'),
+              ConfigOptionChoice(value: '6.1-terra', name: '6.1 Terra'),
+              ConfigOptionChoice(value: '6.1-sol', name: '6.1 Sol'),
+              ConfigOptionChoice(value: '6-astra', name: '6 Astra'),
+              ConfigOptionChoice(value: '6-sol', name: '6 Sol'),
+            ],
+          ),
+          ConfigOption(
+            id: 'reasoning_effort',
+            name: 'Reasoning Effort',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'xhigh',
+            options: [
+              ConfigOptionChoice(
+                value: 'low',
+                name: 'Low',
+                description: 'Quick lookups & edits',
+              ),
+              ConfigOptionChoice(
+                value: 'medium',
+                name: 'Medium',
+                description: 'Everyday coding balance',
+              ),
+              ConfigOptionChoice(
+                value: 'high',
+                name: 'High',
+                description: 'Thorough analysis',
+              ),
+              ConfigOptionChoice(
+                value: 'xhigh',
+                name: 'Xhigh',
+                description: 'Multi-file refactors',
+              ),
+              ConfigOptionChoice(
+                value: 'max',
+                name: 'Max',
+                description: 'Complex architecture',
+              ),
+              ConfigOptionChoice(
+                value: 'ultra',
+                name: 'Ultra',
+                description: 'Maximum reasoning depth',
+              ),
+            ],
+          ),
+          ConfigOption(
+            id: 'fast-mode',
+            name: 'Fast Mode',
+            category: 'speed',
+            type: 'select',
+            currentValue: 'off',
+            options: [
+              ConfigOptionChoice(value: 'off', name: 'Off'),
+              ConfigOptionChoice(value: 'on', name: 'On'),
+            ],
+          ),
+          ConfigOption(
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: 'auto-review',
+            options: [
+              ConfigOptionChoice(
+                value: 'read-only',
+                name: 'Read-only',
+                description: 'Inspect files without modifying workspace.',
+              ),
+              ConfigOptionChoice(
+                value: 'workspace-access',
+                name: 'Workspace access',
+                description: 'Edit files inside workspace; ask for shell.',
+              ),
+              ConfigOptionChoice(
+                value: 'auto-review',
+                name: 'Auto review',
+                description: 'Approve safe actions automatically.',
+              ),
+              ConfigOptionChoice(
+                value: 'full-access',
+                name: 'Full access',
+                description: 'Unrestricted workspace and command execution.',
+              ),
+            ],
+          ),
+          ConfigOption(
+            id: 'collaboration_mode',
+            name: 'Collaboration Mode',
+            category: 'collaboration_mode',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              ConfigOptionChoice(value: 'default', name: 'Default'),
+              ConfigOptionChoice(
+                value: 'plan',
+                name: 'Plan',
+                description: 'Plan carefully before executing changes.',
+              ),
+            ],
+          ),
+        ],
+        commands: [
+          AvailableCommand(
+            name: 'review',
+            description: 'Review current workspace diff or PR changes',
+          ),
+          AvailableCommand(
+            name: 'plan',
+            description: 'Switch Codex collaboration mode to Plan',
+          ),
+          AvailableCommand(
+            name: 'mcp',
+            description: 'Inspect connected MCP servers and tools',
+          ),
+          AvailableCommand(
+            name: 'skills',
+            description: 'Browse workspace and user skills',
+          ),
+          AvailableCommand(
+            name: 'status',
+            description: 'Show active session, auth state and quota',
+          ),
+        ],
+      );
+    }
+  }
+
+  /// Probes all registered agents asynchronously (fast local phase, then auth).
+  Future<void> detectAll({bool checkAuth = true}) async {
+    await Future.wait([
+      for (final adapter in List<AgentAdapter>.of(_adapters))
+        detectAgent(adapter.id, checkAuth: checkAuth),
+    ]);
+  }
+
+  /// Probes one agent by [agentId].
+  Future<AgentDetectionResult?> detectAgent(
+    String agentId, {
+    bool checkAuth = true,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null) return null;
+
+    _probingIds.add(agentId);
+    notifyListeners();
+
+    try {
+      final override = settingsService.settings.executableOverrideFor(agentId);
+      final fast = await adapter.detect(
+        processRunner,
+        executableOverride: override,
+        checkAuth: false,
+      );
+      _detections[agentId] = fast;
+      notifyListeners();
+
+      if (!fast.installed || !checkAuth || adapter.profile.authCheckArgs.isEmpty) {
+        // Persist any locally discovered tier label (e.g. Codex ChatGPT Plus)
+        if (fast.tierLabel != null) {
+          final existing = _capabilities[agentId];
+          if (existing != null && existing.tierLabel != fast.tierLabel) {
+            final updated = existing.copyWith(
+              tierLabel: fast.tierLabel,
+              updatedAt: DateTime.now(),
+            );
+            _capabilities[agentId] = updated;
+            database?.saveCapabilityProfile(updated);
+          }
+        }
+        return fast;
+      }
+
+      final full = await adapter.detect(
+        processRunner,
+        executableOverride: override,
+        checkAuth: true,
+      );
+      _detections[agentId] = full;
+      return full;
+    } finally {
+      _probingIds.remove(agentId);
+      notifyListeners();
+    }
+  }
+
+  /// Updates the cached capability schema after a real live ACP handshake.
+  void recordLiveCapabilities({
+    required String agentId,
+    InitializeResult? initResult,
+    SessionNewResult? sessionResult,
+    List<ConfigOption>? configOptions,
+    List<AvailableCommand>? commands,
+  }) {
+    final adapter = adapterById(agentId);
+    final prev =
+        _capabilities[agentId] ?? AgentCapabilityProfile(agentId: agentId);
+    final tier =
+        adapter?.extractTierLabel(
+          initResult: initResult,
+          sessionResult: sessionResult,
+          detection: _detections[agentId],
+        ) ??
+        sessionResult?.tierName ??
+        prev.tierLabel;
+
+    final updated = AgentCapabilityProfile(
+      agentId: agentId,
+      agentName: initResult?.agentInfo?.name ?? prev.agentName,
+      agentVersion: initResult?.agentInfo?.version ?? prev.agentVersion,
+      tierLabel: tier,
+      capabilities: initResult?.agentCapabilities ?? prev.capabilities,
+      configOptions: (configOptions != null && configOptions.isNotEmpty)
+          ? configOptions
+          : (sessionResult != null && sessionResult.configOptions.isNotEmpty
+                ? sessionResult.configOptions
+                : prev.configOptions),
+      authMethods: (initResult != null && initResult.authMethods.isNotEmpty)
+          ? initResult.authMethods
+          : prev.authMethods,
+      commands: (commands != null && commands.isNotEmpty)
+          ? commands
+          : prev.commands,
+      updatedAt: DateTime.now(),
+    );
+    _capabilities[agentId] = updated;
+    database?.saveCapabilityProfile(updated);
+    notifyListeners();
+  }
+
+  /// Adds or updates a custom ACP profile and persists it to SQLite.
+  Future<void> upsertCustomProfile(
+    AgentProfile profile, {
+    AgentCapabilityProfile? discoveredCapabilities,
+  }) async {
+    final customProfile = profile.copyWith(
+      isBuiltIn: false,
+      providerKind: AgentProviderKind.custom,
+    );
+    database?.saveCustomAgentProfile(customProfile);
+    final adapter = AgentAdapterFactory.forProfile(
+      customProfile,
+      environment: _environment,
+    );
+    final existingIdx = _adapters.indexWhere((a) => a.id == customProfile.id);
+    if (existingIdx >= 0) {
+      _adapters[existingIdx] = adapter;
+    } else {
+      _adapters.add(adapter);
+    }
+    if (discoveredCapabilities != null) {
+      _capabilities[customProfile.id] = discoveredCapabilities;
+      database?.saveCapabilityProfile(discoveredCapabilities);
+    }
+    notifyListeners();
+    unawaited(detectAgent(customProfile.id, checkAuth: false));
+  }
+
+  /// Removes a user-added custom ACP profile.
+  Future<void> removeCustomProfile(String id) async {
+    final adapter = adapterById(id);
+    if (adapter == null || adapter.isBuiltIn) return;
+    _adapters.removeWhere((a) => a.id == id);
+    _detections.remove(id);
+    _capabilities.remove(id);
+    database?.deleteCustomAgentProfile(id);
+    if (settingsService.settings.defaultAgentId == id) {
+      await settingsService.setDefaultAgentId('agy');
+    }
+    notifyListeners();
+  }
+
+  /// Runs a live non-destructive `initialize` + `session/new` handshake probe
+  /// against [profile] to validate a Custom ACP server before saving.
+  Future<AgentHandshakeResult> testHandshake(
+    AgentProfile profile, {
+    String? workingDirectory,
+  }) async {
+    final adapter = AgentAdapterFactory.forProfile(
+      profile,
+      environment: _environment,
+    );
+    AgentConnection? conn;
+    try {
+      conn = await adapter.connect(
+        processRunner,
+        workingDirectory: workingDirectory ?? Directory.current.path,
+        logBuffer: logBuffer,
+      );
+      final init = conn.initializeResult;
+      SessionNewResult? sess;
+      try {
+        sess = await conn.client
+            .newSession(cwd: workingDirectory ?? Directory.current.path)
+            .timeout(const Duration(seconds: 15));
+      } catch (_) {
+        // Some servers require auth before session/new; initialize still succeeded.
+      }
+
+      final cap = AgentCapabilityProfile(
+        agentId: profile.id,
+        agentName: init.agentInfo?.name ?? profile.name,
+        agentVersion: init.agentInfo?.version,
+        tierLabel: sess?.tierName,
+        capabilities: init.agentCapabilities,
+        configOptions: sess?.configOptions ?? const [],
+        authMethods: init.authMethods,
+        updatedAt: DateTime.now(),
+      );
+      return AgentHandshakeResult(
+        success: true,
+        protocolVersion: init.protocolVersion,
+        agentName: init.agentInfo?.name ?? profile.name,
+        agentVersion: init.agentInfo?.version,
+        loadSession: init.agentCapabilities.loadSession,
+        configOptionCount: sess?.configOptions.length ?? 0,
+        capabilityProfile: cap,
+      );
+    } catch (error) {
+      final classified = AgentConnection.classifyError(error, profile);
+      return AgentHandshakeResult(
+        success: false,
+        errorMessage: classified.message,
+      );
+    } finally {
+      await conn?.disconnect();
+    }
+  }
+
+  /// Runs ACP `authenticate(methodId)` for [agentId] (e.g., Codex ChatGPT OAuth or API key).
+  Future<String?> runAuthenticate({
+    required String agentId,
+    required String methodId,
+    String? workingDirectory,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null) return 'Agent "$agentId" not found.';
+    final override = settingsService.settings.executableOverrideFor(agentId);
+    AgentConnection? conn;
+    try {
+      conn = await adapter.connect(
+        processRunner,
+        workingDirectory: workingDirectory ?? Directory.current.path,
+        executableOverride: override,
+        logBuffer: logBuffer,
+      );
+      await conn.client
+          .authenticate(methodId: methodId)
+          .timeout(const Duration(minutes: 2));
+      await detectAgent(agentId, checkAuth: true);
+      return null;
+    } catch (error) {
+      return AgentConnection.classifyError(error, adapter.profile).message;
+    } finally {
+      await conn?.disconnect();
+    }
+  }
+}

@@ -107,6 +107,64 @@ final class AcpClient {
     return SessionNewResult.fromJson(raw);
   }
 
+  /// Resumes a previously created session without replaying history (`session/resume`).
+  Future<SessionNewResult> resumeSession({
+    required String sessionId,
+    required String cwd,
+    List<Map<String, Object?>> mcpServers = const [],
+  }) async {
+    final raw = await _peer.sendRequest('session/resume', <String, Object?>{
+      'sessionId': sessionId,
+      'cwd': cwd,
+      'mcpServers': mcpServers,
+    });
+    return SessionNewResult.fromJson(raw, fallbackSessionId: sessionId);
+  }
+
+  /// Loads a previously created session with history replay (`session/load`).
+  Future<SessionNewResult> loadSession({
+    required String sessionId,
+    required String cwd,
+    List<Map<String, Object?>> mcpServers = const [],
+  }) async {
+    final raw = await _peer.sendRequest('session/load', <String, Object?>{
+      'sessionId': sessionId,
+      'cwd': cwd,
+      'mcpServers': mcpServers,
+    });
+    return SessionNewResult.fromJson(raw, fallbackSessionId: sessionId);
+  }
+
+  /// Forks an existing session on the agent side (`session/fork`).
+  Future<SessionNewResult> forkSession({
+    required String sessionId,
+    required String cwd,
+    List<Map<String, Object?>> mcpServers = const [],
+  }) async {
+    final raw = await _peer.sendRequest('session/fork', <String, Object?>{
+      'sessionId': sessionId,
+      'cwd': cwd,
+      'mcpServers': mcpServers,
+    });
+    return SessionNewResult.fromJson(raw);
+  }
+
+  /// Lists sessions known to the agent (`session/list`).
+  Future<SessionListResult> listSessions({String? cwd, String? cursor}) async {
+    final raw = await _peer.sendRequest('session/list', <String, Object?>{
+      'cwd': ?cwd,
+      'cursor': ?cursor,
+    });
+    return SessionListResult.fromJson(raw);
+  }
+
+  /// Closes a session cleanly on the agent side (`session/close`).
+  Future<void> closeSession({required String sessionId}) async {
+    await _peer.sendRequest('session/close', <String, Object?>{
+      'sessionId': sessionId,
+    });
+  }
+
   /// Sends a prompt turn to [sessionId] (`session/prompt`).
   Future<SessionPromptResult> prompt({
     required String sessionId,

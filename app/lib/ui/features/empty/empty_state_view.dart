@@ -1,413 +1,364 @@
-import 'package:flutter/services.dart';
+import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
+import '../../../agents/agent_registry.dart';
+import '../../../agents/composer_attachment.dart';
 import '../../../services/workspace_service.dart';
 import '../../design/atmosphere_backdrop.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
 import '../composer/composer_bar.dart';
 
-/// Calm aerospace Empty State with prominent Hero Composer and slim quiet
-/// bottom auto-detection strip (expands only when sign-in / setup is needed).
+/// Calm aerospace Empty State with unified multi-agent Hero Composer and
+/// ultra-minimal icon-only bottom agent status strip (hover/click reveals info).
 final class EmptyStateView extends StatelessWidget {
   const EmptyStateView({
     super.key,
     required this.composerController,
     required this.composerFocusNode,
-    required this.agentName,
+    required this.agentRegistry,
+    required this.selectedAgentId,
+    required this.selectedModelId,
+    required this.selectedThoughtLevel,
+    required this.selectedModeId,
     required this.workspacePath,
     required this.recentWorkspaces,
-    required this.detection,
-    required this.isDetecting,
-    required this.showAutoDetectStrip,
     required this.onSelectWorkspace,
+    required this.onSelectModel,
+    required this.onSwitchProviderModel,
+    required this.onSelectThoughtLevel,
+    required this.onSelectMode,
     required this.onSubmitPrompt,
-    required this.onRetryDetect,
     required this.onOpenSettings,
-    required this.onOpenLog,
-    required this.onDismissStrip,
+    required this.onOpenAgentsSettings,
+    required this.onAddCustomAgent,
   });
 
   final TextEditingController composerController;
   final FocusNode composerFocusNode;
-  final String agentName;
+  final AgentRegistry agentRegistry;
+  final String selectedAgentId;
+  final String? selectedModelId;
+  final String? selectedThoughtLevel;
+  final String? selectedModeId;
   final String? workspacePath;
   final List<WorkspaceEntry> recentWorkspaces;
-  final AgentDetectionResult? detection;
-  final bool isDetecting;
-  final bool showAutoDetectStrip;
   final ValueChanged<String> onSelectWorkspace;
-  final ValueChanged<String> onSubmitPrompt;
-  final VoidCallback onRetryDetect;
+  final ValueChanged<String> onSelectModel;
+  final void Function(String agentId, String? modelId) onSwitchProviderModel;
+  final ValueChanged<String> onSelectThoughtLevel;
+  final ValueChanged<String> onSelectMode;
+  final void Function(String text, List<ComposerAttachment> attachments)
+  onSubmitPrompt;
   final VoidCallback onOpenSettings;
-  final VoidCallback onOpenLog;
-  final VoidCallback onDismissStrip;
+  final VoidCallback onOpenAgentsSettings;
+  final VoidCallback onAddCustomAgent;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final needsAttention =
-        detection != null &&
-        (!detection!.installed ||
-            detection!.authStatus == AgentAuthStatus.notSignedIn);
 
-    return Column(
-      children: [
-        Expanded(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              const EmptyStateAtmosphere(),
-              Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 36,
-                    vertical: 32,
-                  ),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SupernovaCompassMark(
-                          accentColor: colors.accentPrimary,
-                          goldColor: colors.accentSecondary,
-                          size: 36,
-                        ),
-                        const SizedBox(height: 14),
-                        Text.rich(
-                          TextSpan(
-                            children: [
+    return ListenableBuilder(
+      listenable: agentRegistry,
+      builder: (context, _) {
+        final adapter =
+            agentRegistry.adapterById(selectedAgentId) ??
+            agentRegistry.defaultAdapter;
+        final cached = agentRegistry.capabilitiesFor(adapter.id);
+        final detection = agentRegistry.detectionFor(adapter.id);
+
+        final rawModelOpt = cached?.optionForSlot(AgentConfigSlot.model);
+        final modelOpt = (rawModelOpt != null && selectedModelId != null &&
+                rawModelOpt.options.any((o) => o.value == selectedModelId))
+            ? rawModelOpt.copyWith(currentValue: selectedModelId)
+            : rawModelOpt;
+
+        final rawThoughtOpt = cached?.optionForSlot(
+          AgentConfigSlot.thoughtLevel,
+        );
+        final thoughtOpt =
+            (rawThoughtOpt != null &&
+                selectedThoughtLevel != null &&
+                rawThoughtOpt.options.any(
+                  (o) => o.value == selectedThoughtLevel,
+                ))
+            ? rawThoughtOpt.copyWith(currentValue: selectedThoughtLevel)
+            : rawThoughtOpt;
+
+        final rawModeOpt = cached?.optionForSlot(AgentConfigSlot.mode);
+        final modeOpt =
+            (rawModeOpt != null &&
+                selectedModeId != null &&
+                rawModeOpt.options.any((o) => o.value == selectedModeId))
+            ? rawModeOpt.copyWith(currentValue: selectedModeId)
+            : rawModeOpt;
+
+        final availableModes = modeOpt != null
+            ? [
+                for (final c in modeOpt.options)
+                  ModeInfo(id: c.value, name: c.name, description: c.description),
+              ]
+            : const <ModeInfo>[];
+
+        return Column(
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const EmptyStateAtmosphere(),
+                  Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 36,
+                        vertical: 32,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 740),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SupernovaCompassMark(
+                              accentColor: colors.accentPrimary,
+                              goldColor: colors.accentSecondary,
+                              size: 36,
+                            ),
+                            const SizedBox(height: 14),
+                            Text.rich(
                               TextSpan(
-                                text: 'What shall we ',
-                                style: PolyglotTypography.displayHero(
-                                  colors.textPrimary,
-                                ),
+                                children: [
+                                  TextSpan(
+                                    text: 'What shall we ',
+                                    style: PolyglotTypography.displayHero(
+                                      colors.textPrimary,
+                                    ),
+                                  ),
+                                  TextSpan(
+                                    text: 'chart',
+                                    style: PolyglotTypography.displayHero(
+                                      colors.accentPrimary,
+                                      style: FontStyle.italic,
+                                    ),
+                                  ),
+                                  TextSpan(
+                                    text: ' today?',
+                                    style: PolyglotTypography.displayHero(
+                                      colors.textPrimary,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              TextSpan(
-                                text: 'chart',
-                                style: PolyglotTypography.displayHero(
-                                  colors.accentPrimary,
-                                  style: FontStyle.italic,
-                                ),
-                              ),
-                              TextSpan(
-                                text: ' today?',
-                                style: PolyglotTypography.displayHero(
-                                  colors.textPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                          textAlign: TextAlign.center,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 28),
+                            ComposerBar(
+                              controller: composerController,
+                              focusNode: composerFocusNode,
+                              heroMode: true,
+                              agentId: adapter.id,
+                              agentName: adapter.name,
+                              providerKind: adapter.providerKind,
+                              agentRegistry: agentRegistry,
+                              isAgentReady: detection?.isReady ?? true,
+                              isBusy: false,
+                              workspacePath: workspacePath,
+                              recentWorkspaces: recentWorkspaces,
+                              onSelectWorkspace: onSelectWorkspace,
+                              modelLabel: modelOpt?.currentLabel,
+                              modelConfigOption: modelOpt,
+                              onSelectModel: onSelectModel,
+                              onSwitchProviderModel: onSwitchProviderModel,
+                              onAddCustomAgent: onAddCustomAgent,
+                              thoughtLevelConfigOption: thoughtOpt,
+                              onSelectThoughtLevel: onSelectThoughtLevel,
+                              modeLabel: modeOpt?.currentLabel,
+                              currentModeId: modeOpt?.currentValue,
+                              availableModes: availableModes,
+                              onSelectMode: onSelectMode,
+                              availableCommands:
+                                  cached?.commands ?? const <AvailableCommand>[],
+                              onSubmit: onSubmitPrompt,
+                              onStop: () {},
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 28),
-                        ComposerBar(
-                          controller: composerController,
-                          focusNode: composerFocusNode,
-                          heroMode: true,
-                          agentName: agentName,
-                          isAgentReady: detection?.isReady ?? true,
-                          isBusy: false,
-                          workspacePath: workspacePath,
-                          recentWorkspaces: recentWorkspaces,
-                          onSelectWorkspace: onSelectWorkspace,
-                          onSubmit: onSubmitPrompt,
-                          onStop: () {},
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
-          ),
-        ),
-        if (showAutoDetectStrip || needsAttention)
-          _AutoDetectFooterStrip(
-            detection: detection,
-            isDetecting: isDetecting,
-            needsAttention: needsAttention,
-            onRetry: onRetryDetect,
-            onOpenSettings: onOpenSettings,
-            onOpenLog: onOpenLog,
-            onDismiss: onDismissStrip,
-          ),
-      ],
+            ),
+            _IconOnlyAgentStatusBar(
+              agentRegistry: agentRegistry,
+              selectedAgentId: adapter.id,
+              onSelectAgent: (id) => onSwitchProviderModel(id, null),
+              onManageAgents: onOpenAgentsSettings,
+            ),
+          ],
+        );
+      },
     );
   }
 }
 
-final class _AutoDetectFooterStrip extends StatelessWidget {
-  const _AutoDetectFooterStrip({
-    required this.detection,
-    required this.isDetecting,
-    required this.needsAttention,
-    required this.onRetry,
-    required this.onOpenSettings,
-    required this.onOpenLog,
-    required this.onDismiss,
+/// Ultra-minimal icon-only bottom status strip (`01A` spec): displays only
+/// quiet status dots + official provider SVGs; hovering shows full version,
+/// tier (`Google AI Ultra` / `ChatGPT Plus`), and model count; clicking switches
+/// or opens Settings → Agents.
+final class _IconOnlyAgentStatusBar extends StatelessWidget {
+  const _IconOnlyAgentStatusBar({
+    required this.agentRegistry,
+    required this.selectedAgentId,
+    required this.onSelectAgent,
+    required this.onManageAgents,
   });
 
-  final AgentDetectionResult? detection;
-  final bool isDetecting;
-  final bool needsAttention;
-  final VoidCallback onRetry;
-  final VoidCallback onOpenSettings;
-  final VoidCallback onOpenLog;
-  final VoidCallback onDismiss;
+  final AgentRegistry agentRegistry;
+  final String selectedAgentId;
+  final ValueChanged<String> onSelectAgent;
+  final VoidCallback onManageAgents;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-
-    // Expanded actionable callout ONLY when agent is missing or not signed in
-    if (needsAttention && detection != null) {
-      final result = detection!;
-      final loginCmd =
-          result.profile.loginCommandHint ?? result.profile.command;
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-        decoration: BoxDecoration(
-          color: colors.bgElevated,
-          border: Border(
-            top: BorderSide(
-              color: colors.statusDanger.withValues(alpha: 0.45),
-            ),
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(PolyglotIcons.alert, size: 17, color: colors.statusDanger),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    result.installed
-                        ? '${result.profile.name} needs sign-in'
-                        : '${result.profile.name} executable not found',
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12.5,
-                      weight: FontWeight.w600,
-                    ),
-                  ),
-                  if (result.fixHint != null)
-                    Text(
-                      result.fixHint!,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 11.5,
-                        weight: FontWeight.w400,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            if (result.installed) ...[
-              _CopyLoginCommandChip(command: loginCmd),
-              const SizedBox(width: 8),
-            ],
-            SizedBox(
-              height: 28,
-              child: PolyglotChip(
-                onTap: onOpenSettings,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                borderRadius: 7,
-                backgroundColor: colors.bgHover,
-                child: Center(
-                  child: Text(
-                    'Settings',
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 11.5,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            SizedBox(
-              height: 28,
-              child: PolyglotChip(
-                onTap: onRetry,
-                padding: const EdgeInsets.symmetric(horizontal: 11),
-                borderRadius: 7,
-                backgroundColor: colors.accentPrimary,
-                child: Center(
-                  child: Text(
-                    'Retry',
-                    style: PolyglotTypography.uiLabel(
-                      colors.accentOnPrimary,
-                      size: 11.5,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    // Quiet, subordinate 34px bottom status strip when healthy or probing
-    final result = detection;
-    final statusColor = isDetecting
-        ? colors.accentSecondary
-        : (result?.authStatus == AgentAuthStatus.signedIn
-              ? colors.statusOk
-              : colors.textMuted);
-    final statusText = isDetecting
-        ? 'Checking local Antigravity (agy)…'
-        : switch (result) {
-            null => 'Agent status pending',
-            AgentDetectionResult(
-              authStatus: AgentAuthStatus.signedIn,
-              :final version,
-            ) =>
-              'Signed in & ready${version != null ? '' : ''}',
-            AgentDetectionResult() =>
-              result.statusDetail ?? 'Installed (sign-in unverified)',
-          };
+    final adapters = agentRegistry.adapters;
 
     return Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 18),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: colors.bgSubtle,
-        border: Border(top: BorderSide(color: colors.borderSubtle)),
+        border: Border(
+          top: BorderSide(color: colors.borderSubtle.withValues(alpha: 0.35)),
+        ),
       ),
       child: Row(
         children: [
-          StatusDot(color: statusColor, size: 6, pulsing: isDetecting),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  result != null ? 'Detected ${result.profile.name}' : 'Agents',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
-                    size: 11.5,
-                  ),
-                ),
-                if (result?.version != null) ...[
-                  const SizedBox(width: 7),
-                  Text(
-                    'agy ${result!.version}',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10.5,
-                      weight: FontWeight.w400,
-                    ),
-                  ),
-                ],
-                const SizedBox(width: 7),
-                Text(
-                  '·',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textMuted,
-                    size: 11.5,
-                  ),
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    statusText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      result?.authStatus == AgentAuthStatus.signedIn
-                          ? colors.statusOk
-                          : colors.textMuted,
-                      size: 11.5,
-                      weight: FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ],
+          for (var i = 0; i < adapters.length; i++) ...[
+            if (i > 0) const SizedBox(width: 6),
+            _AgentStatusIconChip(
+              adapter: adapters[i],
+              detection: agentRegistry.detectionFor(adapters[i].id),
+              capabilities: agentRegistry.capabilitiesFor(adapters[i].id),
+              tierLabel: agentRegistry.tierLabelFor(adapters[i].id),
+              isProbing: agentRegistry.isProbing(adapters[i].id),
+              isSelected: adapters[i].id == selectedAgentId,
+              onTap: () => onSelectAgent(adapters[i].id),
             ),
-          ),
-          const SizedBox(width: 12),
-          _StripLink(label: 'Log', onTap: onOpenLog),
-          const SizedBox(width: 14),
-          _StripLink(label: 'Configure', onTap: onOpenSettings),
-          const SizedBox(width: 14),
-          _StripLink(label: 'Dismiss', onTap: onDismiss),
+          ],
+          const Spacer(),
+          _ManageAgentsLink(onTap: onManageAgents),
         ],
       ),
     );
   }
 }
 
-final class _CopyLoginCommandChip extends StatefulWidget {
-  const _CopyLoginCommandChip({required this.command});
-  final String command;
+final class _AgentStatusIconChip extends StatefulWidget {
+  const _AgentStatusIconChip({
+    required this.adapter,
+    required this.detection,
+    required this.capabilities,
+    required this.tierLabel,
+    required this.isProbing,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  final AgentAdapter adapter;
+  final AgentDetectionResult? detection;
+  final AgentCapabilityProfile? capabilities;
+  final String? tierLabel;
+  final bool isProbing;
+  final bool isSelected;
+  final VoidCallback onTap;
 
   @override
-  State<_CopyLoginCommandChip> createState() => _CopyLoginCommandChipState();
+  State<_AgentStatusIconChip> createState() => _AgentStatusIconChipState();
 }
 
-final class _CopyLoginCommandChipState extends State<_CopyLoginCommandChip> {
-  bool _copied = false;
-
-  Future<void> _copy() async {
-    await Clipboard.setData(ClipboardData(text: widget.command));
-    if (!mounted) return;
-    setState(() => _copied = true);
-    await Future<void>.delayed(const Duration(milliseconds: 1400));
-    if (mounted) setState(() => _copied = false);
-  }
+final class _AgentStatusIconChipState extends State<_AgentStatusIconChip> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return SizedBox(
-      height: 28,
-      child: PolyglotChip(
-        onTap: _copy,
-        padding: const EdgeInsets.symmetric(horizontal: 9),
-        borderRadius: 7,
-        backgroundColor: colors.bgCanvas,
-        borderColor: colors.borderSubtle,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_copied) ...[
-              Icon(PolyglotIcons.check, size: 12, color: colors.statusOk),
-              const SizedBox(width: 4),
-            ],
-            Text(
-              _copied ? 'Copied' : 'Copy "${widget.command}"',
-              style: PolyglotTypography.monoBadge(
-                _copied ? colors.statusOk : colors.accentPrimary,
-                size: 11,
-              ),
+    final det = widget.detection;
+    final dotColor = widget.isProbing
+        ? colors.accentSecondary
+        : (det == null
+              ? colors.textMuted
+              : (!det.installed
+                    ? colors.statusDanger
+                    : (det.authStatus == AgentAuthStatus.notSignedIn
+                          ? colors.accentSecondary
+                          : colors.statusOk)));
+
+    final tooltipParts = <String>[widget.adapter.name];
+    final ver = det?.version ?? widget.capabilities?.agentVersion;
+    if (ver != null && ver.isNotEmpty) tooltipParts.add(ver);
+    if (widget.tierLabel != null && widget.tierLabel!.isNotEmpty) {
+      tooltipParts.add(widget.tierLabel!);
+    } else if (det != null && det.statusDetail != null) {
+      tooltipParts.add(det.statusDetail!);
+    }
+    final modelCount = widget.capabilities?.modelCount ?? 0;
+    if (modelCount > 0) tooltipParts.add('$modelCount models');
+
+    return Tooltip(
+      message: tooltipParts.join(' · '),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: PolyglotMotion.fast(context),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            decoration: BoxDecoration(
+              color: (_hovered || widget.isSelected)
+                  ? colors.bgHover
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
             ),
-          ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                StatusDot(
+                  color: dotColor,
+                  size: 5.5,
+                  pulsing: widget.isProbing,
+                ),
+                const SizedBox(width: 5.5),
+                ProviderIcon(
+                  kind: widget.adapter.providerKind,
+                  size: 13,
+                  branded: true,
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-final class _StripLink extends StatefulWidget {
-  const _StripLink({required this.label, required this.onTap});
-  final String label;
+final class _ManageAgentsLink extends StatefulWidget {
+  const _ManageAgentsLink({required this.onTap});
   final VoidCallback onTap;
 
   @override
-  State<_StripLink> createState() => _StripLinkState();
+  State<_ManageAgentsLink> createState() => _ManageAgentsLinkState();
 }
 
-final class _StripLinkState extends State<_StripLink> {
+final class _ManageAgentsLinkState extends State<_ManageAgentsLink> {
   bool _hovered = false;
 
   @override
@@ -418,13 +369,14 @@ final class _StripLinkState extends State<_StripLink> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: Text(
-          widget.label,
+          'Manage agents →',
           style: PolyglotTypography.uiLabel(
-            _hovered ? colors.textPrimary : colors.textMuted,
+            _hovered ? colors.accentPrimary : colors.textMuted,
             size: 11.5,
-            weight: FontWeight.w400,
+            weight: FontWeight.w500,
           ),
         ),
       ),

@@ -34,10 +34,20 @@ final class AppSettings {
     this.fileIconThemeId = defaultFileIconThemeId,
     this.sidebarWidth = defaultSidebarWidth,
     this.contextPanelWidth = defaultContextPanelWidth,
+    this.defaultAgentId = defaultAgentIdFallback,
+    this.developerDiagnosticsEnabled = false,
+    this.preferredReviewAgentId,
+    this.preferredReviewModelId,
+    this.preferredReviewThoughtLevel,
+    this.preferredReviewModeId = 'read-only',
+    this.preferredReviewIncludeSummary = true,
+    this.preferredReviewIncludeDiffs = true,
+    this.preferredReviewIncludeTerminal = false,
   });
 
   static const String defaultAccentColorId = 'supernova';
   static const String defaultFileIconThemeId = 'catppuccin';
+  static const String defaultAgentIdFallback = 'agy';
   static const double defaultSidebarWidth = 236;
   static const double defaultContextPanelWidth = 420;
 
@@ -72,6 +82,15 @@ final class AppSettings {
     final iconTheme = json['fileIconThemeId'];
     final rawSidebarWidth = json['sidebarWidth'];
     final rawContextWidth = json['contextPanelWidth'];
+    final defaultAgent = json['defaultAgentId'];
+    final devDiag = json['developerDiagnosticsEnabled'];
+    final revAgent = json['preferredReviewAgentId'];
+    final revModel = json['preferredReviewModelId'];
+    final revThought = json['preferredReviewThoughtLevel'];
+    final revMode = json['preferredReviewModeId'];
+    final revSummary = json['preferredReviewIncludeSummary'];
+    final revDiffs = json['preferredReviewIncludeDiffs'];
+    final revTerm = json['preferredReviewIncludeTerminal'];
 
     return AppSettings(
       agentExecutablePaths: Map<String, String>.unmodifiable(execPaths),
@@ -104,6 +123,26 @@ final class AppSettings {
       contextPanelWidth: rawContextWidth is num
           ? rawContextWidth.toDouble().clamp(280.0, 1200.0)
           : defaultContextPanelWidth,
+      defaultAgentId: defaultAgent is String && defaultAgent.trim().isNotEmpty
+          ? defaultAgent.trim()
+          : defaultAgentIdFallback,
+      developerDiagnosticsEnabled: devDiag is bool ? devDiag : false,
+      preferredReviewAgentId: revAgent is String && revAgent.trim().isNotEmpty
+          ? revAgent.trim()
+          : null,
+      preferredReviewModelId: revModel is String && revModel.trim().isNotEmpty
+          ? revModel.trim()
+          : null,
+      preferredReviewThoughtLevel:
+          revThought is String && revThought.trim().isNotEmpty
+          ? revThought.trim()
+          : null,
+      preferredReviewModeId: revMode is String && revMode.trim().isNotEmpty
+          ? revMode.trim()
+          : 'read-only',
+      preferredReviewIncludeSummary: revSummary is bool ? revSummary : true,
+      preferredReviewIncludeDiffs: revDiffs is bool ? revDiffs : true,
+      preferredReviewIncludeTerminal: revTerm is bool ? revTerm : false,
     );
   }
 
@@ -146,6 +185,22 @@ final class AppSettings {
   /// User-adjusted width of the collapsible right context panel (Review/Plan/Changes/Log).
   final double contextPanelWidth;
 
+  /// Default ACP agent provider ID used for new sessions (`agy`, `codex`, or custom).
+  final String defaultAgentId;
+
+  /// Developer-facing switch (OFF by default) gating the ACP event stream / Log
+  /// tab, cache badges, and local SQLite storage telemetry.
+  final bool developerDiagnosticsEnabled;
+
+  /// Remembered defaults for 1-click `Fork & Review with…`.
+  final String? preferredReviewAgentId;
+  final String? preferredReviewModelId;
+  final String? preferredReviewThoughtLevel;
+  final String preferredReviewModeId;
+  final bool preferredReviewIncludeSummary;
+  final bool preferredReviewIncludeDiffs;
+  final bool preferredReviewIncludeTerminal;
+
   /// Returns the configured executable path override for [agentId], if any.
   String? executableOverrideFor(String agentId) =>
       agentExecutablePaths[agentId];
@@ -165,6 +220,15 @@ final class AppSettings {
     String? fileIconThemeId,
     double? sidebarWidth,
     double? contextPanelWidth,
+    String? defaultAgentId,
+    bool? developerDiagnosticsEnabled,
+    String? preferredReviewAgentId,
+    String? preferredReviewModelId,
+    String? preferredReviewThoughtLevel,
+    String? preferredReviewModeId,
+    bool? preferredReviewIncludeSummary,
+    bool? preferredReviewIncludeDiffs,
+    bool? preferredReviewIncludeTerminal,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -181,6 +245,22 @@ final class AppSettings {
     fileIconThemeId: fileIconThemeId ?? this.fileIconThemeId,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
     contextPanelWidth: contextPanelWidth ?? this.contextPanelWidth,
+    defaultAgentId: defaultAgentId ?? this.defaultAgentId,
+    developerDiagnosticsEnabled:
+        developerDiagnosticsEnabled ?? this.developerDiagnosticsEnabled,
+    preferredReviewAgentId:
+        preferredReviewAgentId ?? this.preferredReviewAgentId,
+    preferredReviewModelId:
+        preferredReviewModelId ?? this.preferredReviewModelId,
+    preferredReviewThoughtLevel:
+        preferredReviewThoughtLevel ?? this.preferredReviewThoughtLevel,
+    preferredReviewModeId: preferredReviewModeId ?? this.preferredReviewModeId,
+    preferredReviewIncludeSummary:
+        preferredReviewIncludeSummary ?? this.preferredReviewIncludeSummary,
+    preferredReviewIncludeDiffs:
+        preferredReviewIncludeDiffs ?? this.preferredReviewIncludeDiffs,
+    preferredReviewIncludeTerminal:
+        preferredReviewIncludeTerminal ?? this.preferredReviewIncludeTerminal,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -197,6 +277,15 @@ final class AppSettings {
     'fileIconThemeId': fileIconThemeId,
     'sidebarWidth': sidebarWidth,
     'contextPanelWidth': contextPanelWidth,
+    'defaultAgentId': defaultAgentId,
+    'developerDiagnosticsEnabled': developerDiagnosticsEnabled,
+    'preferredReviewAgentId': ?preferredReviewAgentId,
+    'preferredReviewModelId': ?preferredReviewModelId,
+    'preferredReviewThoughtLevel': ?preferredReviewThoughtLevel,
+    'preferredReviewModeId': preferredReviewModeId,
+    'preferredReviewIncludeSummary': preferredReviewIncludeSummary,
+    'preferredReviewIncludeDiffs': preferredReviewIncludeDiffs,
+    'preferredReviewIncludeTerminal': preferredReviewIncludeTerminal,
   };
 }
 
@@ -304,5 +393,39 @@ final class SettingsService extends ChangeNotifier {
   Future<void> setContextPanelWidth(double width) => update(
     (current) =>
         current.copyWith(contextPanelWidth: width.clamp(280.0, 1200.0)),
+  );
+
+  /// Updates the default ACP agent provider ID for new sessions.
+  Future<void> setDefaultAgentId(String agentId) =>
+      update((current) => current.copyWith(defaultAgentId: agentId));
+
+  /// Toggles developer diagnostics (ACP event stream, cache stats, storage telemetry).
+  Future<void> setDeveloperDiagnosticsEnabled(bool enabled) => update(
+    (current) => current.copyWith(developerDiagnosticsEnabled: enabled),
+  );
+
+  /// Persists the user's preferred `Fork & Review` reviewer model & options.
+  Future<void> saveReviewPreferences({
+    String? agentId,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
+    bool? includeSummary,
+    bool? includeDiffs,
+    bool? includeTerminal,
+  }) => update(
+    (current) => current.copyWith(
+      preferredReviewAgentId: agentId ?? current.preferredReviewAgentId,
+      preferredReviewModelId: modelId ?? current.preferredReviewModelId,
+      preferredReviewThoughtLevel:
+          thoughtLevel ?? current.preferredReviewThoughtLevel,
+      preferredReviewModeId: modeId ?? current.preferredReviewModeId,
+      preferredReviewIncludeSummary:
+          includeSummary ?? current.preferredReviewIncludeSummary,
+      preferredReviewIncludeDiffs:
+          includeDiffs ?? current.preferredReviewIncludeDiffs,
+      preferredReviewIncludeTerminal:
+          includeTerminal ?? current.preferredReviewIncludeTerminal,
+    ),
   );
 }

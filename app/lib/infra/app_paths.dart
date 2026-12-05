@@ -19,6 +19,9 @@ final class AppPaths {
   /// Path to the persisted JSON settings file.
   String get settingsFilePath => p.join(appDataDir, 'settings.json');
 
+  /// Path to the local SQLite database (`polyglot.db`, WAL mode).
+  String get databaseFilePath => p.join(appDataDir, 'polyglot.db');
+
   /// Path to the directory for local diagnostic log files.
   String get logsDirPath => p.join(appDataDir, 'logs');
 

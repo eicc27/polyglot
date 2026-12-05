@@ -3,9 +3,13 @@ import 'dart:async';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
+import '../agents/agent_adapter.dart';
 import '../agents/agent_connection.dart';
 import '../agents/agent_profile.dart';
+import '../agents/agent_registry.dart';
+import '../agents/composer_attachment.dart';
 import '../infra/log_buffer.dart';
+import '../infra/polyglot_db.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
 import 'session_reducer.dart';
@@ -19,35 +23,84 @@ typedef AgentConnectionFactory = Future<AgentConnection> Function({
   PermissionRequestHandler? onPermissionRequest,
 });
 
-/// Controls a single live ACP conversation session.
+/// Callback notified whenever a session receives fresh live ACP capabilities,
+/// `configOptions`, tier metadata, or slash commands (for SQLite caching).
+typedef LiveCapabilitiesCallback = void Function({
+  required String agentId,
+  InitializeResult? initResult,
+  SessionNewResult? sessionResult,
+  List<ConfigOption>? configOptions,
+  List<AvailableCommand>? commands,
+});
+
+/// Controls a single Polyglot conversation session, supporting:
+/// - Cold SQLite restoration at 0% idle CPU
+/// - 3-tier uniform restart resume (`Cold SQLite → session/resume·load → Handoff`)
+/// - In-thread cross-provider relay (`Antigravity ↔ Codex ↔ Custom ACP`)
+/// - Multimodal prompts (images + `@` files/folders) and Codex `speed` / `Plan`
 final class SessionController extends ChangeNotifier {
   SessionController({
     required String id,
-    required this.profile,
+    required AgentProfile profile,
     required String workspacePath,
     required this._eventBus,
     required this._connectAgent,
-    this.executableOverride,
+    this._executableOverride,
     this.autoCancelPermissions = false,
-    this.preferredModelId,
-    this.preferredThoughtLevel,
-    this.preferredModeId,
+    this._preferredModelId,
+    this._preferredThoughtLevel,
+    this._preferredModeId,
     this.onPermissionRequested,
+    this.onLiveCapabilities,
+    this.database,
+    AgentCapabilityProfile? cachedCapabilities,
+    String? initialTitle,
+    String? parentSessionId,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now,
+  }) : _profile = profile,
+       _clock = clock ?? DateTime.now,
        _state = SessionSnapshot(
          id: id,
          agentProfileId: profile.id,
          workspacePath: workspacePath,
+         title: initialTitle,
+         parentSessionId: parentSessionId,
+         participatingAgentIds: [profile.id],
+         configOptions: cachedCapabilities?.configOptions ?? const [],
+         availableCommands: cachedCapabilities?.commands ?? const [],
+         activeTierLabel: cachedCapabilities?.tierLabel,
+         createdAt: (clock ?? DateTime.now)(),
+         updatedAt: (clock ?? DateTime.now)(),
        );
 
-  final AgentProfile profile;
-  final String? executableOverride;
+  /// Restores a persisted session in cold state without launching any process.
+  SessionController.restored({
+    required SessionSnapshot snapshot,
+    required this._profile,
+    required this._eventBus,
+    required this._connectAgent,
+    this._executableOverride,
+    this.autoCancelPermissions = false,
+    this.onPermissionRequested,
+    this.onLiveCapabilities,
+    this.database,
+    DateTime Function()? clock,
+  }) : _preferredModelId = snapshot.currentModelId,
+       _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
+       _preferredModeId = snapshot.currentModeId,
+       _clock = clock ?? DateTime.now,
+       _state = snapshot.copyWith(isColdRestored: true),
+       _entryCounter = snapshot.entries.length;
+
+  AgentProfile _profile;
+  String? _executableOverride;
+  String? _preferredModelId;
+  String? _preferredThoughtLevel;
+  String? _preferredModeId;
   final bool autoCancelPermissions;
-  final String? preferredModelId;
-  final String? preferredThoughtLevel;
-  final String? preferredModeId;
   final ValueChanged<PermissionRequest>? onPermissionRequested;
+  final LiveCapabilitiesCallback? onLiveCapabilities;
+  final PolyglotDatabase? database;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
   final DateTime Function() _clock;
@@ -58,6 +111,17 @@ final class SessionController extends ChangeNotifier {
   Completer<PermissionOutcome>? _permissionCompleter;
   int _entryCounter = 0;
   bool _disposed = false;
+  bool _suppressReplayChunks = false;
+
+  /// Optional structured handoff context prepended on the very next prompt
+  /// (populated after in-thread provider relay or Tier-3 cold restart fallback).
+  String? _pendingHandoffContext;
+
+  /// Active ACP agent profile for this session.
+  AgentProfile get profile => _profile;
+
+  /// Executable override currently bound for [_profile].
+  String? get executableOverride => _executableOverride;
 
   /// Current immutable snapshot of this session.
   SessionSnapshot get state => _state;
@@ -67,22 +131,30 @@ final class SessionController extends ChangeNotifier {
 
   String _nextEntryId() => '${_state.id}-entry-${++_entryCounter}';
 
-  /// Launches the agent (if not yet connected) and calls `session/new`.
+  /// Launches the agent (if not yet connected) and attaches via 3-tier resume:
+  /// 1. Native `session/resume` (if cold-restored & supported)
+  /// 2. Native `session/load` (if cold-restored & supported, deduplicating replay)
+  /// 3. Fresh `session/new` + SQLite handoff context fallback if prior turns exist
   Future<void> connect() async {
     if (_disposed) return;
     if (_connection != null && _connection!.isConnected && _state.isConnected) {
       return;
     }
 
+    final wasCold = _state.isColdRestored;
+    final previousAcpId = _state.acpSessionId;
+    final hadPriorHistory = _state.entries.isNotEmpty;
+
     _updateState(
       _state.copyWith(status: SessionStatus.connecting, clearError: true),
+      persist: false,
     );
 
     try {
       final conn = await _connectAgent(
-        profile: profile,
+        profile: _profile,
         workingDirectory: _state.workspacePath,
-        executableOverride: executableOverride,
+        executableOverride: _executableOverride,
         onPermissionRequest: _handlePermissionRequest,
       );
       if (_disposed) {
@@ -91,27 +163,75 @@ final class SessionController extends ChangeNotifier {
       }
 
       _connection = conn;
-      final created = await conn.client.newSession(cwd: _state.workspacePath);
+
+      // Subscribe before session/load so non-replay updates (commands, options)
+      // are captured while duplicate replayed history chunks are suppressed.
+      await _updateSub?.cancel();
+      _updateSub = conn.client.updates.listen(_handleSessionUpdate);
+
+      SessionNewResult created;
+      var usedNativeResume = false;
+
+      if (wasCold && previousAcpId != null && previousAcpId.isNotEmpty) {
+        final caps = conn.capabilities;
+        if (caps.sessionCapabilities.resume) {
+          try {
+            created = await conn.client.resumeSession(
+              sessionId: previousAcpId,
+              cwd: _state.workspacePath,
+            );
+            usedNativeResume = true;
+          } catch (_) {
+            created = await _tryLoadOrNew(conn, previousAcpId, caps);
+            usedNativeResume = created.sessionId == previousAcpId;
+          }
+        } else if (caps.loadSession || caps.sessionCapabilities.load) {
+          created = await _tryLoadOrNew(conn, previousAcpId, caps);
+          usedNativeResume = created.sessionId == previousAcpId;
+        } else {
+          created = await conn.client.newSession(cwd: _state.workspacePath);
+        }
+
+        // Tier 3 fallback: preserve continuity via structured SQLite handoff!
+        if (!usedNativeResume && hadPriorHistory && _pendingHandoffContext == null) {
+          final summary = _state.buildHandoffContext();
+          if (summary.isNotEmpty) {
+            _pendingHandoffContext = summary;
+          }
+        }
+      } else {
+        created = await conn.client.newSession(cwd: _state.workspacePath);
+      }
+
       if (_disposed) {
         await conn.disconnect();
         return;
       }
 
-      _updateSub = conn.client.updates.listen((event) {
-        if (event.sessionId != _state.acpSessionId) return;
-        final reduced = SessionReducer.reduceUpdate(
-          _state,
-          event.update,
-          now: _clock(),
-          nextEntryId: _nextEntryId,
-        );
-        _applyReduceResult(reduced);
-      });
+      final adapter = AgentAdapterFactory.forProfile(_profile);
+      final tierLabel = adapter.extractTierLabel(
+        initResult: conn.initializeResult,
+        sessionResult: created,
+      );
 
-      _applyReduceResult(SessionReducer.applySessionCreated(_state, created));
+      _applyReduceResult(
+        SessionReducer.applySessionCreated(
+          _state,
+          created,
+          now: _clock(),
+          tierLabel: tierLabel,
+        ),
+      );
+      onLiveCapabilities?.call(
+        agentId: _profile.id,
+        initResult: conn.initializeResult,
+        sessionResult: created,
+        configOptions: created.configOptions,
+      );
       await _applyPreferredDefaults();
+      _persistNow();
     } catch (error) {
-      final classified = AgentConnection.classifyError(error, profile);
+      final classified = AgentConnection.classifyError(error, _profile);
       _applyReduceResult(
         SessionReducer.fail(_state, error: classified, now: _clock()),
         errorDetail: classified.message,
@@ -120,10 +240,76 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  /// Sends a user text prompt, connecting first if necessary.
-  Future<void> sendPrompt(String text) async {
+  Future<SessionNewResult> _tryLoadOrNew(
+    AgentConnection conn,
+    String previousAcpId,
+    AgentCapabilities caps,
+  ) async {
+    if (caps.loadSession || caps.sessionCapabilities.load) {
+      _suppressReplayChunks = true;
+      try {
+        return await conn.client.loadSession(
+          sessionId: previousAcpId,
+          cwd: _state.workspacePath,
+        );
+      } catch (_) {
+        // Session expired or not recognized by agent; fall back cleanly.
+      } finally {
+        _suppressReplayChunks = false;
+      }
+    }
+    return conn.client.newSession(cwd: _state.workspacePath);
+  }
+
+  void _handleSessionUpdate(SessionUpdateEvent event) {
+    if (_disposed) return;
+    if (_state.acpSessionId != null && event.sessionId != _state.acpSessionId) {
+      return;
+    }
+    if (_suppressReplayChunks &&
+        (event.update is UserMessageChunkUpdate ||
+            event.update is AgentMessageChunkUpdate ||
+            event.update is AgentThoughtChunkUpdate ||
+            event.update is ToolCallStartUpdate ||
+            event.update is ToolCallPatchUpdate)) {
+      return;
+    }
+
+    final reduced = SessionReducer.reduceUpdate(
+      _state,
+      event.update,
+      now: _clock(),
+      nextEntryId: _nextEntryId,
+    );
+    _applyReduceResult(reduced);
+
+    if (event.update is AvailableCommandsUpdate) {
+      onLiveCapabilities?.call(
+        agentId: _profile.id,
+        commands: _state.availableCommands,
+      );
+    } else if (event.update is ConfigOptionUpdate) {
+      onLiveCapabilities?.call(
+        agentId: _profile.id,
+        configOptions: _state.configOptions,
+      );
+    }
+    if (event.update is PlanUpdate ||
+        event.update is SessionInfoUpdate ||
+        event.update is ToolCallPatchUpdate) {
+      _persistNow();
+    }
+  }
+
+  /// Sends a user prompt (plus optional image/`@` file/folder attachments),
+  /// connecting or resuming first if necessary.
+  Future<void> sendPrompt(
+    String text, {
+    List<ComposerAttachment> attachments = const [],
+    String? systemPrefix,
+  }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty || _disposed) return;
+    if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
 
     if (!_state.isConnected ||
         _connection == null ||
@@ -134,32 +320,141 @@ final class SessionController extends ChangeNotifier {
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || _disposed) return;
 
+    final attSummaries = attachments
+        .map(PromptAttachmentSummary.fromAttachment)
+        .toList(growable: false);
+
     _applyReduceResult(
       SessionReducer.startPrompt(
         _state,
-        text: trimmed,
+        text: trimmed.isNotEmpty
+            ? trimmed
+            : 'Inspect attached context (${attachments.length})',
         entryId: _nextEntryId(),
         now: _clock(),
+        attachments: attSummaries,
       ),
     );
+    _persistNow();
+
+    final handoff = _pendingHandoffContext;
+    _pendingHandoffContext = null;
+
+    final promptBody = StringBuffer();
+    if (systemPrefix != null && systemPrefix.trim().isNotEmpty) {
+      promptBody.writeln(systemPrefix.trim());
+      promptBody.writeln();
+    }
+    if (handoff != null && handoff.isNotEmpty) {
+      promptBody.writeln(
+        '<polyglot_handoff_context>\n$handoff\n</polyglot_handoff_context>',
+      );
+      promptBody.writeln();
+    }
+    promptBody.write(trimmed);
 
     try {
+      final adapter = AgentAdapterFactory.forProfile(_profile);
+      final blocks = await adapter.buildPromptBlocks(
+        text: promptBody.toString().trim(),
+        attachments: attachments,
+        capabilities: conn.capabilities.promptCapabilities,
+      );
       final result = await conn.client.prompt(
         sessionId: acpSessionId,
-        prompt: [TextContent(trimmed)],
+        prompt: blocks,
       );
       if (_disposed) return;
       _applyReduceResult(
         SessionReducer.finishPrompt(_state, result: result, now: _clock()),
       );
+      _persistNow();
     } catch (error) {
       if (_disposed) return;
-      final classified = AgentConnection.classifyError(error, profile);
+      final classified = AgentConnection.classifyError(error, _profile);
       _applyReduceResult(
         SessionReducer.fail(_state, error: classified, now: _clock()),
         errorDetail: classified.message,
       );
+      _persistNow();
     }
+  }
+
+  /// Switches this conversation to another ACP provider mid-thread (in-thread
+  /// cross-provider relay) while preserving transcript, diffs, and SQLite state.
+  Future<void> switchProvider({
+    required AgentProfile targetProfile,
+    String? targetModelId,
+    String? targetThoughtLevel,
+    String? executableOverride,
+    AgentCapabilityProfile? cachedCapabilities,
+  }) async {
+    if (_disposed || _state.isBusy) return;
+    if (targetProfile.id == _profile.id) {
+      if (targetModelId != null && targetModelId.isNotEmpty) {
+        await selectModel(targetModelId);
+      }
+      return;
+    }
+
+    // Build structured context BEFORE clearing active connection so the next
+    // prompt turn seamlessly carries prior conversation + diffs into the new agent.
+    final handoff = _state.entries.isNotEmpty
+        ? _state.buildHandoffContext()
+        : null;
+
+    // Tear down old agent connection cleanly (without marking controller disposed).
+    await _updateSub?.cancel();
+    _updateSub = null;
+    final oldConn = _connection;
+    _connection = null;
+    if (oldConn != null) {
+      await oldConn.disconnect();
+    }
+
+    _profile = targetProfile;
+    _executableOverride = executableOverride;
+    _preferredModelId = targetModelId;
+    _preferredThoughtLevel = targetThoughtLevel;
+    _pendingHandoffContext = (handoff != null && handoff.isNotEmpty)
+        ? handoff
+        : null;
+
+    // Pre-select desired model label in cached configOptions for instant UI display
+    var cachedOptions = cachedCapabilities?.configOptions ?? const <ConfigOption>[];
+    String? resolvedModelLabel;
+    if (targetModelId != null && cachedOptions.isNotEmpty) {
+      cachedOptions = cachedOptions.map((opt) {
+        if (opt.category == 'model' || opt.id == 'model') {
+          if (opt.options.any((c) => c.value == targetModelId)) {
+            final updated = opt.copyWith(currentValue: targetModelId);
+            resolvedModelLabel = updated.currentLabel;
+            return updated;
+          }
+        }
+        return opt;
+      }).toList(growable: false);
+    } else if (cachedOptions.isNotEmpty) {
+      resolvedModelLabel = AgentAdapter.findOptionForSlot(
+        cachedOptions,
+        AgentConfigSlot.model,
+      )?.currentLabel;
+    }
+
+    _applyReduceResult(
+      SessionReducer.applyProviderSwitch(
+        _state,
+        toAgentId: targetProfile.id,
+        toAgentName: targetProfile.name,
+        toModelLabel: resolvedModelLabel,
+        entryId: _nextEntryId(),
+        now: _clock(),
+        cachedConfigOptions: cachedOptions,
+        cachedCommands: cachedCapabilities?.commands ?? const [],
+        tierLabel: cachedCapabilities?.tierLabel,
+      ),
+    );
+    _persistNow();
   }
 
   /// Cancels the currently running turn via `session/cancel`.
@@ -168,7 +463,6 @@ final class SessionController extends ChangeNotifier {
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || !_state.isBusy) return;
 
-    // Also dismiss any pending permission wait so the agent can abort cleanly.
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
       _permissionCompleter!.complete(const PermissionCancelled());
       _permissionCompleter = null;
@@ -177,11 +471,17 @@ final class SessionController extends ChangeNotifier {
     conn.client.cancel(sessionId: acpSessionId);
   }
 
-  /// Updates an ACP session configuration option (`model`, `thought_level`, `mode`).
+  /// Updates an ACP session configuration option (`model`, `thought_level`,
+  /// `speed`, `mode`, `collaboration_mode`).
   Future<void> setConfigOption(String configId, String value) async {
+    // Allow updating cached local selection immediately even when cold/disconnected
+    // so the next connect() applies the user's chosen option automatically.
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null || _disposed) return;
+    if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
+      _applyLocalConfigChoice(configId, value);
+      return;
+    }
 
     try {
       final result = await conn.client.setConfigOption(
@@ -201,23 +501,44 @@ final class SessionController extends ChangeNotifier {
           );
         }
         _updateState(nextState);
+        onLiveCapabilities?.call(
+          agentId: _profile.id,
+          configOptions: result.configOptions,
+        );
       }
     } catch (error) {
-      debugPrint('SessionController.setConfigOption($configId=$value) failed: $error');
+      debugPrint(
+        'SessionController.setConfigOption($configId=$value) failed: $error',
+      );
     }
+  }
+
+  void _applyLocalConfigChoice(String configId, String value) {
+    final updated = _state.configOptions
+        .map((opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt)
+        .toList(growable: false);
+    if (configId == _state.modelConfigOption?.id) _preferredModelId = value;
+    if (configId == _state.thoughtLevelConfigOption?.id) {
+      _preferredThoughtLevel = value;
+    }
+    if (configId == _state.modeConfigOption?.id) _preferredModeId = value;
+    _updateState(_state.copyWith(configOptions: updated));
   }
 
   /// Switches the active model, preferring `session/set_config_option` and
   /// falling back to `session/set_model` for agents without configOptions.
   Future<void> selectModel(String modelId) async {
-    final conn = _connection;
-    final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null || _disposed) return;
-
+    _preferredModelId = modelId;
     final modelOption = _state.modelConfigOption;
     if (modelOption != null &&
         modelOption.options.any((choice) => choice.value == modelId)) {
       await setConfigOption(modelOption.id, modelId);
+      return;
+    }
+
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+    if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
       return;
     }
 
@@ -236,24 +557,65 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  /// Switches the active model's thinking effort (`low`, `medium`, `high`, `xhigh`, ...).
+  /// Switches the active model's thinking effort (`low`, `medium`, `high`,
+  /// `xhigh`, `max`, `ultra`, ...).
   Future<void> selectThoughtLevel(String level) async {
+    _preferredThoughtLevel = level;
     final thoughtOption = _state.thoughtLevelConfigOption;
     if (thoughtOption == null || _disposed) return;
     if (!thoughtOption.options.any((choice) => choice.value == level)) return;
     await setConfigOption(thoughtOption.id, level);
   }
 
-  /// Switches the active execution mode (`default`, `accept-edits`, `auto`, `plan`, ...).
-  Future<void> selectMode(String modeId) async {
-    final conn = _connection;
-    final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null || _disposed) return;
+  /// Toggles fast / priority speed mode when advertised (e.g. Codex `fast-mode`).
+  Future<void> setFastMode(bool enabled) async {
+    final speedOpt = _state.speedConfigOption;
+    if (speedOpt == null || _disposed) return;
+    String? match;
+    for (final choice in speedOpt.options) {
+      final v = choice.value.toLowerCase().trim();
+      final isOnVal = v == 'on' || v == 'true' || v == 'fast' || v == 'enabled';
+      if (isOnVal == enabled) {
+        match = choice.value;
+        break;
+      }
+    }
+    if (match != null) {
+      await setConfigOption(speedOpt.id, match);
+    }
+  }
 
+  /// Toggles Codex's separate `collaboration_mode` (`Default` vs `Plan`).
+  Future<void> setCollaborationPlanMode(bool enabled) async {
+    final collabOpt = _state.collaborationModeConfigOption;
+    if (collabOpt == null || _disposed) return;
+    String? match;
+    for (final choice in collabOpt.options) {
+      final isPlan = choice.value.toLowerCase().contains('plan');
+      if (isPlan == enabled) {
+        match = choice.value;
+        break;
+      }
+    }
+    if (match != null) {
+      await setConfigOption(collabOpt.id, match);
+    }
+  }
+
+  /// Switches the active execution mode (`default`, `accept-edits`, `auto`,
+  /// `plan`, `read-only`, `auto-review`, `full-access`, ...).
+  Future<void> selectMode(String modeId) async {
+    _preferredModeId = modeId;
     final modeOption = _state.modeConfigOption;
     if (modeOption != null &&
         modeOption.options.any((choice) => choice.value == modeId)) {
       await setConfigOption(modeOption.id, modeId);
+      return;
+    }
+
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+    if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
       return;
     }
 
@@ -273,8 +635,15 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Pins or unpins this session in the sidebar & SQLite.
+  void setPinned(bool pinned) {
+    if (_state.pinned == pinned || _disposed) return;
+    _updateState(_state.copyWith(pinned: pinned));
+    database?.setSessionPinned(_state.id, pinned);
+  }
+
   Future<void> _applyPreferredDefaults() async {
-    final prefModel = preferredModelId;
+    final prefModel = _preferredModelId;
     if (prefModel != null && prefModel.isNotEmpty) {
       final modelOpt = _state.modelConfigOption;
       if (modelOpt != null &&
@@ -283,7 +652,7 @@ final class SessionController extends ChangeNotifier {
         await selectModel(prefModel);
       }
     }
-    final prefThought = preferredThoughtLevel;
+    final prefThought = _preferredThoughtLevel;
     if (prefThought != null && prefThought.isNotEmpty) {
       final thoughtOpt = _state.thoughtLevelConfigOption;
       if (thoughtOpt != null &&
@@ -292,7 +661,7 @@ final class SessionController extends ChangeNotifier {
         await selectThoughtLevel(prefThought);
       }
     }
-    final prefMode = preferredModeId;
+    final prefMode = _preferredModeId;
     if (prefMode != null && prefMode.isNotEmpty) {
       final modeOpt = _state.modeConfigOption;
       if (modeOpt != null &&
@@ -333,13 +702,13 @@ final class SessionController extends ChangeNotifier {
   }
 
   void _applyReduceResult(SessionReduceResult result, {String? errorDetail}) {
-    _updateState(result.state);
+    _updateState(result.state, persist: false);
     final transition = result.activityTransition;
     if (transition != null) {
       _eventBus.publish(
         AgentStateEvent(
           sessionId: _state.id,
-          agentId: profile.id,
+          agentId: _profile.id,
           state: transition,
           timestamp: _clock(),
           detail: errorDetail,
@@ -348,10 +717,19 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  void _updateState(SessionSnapshot next) {
+  void _updateState(SessionSnapshot next, {bool persist = true}) {
     _state = next;
+    if (persist) _persistNow();
     if (!_disposed) {
       notifyListeners();
+    }
+  }
+
+  void _persistNow() {
+    try {
+      database?.saveSession(_state);
+    } catch (error) {
+      debugPrint('PolyglotDatabase.saveSession failed: $error');
     }
   }
 
@@ -380,12 +758,14 @@ final class SessionController extends ChangeNotifier {
   }
 }
 
-/// Manages active [SessionController] instances across workspaces.
+/// Manages live and cold-restored [SessionController] instances across workspaces.
 final class SessionManager extends ChangeNotifier {
   SessionManager({
     required this.processRunner,
     required this.eventBus,
     this.logBuffer,
+    this.database,
+    this.agentRegistry,
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -396,9 +776,8 @@ final class SessionManager extends ChangeNotifier {
              required workingDirectory,
              executableOverride,
              onPermissionRequest,
-           }) => AgentConnection.connect(
-             profile: profile,
-             processRunner: processRunner,
+           }) => AgentAdapterFactory.forProfile(profile).connect(
+             processRunner,
              workingDirectory: workingDirectory,
              executableOverride: executableOverride,
              logBuffer: logBuffer,
@@ -408,6 +787,8 @@ final class SessionManager extends ChangeNotifier {
   final ProcessRunner processRunner;
   final AgentStateEventBus eventBus;
   final LogBuffer? logBuffer;
+  final PolyglotDatabase? database;
+  final AgentRegistry? agentRegistry;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
 
@@ -415,7 +796,7 @@ final class SessionManager extends ChangeNotifier {
   String? _activeSessionId;
   int _sessionCounter = 0;
 
-  /// All currently open sessions.
+  /// All open and cold-restored sessions (pinned first, newest first).
   List<SessionController> get sessions =>
       List<SessionController>.unmodifiable(_sessions);
 
@@ -432,6 +813,40 @@ final class SessionManager extends ChangeNotifier {
     return null;
   }
 
+  /// Restores persisted sessions from SQLite into cold controllers (0% idle CPU).
+  void restoreFromDatabase({
+    String? Function(String agentId)? executableOverrideFor,
+    ValueChanged<PermissionRequest>? onPermissionRequested,
+  }) {
+    final db = database;
+    if (db == null) return;
+    final snapshots = db.loadAllSessions();
+    if (snapshots.isEmpty) return;
+
+    for (final snap in snapshots) {
+      if (_sessions.any((s) => s.state.id == snap.id)) continue;
+      final profile =
+          agentRegistry?.adapterById(snap.agentProfileId)?.profile ??
+          (snap.agentProfileId == 'codex'
+              ? AgentPresets.codex()
+              : AgentPresets.agy());
+      final controller = SessionController.restored(
+        snapshot: snap,
+        profile: profile,
+        eventBus: eventBus,
+        connectAgent: _connectionFactory,
+        executableOverride: executableOverrideFor?.call(profile.id),
+        onPermissionRequested: onPermissionRequested,
+        onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
+        database: db,
+        clock: _clock,
+      );
+      _sessions.add(controller);
+    }
+    _sortSessions();
+    notifyListeners();
+  }
+
   /// Creates and selects a new session for [profile] in [workspacePath].
   SessionController createSession({
     required AgentProfile profile,
@@ -441,9 +856,13 @@ final class SessionManager extends ChangeNotifier {
     String? preferredModelId,
     String? preferredThoughtLevel,
     String? preferredModeId,
+    String? initialTitle,
+    String? parentSessionId,
     ValueChanged<PermissionRequest>? onPermissionRequested,
   }) {
-    final id = 'session-${++_sessionCounter}';
+    final nowMs = _clock().millisecondsSinceEpoch;
+    final id = 'session-$nowMs-${++_sessionCounter}';
+    final cachedCaps = agentRegistry?.capabilitiesFor(profile.id);
     final controller = SessionController(
       id: id,
       profile: profile,
@@ -455,13 +874,79 @@ final class SessionManager extends ChangeNotifier {
       preferredModelId: preferredModelId,
       preferredThoughtLevel: preferredThoughtLevel,
       preferredModeId: preferredModeId,
+      initialTitle: initialTitle,
+      parentSessionId: parentSessionId,
+      cachedCapabilities: cachedCaps,
       onPermissionRequested: onPermissionRequested,
+      onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
+      database: database,
       clock: _clock,
     );
     _sessions.insert(0, controller);
+    _sortSessions();
     _activeSessionId = id;
+    database?.saveSession(controller.state);
     notifyListeners();
     return controller;
+  }
+
+  /// Spawns a linked cross-provider review session pre-seeded with summary and
+  /// diffs from [source], targeting the chosen [reviewerProfile] + specific model.
+  Future<SessionController> forkForReview({
+    required SessionController source,
+    required AgentProfile reviewerProfile,
+    String? executableOverride,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
+    bool includeSummary = true,
+    bool includeDiffs = true,
+    bool includeTerminalOutput = false,
+    ValueChanged<PermissionRequest>? onPermissionRequested,
+  }) async {
+    final srcState = source.state;
+    final baseTitle = (srcState.title != null && srcState.title!.isNotEmpty)
+        ? srcState.title!
+        : 'Session';
+    final reviewController = createSession(
+      profile: reviewerProfile,
+      workspacePath: srcState.workspacePath,
+      executableOverride: executableOverride,
+      preferredModelId: modelId,
+      preferredThoughtLevel: thoughtLevel,
+      preferredModeId: modeId,
+      initialTitle: 'Review: $baseTitle',
+      parentSessionId: srcState.id,
+      onPermissionRequested: onPermissionRequested,
+    );
+
+    final handoff = srcState.buildHandoffContext(
+      includeSummary: includeSummary,
+      includeDiffs: includeDiffs,
+      includeTerminalOutput: includeTerminalOutput,
+    );
+    final userVisiblePrompt =
+        'Review the work from "$baseTitle" for correctness, edge cases, regressions, and architectural clarity.';
+
+    unawaited(
+      reviewController.sendPrompt(
+        userVisiblePrompt,
+        systemPrefix: handoff.isNotEmpty
+            ? '<polyglot_review_handoff>\n$handoff\n</polyglot_review_handoff>'
+            : null,
+      ),
+    );
+    return reviewController;
+  }
+
+  /// Toggles the pinned status of [sessionId] and re-sorts the sidebar list.
+  void togglePinSession(String sessionId) {
+    final idx = _sessions.indexWhere((s) => s.state.id == sessionId);
+    if (idx < 0) return;
+    final session = _sessions[idx];
+    session.setPinned(!session.state.pinned);
+    _sortSessions();
+    notifyListeners();
   }
 
   /// Switches the active session by [sessionId].
@@ -471,19 +956,22 @@ final class SessionManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Closes and removes a session by [sessionId].
-  Future<void> closeSession(String sessionId) async {
+  /// Closes and removes a session by [sessionId] (optionally deleting from SQLite).
+  Future<void> closeSession(String sessionId, {bool deleteFromHistory = true}) async {
     final index = _sessions.indexWhere((s) => s.state.id == sessionId);
     if (index < 0) return;
     final removed = _sessions.removeAt(index);
     if (_activeSessionId == sessionId) {
       _activeSessionId = _sessions.isNotEmpty ? _sessions.first.state.id : null;
     }
+    if (deleteFromHistory) {
+      database?.deleteSession(sessionId);
+    }
     notifyListeners();
     await removed.close();
   }
 
-  /// Closes all open sessions cleanly.
+  /// Closes all open child agent processes cleanly on shutdown (preserving SQLite history).
   Future<void> closeAll() async {
     final toClose = List<SessionController>.of(_sessions);
     _sessions.clear();
@@ -492,6 +980,16 @@ final class SessionManager extends ChangeNotifier {
     for (final session in toClose) {
       await session.close();
     }
+  }
+
+  void _sortSessions() {
+    _sessions.sort((a, b) {
+      final pinCmp = (b.state.pinned ? 1 : 0) - (a.state.pinned ? 1 : 0);
+      if (pinCmp != 0) return pinCmp;
+      final aMs = a.state.updatedAt?.millisecondsSinceEpoch ?? 0;
+      final bMs = b.state.updatedAt?.millisecondsSinceEpoch ?? 0;
+      return bMs.compareTo(aMs);
+    });
   }
 
   @override

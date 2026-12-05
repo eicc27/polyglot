@@ -6,13 +6,17 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_connection.dart';
+import '../../../agents/agent_registry.dart';
+import '../../../agents/composer_attachment.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/session_controller.dart';
 import '../../../session/transcript_models.dart';
+import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import 'markdown_view.dart';
@@ -29,21 +33,35 @@ final class TranscriptView extends StatefulWidget {
     required this.onOpenLog,
     required this.onOpenDiffInReview,
     required this.onRetryConnect,
+    this.agentRegistry,
+    this.showLogButton = false,
     this.onSelectModel,
+    this.onSwitchProviderModel,
+    this.onAddCustomAgent,
     this.onSelectThoughtLevel,
+    this.onToggleFastMode,
     this.onSelectMode,
+    this.onToggleCollaborationPlan,
+    this.onAuthenticateAgent,
   });
 
   final SessionController controller;
   final TextEditingController composerController;
   final FocusNode composerFocusNode;
   final List<WorkspaceEntry> recentWorkspaces;
+  final AgentRegistry? agentRegistry;
+  final bool showLogButton;
   final VoidCallback onOpenLog;
   final ValueChanged<String> onOpenDiffInReview;
   final VoidCallback onRetryConnect;
   final ValueChanged<String>? onSelectModel;
+  final void Function(String agentId, String? modelId)? onSwitchProviderModel;
+  final VoidCallback? onAddCustomAgent;
   final ValueChanged<String>? onSelectThoughtLevel;
+  final ValueChanged<bool>? onToggleFastMode;
   final ValueChanged<String>? onSelectMode;
+  final ValueChanged<bool>? onToggleCollaborationPlan;
+  final VoidCallback? onAuthenticateAgent;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -159,7 +177,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
                     Key revealKey;
                     if (index < entries.length) {
                       final entry = entries[index];
-                      item = _buildEntry(entry, state.workspacePath);
+                      item = _buildEntry(
+                        entries,
+                        index,
+                        entry,
+                        state.workspacePath,
+                      );
                       revealKey = ValueKey<String>('entry-${entry.id}');
                     } else if (state.isBusy && index == entries.length) {
                       item = _StreamingIndicator(
@@ -172,6 +195,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         loginCommand:
                             widget.controller.profile.loginCommandHint ??
                             widget.controller.profile.command,
+                        showLogButton: widget.showLogButton,
+                        onSignIn: widget.onAuthenticateAgent,
                         onRetry: widget.onRetryConnect,
                         onOpenLog: widget.onOpenLog,
                       );
@@ -227,47 +252,69 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         controller: widget.composerController,
                         focusNode: widget.composerFocusNode,
                         heroMode: false,
+                        agentId: widget.controller.profile.id,
                         agentName: widget.controller.profile.name,
+                        providerKind: widget.controller.profile.providerKind,
+                        agentRegistry: widget.agentRegistry,
                         isAgentReady: state.isConnected || state.error == null,
                         isBusy: state.isBusy,
                         workspacePath: state.workspacePath,
                         recentWorkspaces: widget.recentWorkspaces,
-                        onSubmit: (text) =>
-                            unawaited(widget.controller.sendPrompt(text)),
+                        onSubmit: (text, attachments) => unawaited(
+                          widget.controller.sendPrompt(
+                            text,
+                            attachments: attachments,
+                          ),
+                        ),
                         onStop: widget.controller.cancelTurn,
                         modelLabel: state.currentModelLabel,
                         modelConfigOption: state.modelConfigOption,
                         legacyModels: state.models,
-                        onSelectModel: state.isConnected
-                            ? (id) =>
-                                  (widget.onSelectModel ??
-                                          (v) => unawaited(
-                                            widget.controller.selectModel(v),
-                                          ))
-                                      .call(id)
-                            : null,
+                        onSelectModel: (id) =>
+                            (widget.onSelectModel ??
+                                    (v) => unawaited(
+                                      widget.controller.selectModel(v),
+                                    ))
+                                .call(id),
+                        onSwitchProviderModel: widget.onSwitchProviderModel,
+                        onAddCustomAgent: widget.onAddCustomAgent,
                         thoughtLevelConfigOption:
                             state.thoughtLevelConfigOption,
-                        onSelectThoughtLevel: state.isConnected
-                            ? (level) =>
-                                  (widget.onSelectThoughtLevel ??
-                                          (v) => unawaited(
-                                            widget.controller
-                                                .selectThoughtLevel(v),
-                                          ))
-                                      .call(level)
-                            : null,
+                        onSelectThoughtLevel: (level) =>
+                            (widget.onSelectThoughtLevel ??
+                                    (v) => unawaited(
+                                      widget.controller.selectThoughtLevel(v),
+                                    ))
+                                .call(level),
+                        speedConfigOption: state.speedConfigOption,
+                        isFastModeEnabled: state.isFastModeEnabled,
+                        onToggleFastMode: (enabled) =>
+                            (widget.onToggleFastMode ??
+                                    (v) => unawaited(
+                                      widget.controller.setFastMode(v),
+                                    ))
+                                .call(enabled),
                         modeLabel: state.currentModeLabel,
                         currentModeId: state.currentModeId,
                         availableModes: state.availableModes,
-                        onSelectMode: state.isConnected
-                            ? (modeId) =>
-                                  (widget.onSelectMode ??
-                                          (v) => unawaited(
-                                            widget.controller.selectMode(v),
-                                          ))
-                                      .call(modeId)
-                            : null,
+                        onSelectMode: (modeId) =>
+                            (widget.onSelectMode ??
+                                    (v) => unawaited(
+                                      widget.controller.selectMode(v),
+                                    ))
+                                .call(modeId),
+                        collaborationModeConfigOption:
+                            state.collaborationModeConfigOption,
+                        isCollaborationPlanEnabled:
+                            state.isCollaborationPlanEnabled,
+                        onToggleCollaborationPlan: (enabled) =>
+                            (widget.onToggleCollaborationPlan ??
+                                    (v) => unawaited(
+                                      widget.controller
+                                          .setCollaborationPlanMode(v),
+                                    ))
+                                .call(enabled),
+                        availableCommands: state.availableCommands,
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
                         hasPendingPermission: pending != null,
@@ -336,24 +383,129 @@ final class _TranscriptViewState extends State<TranscriptView> {
     );
   }
 
-  Widget _buildEntry(TranscriptEntry entry, String workspacePath) =>
-      switch (entry) {
-        final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
-        final ThoughtEntry thought => _ThoughtRow(
-          key: ValueKey<String>(thought.id),
-          entry: thought,
+  Widget _buildEntry(
+    List<TranscriptEntry> entries,
+    int index,
+    TranscriptEntry entry,
+    String workspacePath,
+  ) => switch (entry) {
+    final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
+    final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
+      entry: handoff,
+    ),
+    final ThoughtEntry thought => _ThoughtRow(
+      key: ValueKey<String>(thought.id),
+      entry: thought,
+    ),
+    final AssistantMessageEntry message => _buildAssistantMessage(
+      entries,
+      index,
+      message,
+    ),
+    final ToolCallEntry tool => ToolCallRow(
+      key: ValueKey<String>(tool.id),
+      entry: tool,
+      workspacePath: workspacePath,
+      onOpenDiffInReview: widget.onOpenDiffInReview,
+    ),
+  };
+
+  /// Shows a quiet provider + model tag ONLY when this turn's model/provider
+  /// differs from the previous assistant turn (zero noise on single-model threads).
+  Widget _buildAssistantMessage(
+    List<TranscriptEntry> entries,
+    int index,
+    AssistantMessageEntry message,
+  ) {
+    String? prevAgentId;
+    String? prevModelId;
+    for (var i = index - 1; i >= 0; i--) {
+      final prior = entries[i];
+      if (prior is AssistantMessageEntry) {
+        prevAgentId = prior.agentId;
+        prevModelId = prior.modelId;
+        break;
+      }
+    }
+
+    final changedFromPrev =
+        prevAgentId != null &&
+        (prevAgentId != message.agentId ||
+            (prevModelId != null &&
+                message.modelId != null &&
+                prevModelId != message.modelId));
+
+    // In a multi-provider / multi-model relay thread, also label the initial
+    // assistant turn so every participating provider's contribution is clear
+    // (single-model threads remain completely headerless).
+    final isFirstInMultiModelThread =
+        prevAgentId == null &&
+        entries.any(
+          (e) =>
+              e is ProviderHandoffEntry ||
+              (e is AssistantMessageEntry &&
+                  e.id != message.id &&
+                  e.agentId != null &&
+                  (e.agentId != message.agentId ||
+                      (e.modelId != null &&
+                          message.modelId != null &&
+                          e.modelId != message.modelId))),
+        );
+
+    final md = PolyglotMarkdownView(
+      key: ValueKey<String>(message.id),
+      data: message.text,
+    );
+    if ((!changedFromPrev && !isFirstInMultiModelThread) ||
+        message.agentId == null) {
+      return md;
+    }
+
+    final colors = context.colors;
+    final providerName =
+        widget.agentRegistry?.adapterById(message.agentId!)?.name ??
+        (message.agentId == 'codex'
+            ? 'Codex'
+            : (message.agentId == 'agy' ? 'Antigravity' : message.agentId!));
+    final modelText = message.modelLabel;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 7),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ProviderIcon.forAgentId(
+                message.agentId!,
+                size: 12.5,
+                branded: true,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                providerName,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11.5,
+                  weight: FontWeight.w600,
+                ),
+              ),
+              if (modelText != null && modelText.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  '· $modelText',
+                  style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+                ),
+              ],
+            ],
+          ),
         ),
-        final AssistantMessageEntry message => PolyglotMarkdownView(
-          key: ValueKey<String>(message.id),
-          data: message.text,
-        ),
-        final ToolCallEntry tool => ToolCallRow(
-          key: ValueKey<String>(tool.id),
-          entry: tool,
-          workspacePath: workspacePath,
-          onOpenDiffInReview: widget.onOpenDiffInReview,
-        ),
-      };
+        md,
+      ],
+    );
+  }
 }
 
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
@@ -447,13 +599,117 @@ final class _UserPromptCard extends StatelessWidget {
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: SelectableText(
-                entry.text,
-                style: PolyglotTypography.body(colors.textPrimary),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (entry.attachments.isNotEmpty) ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final att in entry.attachments)
+                          Container(
+                            height: 24,
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
+                            decoration: BoxDecoration(
+                              color: colors.bgCanvas,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (att.kind == ComposerAttachmentKind.folder)
+                                  const PolyglotFolderIcon(size: 12.5)
+                                else if (att.kind == ComposerAttachmentKind.file)
+                                  PolyglotFileIcon(
+                                    filePath: att.path ?? att.displayName,
+                                    size: 12.5,
+                                  )
+                                else
+                                  Icon(
+                                    Icons.image_outlined,
+                                    size: 12.5,
+                                    color: colors.textMuted,
+                                  ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  att.displayName,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textSecondary,
+                                    size: 11,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  SelectableText(
+                    entry.text,
+                    style: PolyglotTypography.body(colors.textPrimary),
+                  ),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+final class _ProviderHandoffDivider extends StatelessWidget {
+  const _ProviderHandoffDivider({required this.entry});
+
+  final ProviderHandoffEntry entry;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: colors.statusOkSubtle.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.subdirectory_arrow_right_rounded,
+            size: 13.5,
+            color: colors.statusOk,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            'Switched provider',
+            style: PolyglotTypography.mono(
+              colors.statusOk,
+              size: 11,
+              weight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(width: 8),
+          ProviderIcon.forAgentId(entry.toAgentId, size: 12.5, branded: true),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              [
+                entry.toAgentName,
+                if (entry.toModelLabel != null &&
+                    entry.toModelLabel!.isNotEmpty)
+                  entry.toModelLabel!,
+                if (entry.summaryNote != null && entry.summaryNote!.isNotEmpty)
+                  entry.summaryNote!,
+              ].join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(colors.textSecondary, size: 11),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -630,10 +886,14 @@ final class _ErrorBanner extends StatefulWidget {
     required this.loginCommand,
     required this.onRetry,
     required this.onOpenLog,
+    this.showLogButton = false,
+    this.onSignIn,
   });
 
   final AgentError error;
   final String loginCommand;
+  final bool showLogButton;
+  final VoidCallback? onSignIn;
   final VoidCallback onRetry;
   final VoidCallback onOpenLog;
 
@@ -703,6 +963,25 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.error.isAuthError && widget.onSignIn != null)
+                SizedBox(
+                  height: 28,
+                  child: PolyglotChip(
+                    onTap: widget.onSignIn,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    borderRadius: 7,
+                    backgroundColor: colors.accentPrimary,
+                    child: Center(
+                      child: Text(
+                        'Sign in…',
+                        style: PolyglotTypography.uiLabel(
+                          colors.accentOnPrimary,
+                          size: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (widget.error.isAuthError)
                 SizedBox(
                   height: 28,
@@ -711,7 +990,6 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     borderRadius: 7,
                     backgroundColor: colors.bgCanvas,
-                    borderColor: colors.borderSubtle,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -748,36 +1026,42 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                   onTap: widget.onRetry,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   borderRadius: 7,
-                  backgroundColor: colors.accentPrimary,
+                  backgroundColor: widget.error.isAuthError &&
+                          widget.onSignIn != null
+                      ? colors.bgHover
+                      : colors.accentPrimary,
                   child: Center(
                     child: Text(
                       'Retry',
                       style: PolyglotTypography.uiLabel(
-                        colors.accentOnPrimary,
+                        widget.error.isAuthError && widget.onSignIn != null
+                            ? colors.textPrimary
+                            : colors.accentOnPrimary,
                         size: 12,
                       ),
                     ),
                   ),
                 ),
               ),
-              SizedBox(
-                height: 28,
-                child: PolyglotChip(
-                  onTap: widget.onOpenLog,
-                  padding: const EdgeInsets.symmetric(horizontal: 11),
-                  borderRadius: 7,
-                  backgroundColor: colors.bgHover,
-                  child: Center(
-                    child: Text(
-                      'Open Log',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 12,
+              if (widget.showLogButton)
+                SizedBox(
+                  height: 28,
+                  child: PolyglotChip(
+                    onTap: widget.onOpenLog,
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    borderRadius: 7,
+                    backgroundColor: colors.bgHover,
+                    child: Center(
+                      child: Text(
+                        'Open Log',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 12,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ],

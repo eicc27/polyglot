@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -6,86 +7,148 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../agents/agent_adapter.dart';
+import '../../../agents/agent_profile.dart';
+import '../../../agents/agent_registry.dart';
+import '../../../agents/composer_attachment.dart';
+import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
+import 'composer_overlays.dart';
 
-/// Aerospace Composer supporting both prominent Hero (empty state) and
-/// single-surface integrated borderless Docked (active transcript) presentations,
-/// with safe CJK IME submission handling, animated lunar reasoning effort,
-/// semantic approval-level / Plan workflow selection, and orbital context ring.
+/// Aerospace Composer supporting Hero (empty state) and Docked (active
+/// transcript) presentations with:
+/// - Uniform 28px single-line attachment strip + `+N more ⌄` overflow
+/// - Live `/` slash commands & `@` workspace file/folder picker (Catppuccin SVGs)
+/// - Unified `[ProviderIcon Model ⌄]` picker across all registered ACP agents
+/// - N-level lunar effort + tucked-in `Fast mode` toggle (`FastBoltGlyph`)
+/// - Semantically grouped Mode + folded Codex `Plan` (`collaboration_mode`)
+/// - Safe CJK IME submission and unified stroke chevrons everywhere
 final class ComposerBar extends StatefulWidget {
   const ComposerBar({
     super.key,
     required this.controller,
     required this.focusNode,
     required this.heroMode,
+    required this.agentId,
     required this.agentName,
+    required this.providerKind,
     required this.isAgentReady,
     required this.isBusy,
     required this.workspacePath,
     required this.recentWorkspaces,
     required this.onSubmit,
     required this.onStop,
+    this.agentRegistry,
     this.onSelectWorkspace,
     this.modelLabel,
     this.modelConfigOption,
     this.legacyModels,
     this.onSelectModel,
+    this.onSwitchProviderModel,
+    this.onAddCustomAgent,
     this.thoughtLevelConfigOption,
     this.onSelectThoughtLevel,
+    this.speedConfigOption,
+    this.isFastModeEnabled = false,
+    this.onToggleFastMode,
     this.modeLabel,
     this.currentModeId,
     this.availableModes = const [],
     this.onSelectMode,
+    this.collaborationModeConfigOption,
+    this.isCollaborationPlanEnabled = false,
+    this.onToggleCollaborationPlan,
+    this.availableCommands = const [],
     this.contextUsed = 0,
     this.contextSize = 0,
     this.hasPendingPermission = false,
+    this.initialAttachments = const [],
   });
 
   final TextEditingController controller;
   final FocusNode focusNode;
   final bool heroMode;
+  final String agentId;
   final String agentName;
+  final AgentProviderKind providerKind;
   final bool isAgentReady;
   final bool isBusy;
   final String? workspacePath;
   final List<WorkspaceEntry> recentWorkspaces;
+  final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
   final ValueChanged<String>? onSelectWorkspace;
-  final ValueChanged<String> onSubmit;
+  final void Function(String text, List<ComposerAttachment> attachments)
+  onSubmit;
   final VoidCallback onStop;
   final String? modelLabel;
   final ConfigOption? modelConfigOption;
   final SessionModels? legacyModels;
   final ValueChanged<String>? onSelectModel;
+
+  /// Invoked when the user picks a model belonging to a DIFFERENT ACP provider.
+  final void Function(String agentId, String? modelId)? onSwitchProviderModel;
+  final VoidCallback? onAddCustomAgent;
+
   final ConfigOption? thoughtLevelConfigOption;
   final ValueChanged<String>? onSelectThoughtLevel;
+  final ConfigOption? speedConfigOption;
+  final bool isFastModeEnabled;
+  final ValueChanged<bool>? onToggleFastMode;
+
   final String? modeLabel;
   final String? currentModeId;
   final List<ModeInfo> availableModes;
   final ValueChanged<String>? onSelectMode;
+  final ConfigOption? collaborationModeConfigOption;
+  final bool isCollaborationPlanEnabled;
+  final ValueChanged<bool>? onToggleCollaborationPlan;
+
+  final List<AvailableCommand> availableCommands;
   final int contextUsed;
   final int contextSize;
   final bool hasPendingPermission;
+  final List<ComposerAttachment> initialAttachments;
 
   @override
   State<ComposerBar> createState() => _ComposerBarState();
 }
 
 final class _ComposerBarState extends State<ComposerBar> {
+  final GlobalKey _attachKey = GlobalKey();
   final GlobalKey _workspaceKey = GlobalKey();
   final GlobalKey _modelKey = GlobalKey();
   final GlobalKey _thoughtKey = GlobalKey();
   final GlobalKey _modeKey = GlobalKey();
+
+  final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
+  int _attCounter = 0;
   bool _focused = false;
+
+  // Floating `/` slash-command state
+  List<AvailableCommand> _filteredSlashCommands = const [];
+  int _slashSelectedIndex = 0;
+
+  // Floating `@` workspace context picker state
+  String? _activeMentionQuery;
+  int _mentionStartOffset = -1;
+  List<WorkspaceContextItem> _mentionMatches = const [];
+  int _mentionSelectedIndex = 0;
+  bool _mentionScanning = false;
+  int _mentionSearchEpoch = 0;
+
+  bool get _hasSlashPopover => _filteredSlashCommands.isNotEmpty;
+  bool get _hasMentionPopover => _activeMentionQuery != null;
 
   @override
   void initState() {
     super.initState();
+    _attachments.addAll(widget.initialAttachments);
     widget.focusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
   }
@@ -117,50 +180,411 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _onTextChange() {
+    _updateInlinePopovers();
     if (mounted) setState(() {});
+  }
+
+  void _updateInlinePopovers() {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    final beforeCursor = text.substring(0, cursor);
+
+    // 1. Check leading `/` slash command trigger
+    if (beforeCursor.startsWith('/') &&
+        !beforeCursor.contains(' ') &&
+        !beforeCursor.contains('\n') &&
+        widget.availableCommands.isNotEmpty) {
+      final q = beforeCursor.substring(1).toLowerCase();
+      final matches = widget.availableCommands
+          .where(
+            (c) =>
+                q.isEmpty ||
+                c.name.toLowerCase().contains(q) ||
+                c.description.toLowerCase().contains(q),
+          )
+          .take(8)
+          .toList(growable: false);
+      _filteredSlashCommands = matches;
+      if (_slashSelectedIndex >= matches.length) _slashSelectedIndex = 0;
+      _clearMentionState();
+      return;
+    }
+    _filteredSlashCommands = const [];
+
+    // 2. Check `@` workspace mention trigger
+    final ws = widget.workspacePath;
+    if (ws != null && ws.isNotEmpty) {
+      final atMatch = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(beforeCursor);
+      if (atMatch != null) {
+        final query = atMatch.group(1) ?? '';
+        final atIndex = beforeCursor.lastIndexOf('@');
+        if (_activeMentionQuery != query || _mentionStartOffset != atIndex) {
+          _activeMentionQuery = query;
+          _mentionStartOffset = atIndex;
+          _mentionSelectedIndex = 0;
+          unawaited(_runWorkspaceSearch(ws, query));
+        }
+        return;
+      }
+    }
+    _clearMentionState();
+  }
+
+  void _clearMentionState() {
+    _activeMentionQuery = null;
+    _mentionStartOffset = -1;
+    _mentionMatches = const [];
+    _mentionSelectedIndex = 0;
+    _mentionScanning = false;
+  }
+
+  Future<void> _runWorkspaceSearch(String workspacePath, String query) async {
+    final epoch = ++_mentionSearchEpoch;
+    _mentionScanning = true;
+    if (mounted) setState(() {});
+    final matches = await WorkspaceFileIndexer.search(
+      workspacePath: workspacePath,
+      query: query,
+      limit: 8,
+    );
+    if (!mounted || epoch != _mentionSearchEpoch) return;
+    setState(() {
+      _mentionMatches = matches;
+      _mentionScanning = false;
+      if (_mentionSelectedIndex >= matches.length) _mentionSelectedIndex = 0;
+    });
+  }
+
+  void _applySlashCommand(AvailableCommand cmd) {
+    final inserted = '/${cmd.name} ';
+    widget.controller.value = TextEditingValue(
+      text: inserted,
+      selection: TextSelection.collapsed(offset: inserted.length),
+    );
+    _filteredSlashCommands = const [];
+    widget.focusNode.requestFocus();
+  }
+
+  void _applyMentionItem(WorkspaceContextItem item) {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    if (_mentionStartOffset >= 0 && _mentionStartOffset <= cursor) {
+      final nextText =
+          '${text.substring(0, _mentionStartOffset)}${text.substring(cursor)}';
+      widget.controller.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: _mentionStartOffset),
+      );
+    }
+
+    final alreadyAttached = _attachments.any((a) => a.path == item.absolutePath);
+    if (!alreadyAttached) {
+      final id = 'att-${++_attCounter}';
+      _attachments.add(
+        item.isDirectory
+            ? ComposerAttachment.folder(
+                id: id,
+                absolutePath: item.absolutePath,
+                relativePath: item.relativePath,
+              )
+            : ComposerAttachment.file(
+                id: id,
+                absolutePath: item.absolutePath,
+                relativePath: item.relativePath,
+                byteSize: item.byteSize,
+              ),
+      );
+    }
+    _clearMentionState();
+    setState(() {});
+    widget.focusNode.requestFocus();
+  }
+
+  void _removeAttachment(String id) {
+    setState(() => _attachments.removeWhere((a) => a.id == id));
   }
 
   void _submitIfReady() {
     if (widget.isBusy) return;
     final text = widget.controller.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && _attachments.isEmpty) return;
+    final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
     widget.controller.clear();
-    widget.onSubmit(text);
+    setState(() {
+      _attachments.clear();
+      _filteredSlashCommands = const [];
+      _clearMentionState();
+    });
+    widget.onSubmit(text, snapshot);
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    // Popover keyboard navigation (↑ / ↓ / Enter / Tab / Esc)
+    if (_hasSlashPopover) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        setState(
+          () => _slashSelectedIndex =
+              (_slashSelectedIndex + 1) % _filteredSlashCommands.length,
+        );
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        setState(
+          () => _slashSelectedIndex =
+              (_slashSelectedIndex - 1 + _filteredSlashCommands.length) %
+              _filteredSlashCommands.length,
+        );
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _filteredSlashCommands = const []);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.tab ||
+          event.logicalKey == LogicalKeyboardKey.enter ||
+          event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+        _applySlashCommand(_filteredSlashCommands[_slashSelectedIndex]);
+        return KeyEventResult.handled;
+      }
+    }
+
+    if (_hasMentionPopover) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(_clearMentionState);
+        return KeyEventResult.handled;
+      }
+      if (_mentionMatches.isNotEmpty) {
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+          setState(
+            () => _mentionSelectedIndex =
+                (_mentionSelectedIndex + 1) % _mentionMatches.length,
+          );
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+          setState(
+            () => _mentionSelectedIndex =
+                (_mentionSelectedIndex - 1 + _mentionMatches.length) %
+                _mentionMatches.length,
+          );
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.tab ||
+            event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+          _applyMentionItem(_mentionMatches[_mentionSelectedIndex]);
+          return KeyEventResult.handled;
+        }
+      }
+    }
+
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
 
-    // CJK IME safety: if an IME composition range is active, let Enter commit
-    // the candidate text instead of submitting the prompt.
+    // CJK IME safety: let Enter commit candidate text while composing.
     final composing = widget.controller.value.composing;
     if (composing.isValid && !composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
 
-    // Let Ctrl+Enter / Cmd+Enter bubble up for M2 workspace permission approval.
     if (HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed) {
       return KeyEventResult.ignored;
     }
 
-    final isShift = HardwareKeyboard.instance.isShiftPressed;
-    if (isShift) {
-      return KeyEventResult.ignored; // Insert newline naturally
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      return KeyEventResult.ignored;
     }
 
-    // When an approval prompt is pending and the composer draft is empty, let
-    // bare Enter bubble up to approve once (safe against accidental send).
-    if (widget.hasPendingPermission && widget.controller.text.trim().isEmpty) {
+    if (widget.hasPendingPermission &&
+        widget.controller.text.trim().isEmpty &&
+        _attachments.isEmpty) {
       return KeyEventResult.ignored;
     }
 
     _submitIfReady();
     return KeyEventResult.handled;
+  }
+
+  Future<void> _showAttachMenu() async {
+    final renderBox =
+        _attachKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final colors = context.colors;
+
+    final action = await _showAnchoredMenu<String>(
+      context: context,
+      triggerBox: renderBox,
+      preferAbove: !widget.heroMode,
+      minWidth: 224,
+      maxWidth: 260,
+      children: [
+        const _MenuSectionHeader(label: 'ADD CONTEXT'),
+        _AnchoredMenuItem(
+          onTap: () => Navigator.of(context).pop('image'),
+          child: Row(
+            children: [
+              Icon(Icons.image_outlined, size: 15, color: colors.textSecondary),
+              const SizedBox(width: 9),
+              Text(
+                'Attach image…',
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (widget.workspacePath != null && widget.workspacePath!.isNotEmpty)
+          _AnchoredMenuItem(
+            onTap: () => Navigator.of(context).pop('mention'),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.alternate_email_rounded,
+                  size: 15,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Reference file or folder',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                    ),
+                  ),
+                ),
+                Text(
+                  '@',
+                  style: PolyglotTypography.mono(colors.textMuted, size: 11),
+                ),
+              ],
+            ),
+          ),
+        _AnchoredMenuItem(
+          onTap: () => Navigator.of(context).pop('file'),
+          child: Row(
+            children: [
+              Icon(PolyglotIcons.changes, size: 15, color: colors.textSecondary),
+              const SizedBox(width: 9),
+              Text(
+                'Attach file from disk…',
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+        _AnchoredMenuItem(
+          onTap: () => Navigator.of(context).pop('folder'),
+          child: Row(
+            children: [
+              Icon(PolyglotIcons.folder, size: 15, color: colors.textSecondary),
+              const SizedBox(width: 9),
+              Text(
+                'Attach folder…',
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'image':
+        final files = await openFiles(
+          acceptedTypeGroups: const [
+            XTypeGroup(
+              label: 'Images',
+              extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'],
+            ),
+          ],
+          confirmButtonText: 'Attach Image',
+        );
+        for (final xf in files) {
+          final bytes = await xf.readAsBytes();
+          final ext = p.extension(xf.name).toLowerCase();
+          final mime = switch (ext) {
+            '.jpg' || '.jpeg' => 'image/jpeg',
+            '.webp' => 'image/webp',
+            '.gif' => 'image/gif',
+            _ => 'image/png',
+          };
+          if (!mounted) return;
+          setState(() {
+            _attachments.add(
+              ComposerAttachment.image(
+                id: 'att-${++_attCounter}',
+                displayName: xf.name,
+                mimeType: mime,
+                bytes: bytes,
+                path: xf.path,
+              ),
+            );
+          });
+        }
+      case 'mention':
+        final text = widget.controller.text;
+        final needsSpace = text.isNotEmpty && !text.endsWith(' ');
+        final next = '$text${needsSpace ? ' ' : ''}@';
+        widget.controller.value = TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: next.length),
+        );
+        widget.focusNode.requestFocus();
+      case 'file':
+        final files = await openFiles(
+          initialDirectory: widget.workspacePath,
+          confirmButtonText: 'Attach File',
+        );
+        for (final xf in files) {
+          final len = await xf.length();
+          if (!mounted) return;
+          setState(() {
+            _attachments.add(
+              ComposerAttachment.file(
+                id: 'att-${++_attCounter}',
+                absolutePath: xf.path,
+                byteSize: len,
+              ),
+            );
+          });
+        }
+      case 'folder':
+        final dir = await getDirectoryPath(
+          initialDirectory: widget.workspacePath,
+          confirmButtonText: 'Attach Folder',
+        );
+        if (dir != null && dir.trim().isNotEmpty && mounted) {
+          setState(() {
+            _attachments.add(
+              ComposerAttachment.folder(
+                id: 'att-${++_attCounter}',
+                absolutePath: dir,
+              ),
+            );
+          });
+        }
+    }
   }
 
   Future<void> _showWorkspaceMenu() async {
@@ -288,17 +712,205 @@ final class _ComposerBarState extends State<ComposerBar> {
     onSelect(selected);
   }
 
-  /// Pure Model Picker — single source of truth for model selection (reasoning
-  /// effort lives exclusively in the dedicated moon-phase trigger).
+  /// Unified Provider + Model Picker grouped cleanly by provider
+  /// (`Antigravity`, `Codex`, Custom ACP) with official provider SVGs!
   Future<void> _showModelMenu() async {
-    final onSelect = widget.onSelectModel;
-    final options = _availableModelChoices();
-    if (onSelect == null || options.isEmpty) return;
-
     final renderBox =
         _modelKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+
+    final registry = widget.agentRegistry;
+    final rows = <Widget>[];
+
+    if (registry != null && widget.onSwitchProviderModel != null) {
+      final adapters = registry.adapters;
+      for (var i = 0; i < adapters.length; i++) {
+        final adapter = adapters[i];
+        final isActiveProvider = adapter.id == widget.agentId;
+        final cached = registry.capabilitiesFor(adapter.id);
+        final tier = registry.tierLabelFor(adapter.id);
+
+        final List<(String id, String name, String? desc, bool selected)>
+        models;
+        if (isActiveProvider && _availableModelChoices().isNotEmpty) {
+          models = _availableModelChoices();
+        } else {
+          final opt = cached?.optionForSlot(AgentConfigSlot.model);
+          models = opt != null && opt.options.isNotEmpty
+              ? [
+                  for (final c in opt.options)
+                    (c.value, c.name, c.description, false),
+                ]
+              : [(adapter.id, adapter.name, 'Default model', isActiveProvider)];
+        }
+
+        if (i > 0) {
+          rows.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.4),
+              ),
+            ),
+          );
+        }
+
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            child: Row(
+              children: [
+                ProviderIcon(
+                  kind: adapter.providerKind,
+                  size: 12,
+                  branded: true,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  adapter.name.toUpperCase(),
+                  style: PolyglotTypography.mono(
+                    colors.textMuted,
+                    size: 10,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                if (tier != null && tier.isNotEmpty) ...[
+                  const Spacer(),
+                  Text(
+                    tier,
+                    style: PolyglotTypography.mono(
+                      colors.statusOk.withValues(alpha: 0.85),
+                      size: 9.5,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+
+        for (final (id, name, desc, isCurrent) in models) {
+          rows.add(
+            _AnchoredMenuItem(
+              selected: isActiveProvider && isCurrent,
+              onTap: () => Navigator.of(
+                context,
+              ).pop<(String, String?)>((adapter.id, id)),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: (isActiveProvider && isCurrent)
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                        if (desc != null && desc.isNotEmpty)
+                          Text(
+                            desc,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (isActiveProvider && isCurrent)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(
+                        PolyglotIcons.check,
+                        size: 14,
+                        color: colors.accentPrimary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        }
+      }
+
+      if (widget.onAddCustomAgent != null) {
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.4),
+            ),
+          ),
+        );
+        rows.add(
+          _AnchoredMenuItem(
+            onTap: () =>
+                Navigator.of(context).pop<(String, String?)>(('__add__', null)),
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.newSession,
+                  size: 14,
+                  color: colors.accentPrimary,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Add custom ACP agent…',
+                  style: PolyglotTypography.uiLabel(
+                    colors.accentPrimary,
+                    size: 12,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      final picked = await _showAnchoredMenu<(String, String?)>(
+        context: context,
+        triggerBox: renderBox,
+        preferAbove: !widget.heroMode,
+        minWidth: 276,
+        maxWidth: 340,
+        children: rows,
+      );
+      if (picked == null || !mounted) return;
+      final (pickedAgentId, pickedModelId) = picked;
+      if (pickedAgentId == '__add__') {
+        widget.onAddCustomAgent?.call();
+        return;
+      }
+      if (pickedAgentId == widget.agentId && pickedModelId != null) {
+        widget.onSelectModel?.call(pickedModelId);
+      } else {
+        widget.onSwitchProviderModel?.call(pickedAgentId, pickedModelId);
+      }
+      return;
+    }
+
+    // Fallback single-provider model menu when registry isn't passed (e.g., isolated tests).
+    final onSelect = widget.onSelectModel;
+    final options = _availableModelChoices();
+    if (onSelect == null || options.isEmpty) return;
 
     final selected = await _showAnchoredMenu<String>(
       context: context,
@@ -367,7 +979,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   /// Dynamic N-level Reasoning Effort popover with programmatic true silver
-  /// moon phases (supports 2, 3, 4, 5, 6+ levels seamlessly).
+  /// moon phases + tucked-in Codex `Fast mode` toggle (no extra footer button!).
   Future<void> _showThoughtLevelMenu() async {
     final opt = widget.thoughtLevelConfigOption;
     final onSelect = widget.onSelectThoughtLevel;
@@ -377,16 +989,18 @@ final class _ComposerBarState extends State<ComposerBar> {
         _thoughtKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final hasSpeed =
+        widget.speedConfigOption != null && widget.onToggleFastMode != null;
 
     final selected = await _showAnchoredMenu<String>(
       context: context,
       triggerBox: renderBox,
       preferAbove: !widget.heroMode,
-      minWidth: 218,
-      maxWidth: 270,
+      minWidth: 248,
+      maxWidth: 296,
       children: [
         _MenuSectionHeader(
-          label: 'REASONING EFFORT',
+          label: 'REASONING EFFORT · ${widget.agentName.toUpperCase()}',
           trailing: '${opt.options.length} levels',
         ),
         for (final choice in opt.options)
@@ -439,23 +1053,85 @@ final class _ComposerBarState extends State<ComposerBar> {
                     child: Icon(
                       PolyglotIcons.check,
                       size: 14,
-                      color: colors.accentPrimary,
+                      color: colors.statusOk,
                     ),
                   ),
               ],
             ),
           ),
+        if (hasSpeed) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.45),
+            ),
+          ),
+          _AnchoredMenuItem(
+            onTap: () => Navigator.of(context).pop<String>('__toggle_fast__'),
+            child: Row(
+              children: [
+                Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: colors.accentSecondary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Center(
+                    child: FastBoltGlyph(
+                      color: colors.accentSecondary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Fast mode',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Lower latency · priority tier',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 10.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _MiniToggleSwitch(
+                  value: widget.isFastModeEnabled,
+                  activeColor: colors.accentSecondary,
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
 
-    if (selected != null) {
+    if (selected == null) return;
+    if (selected == '__toggle_fast__') {
+      widget.onToggleFastMode?.call(!widget.isFastModeEnabled);
+    } else {
       onSelect(selected);
     }
   }
 
-  /// Semantically split Approval Level (`Default` / `Accept edits` / `Auto`)
-  /// vs. Workflow (`Plan`) popover matching the real distinction between
-  /// permission autonomy and read-only planning.
+  /// Semantically split Approval Level vs. Workflow (`Plan`) popover, also
+  /// cleanly folding Codex's separate `collaboration_mode` (`Plan`) inside!
   Future<void> _showModeMenu() async {
     final onSelect = widget.onSelectMode;
     final modes = widget.availableModes;
@@ -474,6 +1150,9 @@ final class _ComposerBarState extends State<ComposerBar> {
         approvalModes.add(mode);
       }
     }
+    final hasSeparateCollabPlan =
+        widget.collaborationModeConfigOption != null &&
+        widget.onToggleCollaborationPlan != null;
 
     Widget buildModeRow(ModeInfo mode) {
       final isSelected = mode.id == widget.currentModeId;
@@ -557,7 +1236,8 @@ final class _ComposerBarState extends State<ComposerBar> {
           const _MenuSectionHeader(label: 'APPROVAL LEVEL'),
           for (final mode in approvalModes) buildModeRow(mode),
         ],
-        if (approvalModes.isNotEmpty && workflowModes.isNotEmpty)
+        if (approvalModes.isNotEmpty &&
+            (workflowModes.isNotEmpty || hasSeparateCollabPlan))
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
             child: Divider(
@@ -570,10 +1250,59 @@ final class _ComposerBarState extends State<ComposerBar> {
           const _MenuSectionHeader(label: 'WORKFLOW'),
           for (final mode in workflowModes) buildModeRow(mode),
         ],
+        if (hasSeparateCollabPlan) ...[
+          if (workflowModes.isEmpty) const _MenuSectionHeader(label: 'WORKFLOW'),
+          _AnchoredMenuItem(
+            selected: widget.isCollaborationPlanEnabled,
+            onTap: () => Navigator.of(context).pop<String>('__toggle_plan__'),
+            child: Row(
+              children: [
+                PlanRouteIcon(
+                  color: widget.isCollaborationPlanEnabled
+                      ? colors.accentPrimary
+                      : colors.accentSecondary,
+                  size: 15,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Plan workflow',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                      Text(
+                        'Draft a structured plan before applying edits.',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 10.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _MiniToggleSwitch(
+                  value: widget.isCollaborationPlanEnabled,
+                  activeColor: colors.accentPrimary,
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
 
-    if (selected != null) {
+    if (selected == null) return;
+    if (selected == '__toggle_plan__') {
+      widget.onToggleCollaborationPlan?.call(!widget.isCollaborationPlanEnabled);
+    } else {
       onSelect(selected);
     }
   }
@@ -611,7 +1340,9 @@ final class _ComposerBarState extends State<ComposerBar> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
-    final canSend = widget.controller.text.trim().isNotEmpty && !widget.isBusy;
+    final canSend =
+        (widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty) &&
+        !widget.isBusy;
     final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
     final heroShadows = widget.heroMode
@@ -648,7 +1379,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.thoughtLevelConfigOption!.options.isNotEmpty;
     final hasModes = widget.availableModes.isNotEmpty;
 
-    return Stack(
+    final composerBox = Stack(
       fit: StackFit.passthrough,
       children: [
         Positioned.fill(
@@ -658,9 +1389,9 @@ final class _ComposerBarState extends State<ComposerBar> {
               borderRadius: radius,
               border: Border.all(
                 color: widget.heroMode
-                    ? colors.borderStrong
-                    : colors.borderSubtle.withValues(alpha: 0.65),
-                width: widget.heroMode ? 1.15 : 1.0,
+                    ? colors.borderStrong.withValues(alpha: 0.85)
+                    : colors.borderSubtle.withValues(alpha: 0.7),
+                width: widget.heroMode ? 1.1 : 1.0,
               ),
               boxShadow: heroShadows,
             ),
@@ -679,7 +1410,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     color: colors.accentPrimary.withValues(
                       alpha: isDark ? 0.48 : 0.45,
                     ),
-                    width: widget.heroMode ? 1.25 : 1.1,
+                    width: widget.heroMode ? 1.2 : 1.1,
                   ),
                 ),
               ),
@@ -688,95 +1419,123 @@ final class _ComposerBarState extends State<ComposerBar> {
         ),
         Padding(
           padding: widget.heroMode
-              ? const EdgeInsets.fromLTRB(18, 18, 18, 14)
+              ? const EdgeInsets.fromLTRB(16, 15, 16, 12)
               : const EdgeInsets.fromLTRB(14, 10, 10, 8),
-          child: widget.heroMode
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_attachments.isNotEmpty)
+                ComposerAttachmentStrip(
+                  attachments: _attachments,
+                  onRemove: _removeAttachment,
+                ),
+              if (widget.heroMode) ...[
+                _buildTextField(colors, minLines: 2, maxLines: 7),
+                const SizedBox(height: 16),
+                Row(
                   children: [
-                    _buildTextField(colors, minLines: 2, maxLines: 7),
-                    const SizedBox(height: 18),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Flexible(child: _buildHeroAgentChip(colors)),
-                              const SizedBox(width: 8),
-                              Flexible(child: _buildHeroWorkspaceChip(colors)),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Text(
-                          'Shift+Enter newline',
-                          style: PolyglotTypography.monoBadge(
-                            colors.textMuted,
-                            size: 10.5,
-                            weight: FontWeight.w400,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        _buildActionButton(colors, canSend: canSend),
-                      ],
-                    ),
-                  ],
-                )
-              // Single-surface integrated borderless active composer:
-              // textarea + action button on top, quiet borderless controls +
-              // Orbital Context Ring integrated cleanly in the footer!
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: _buildTextField(
-                              colors,
-                              minLines: 1,
-                              maxLines: 6,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        _buildActionButton(colors, canSend: canSend),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 4,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              _buildInlineModelControl(colors),
-                              if (hasThoughtLevel) ...[
-                                _MicroDot(color: colors.textMuted),
-                                _buildInlineEffortControl(colors),
-                              ],
-                              if (hasModes) ...[
-                                _MicroDot(color: colors.textMuted),
-                                _buildInlineModeControl(colors),
-                              ],
-                            ],
-                          ),
-                        ),
-                        if (widget.contextSize > 0) ...[
-                          const SizedBox(width: 10),
-                          _buildContextRingMeter(colors),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          _buildAttachPlusButton(colors),
+                          const SizedBox(width: 6),
+                          _buildUnifiedModelControl(colors),
+                          if (hasThoughtLevel) ...[
+                            _MicroDot(color: colors.textMuted),
+                            _buildInlineEffortControl(colors),
+                          ],
+                          if (hasModes) ...[
+                            _MicroDot(color: colors.textMuted),
+                            _buildInlineModeControl(colors),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
+                    _buildHeroWorkspaceChip(colors),
+                    const SizedBox(width: 8),
+                    _buildActionButton(colors, canSend: canSend),
                   ],
                 ),
+              ] else ...[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: _buildTextField(
+                          colors,
+                          minLines: 1,
+                          maxLines: 6,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    _buildActionButton(colors, canSend: canSend),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          _buildAttachPlusButton(colors),
+                          const SizedBox(width: 6),
+                          _buildUnifiedModelControl(colors),
+                          if (hasThoughtLevel) ...[
+                            _MicroDot(color: colors.textMuted),
+                            _buildInlineEffortControl(colors),
+                          ],
+                          if (hasModes) ...[
+                            _MicroDot(color: colors.textMuted),
+                            _buildInlineModeControl(colors),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (widget.contextSize > 0) ...[
+                      const SizedBox(width: 10),
+                      _buildContextRingMeter(colors),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
         ),
+      ],
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_hasSlashPopover)
+          SlashCommandPopover(
+            commands: _filteredSlashCommands,
+            selectedIndex: _slashSelectedIndex,
+            providerKind: widget.providerKind,
+            providerName: widget.agentName,
+            onSelect: _applySlashCommand,
+          )
+        else if (_hasMentionPopover)
+          WorkspaceMentionPopover(
+            query: _activeMentionQuery!,
+            items: _mentionMatches,
+            selectedIndex: _mentionSelectedIndex,
+            isLoading: _mentionScanning,
+            onSelect: _applyMentionItem,
+          ),
+        SizedBox(width: double.infinity, child: composerBox),
       ],
     );
   }
@@ -808,7 +1567,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                   ? 'Agent is responding…'
                   : (widget.heroMode
                         ? 'Describe a feature, inspect a repo, or start a conversation…'
-                        : 'Follow up… (Shift+Enter for newline)')),
+                        : 'Follow up with ${widget.agentName}… (/ commands, @ files)')),
         hintStyle: PolyglotTypography.body(
           widget.heroMode ? colors.textSecondary : colors.textMuted,
           size: widget.heroMode ? 15 : 13.5,
@@ -817,51 +1576,81 @@ final class _ComposerBarState extends State<ComposerBar> {
     ),
   );
 
-  /// Borderless quiet model selector inside active composer footer.
-  Widget _buildInlineModelControl(PolyglotColors colors) {
-    final hasModelChoices =
-        widget.onSelectModel != null && _availableModelChoices().isNotEmpty;
+  /// Quiet borderless `+` attach button (images, `@` files, folders).
+  Widget _buildAttachPlusButton(PolyglotColors colors) => _GhostInlineTrigger(
+    key: _attachKey,
+    onTap: widget.isBusy ? null : _showAttachMenu,
+    tooltip: 'Attach image or workspace file (@)',
+    restingBackground: colors.bgHover.withValues(alpha: 0.65),
+    padding: const EdgeInsets.all(5),
+    child: Icon(
+      PolyglotIcons.newSession,
+      size: 14,
+      color: colors.textSecondary,
+    ),
+  );
+
+  /// Unified `[ProviderIcon 6px ModelName 4px ⌄]` control — provider icon lives
+  /// INSIDE the button with symmetric padding so spacing & Gestalt grouping are exact.
+  Widget _buildUnifiedModelControl(PolyglotColors colors) {
+    final canOpen =
+        (widget.agentRegistry != null &&
+            widget.onSwitchProviderModel != null) ||
+        (widget.onSelectModel != null && _availableModelChoices().isNotEmpty);
     final display = (widget.modelLabel != null && widget.modelLabel!.isNotEmpty)
         ? widget.modelLabel!
-        : widget.agentName;
+        : (widget.modelConfigOption?.currentLabel ?? widget.agentName);
     return _GhostInlineTrigger(
       key: _modelKey,
-      onTap: hasModelChoices ? _showModelMenu : null,
+      onTap: (canOpen && !widget.isBusy) ? _showModelMenu : null,
       tooltip: '${widget.agentName} · $display',
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          ProviderIcon(
+            kind: widget.providerKind,
+            size: 13,
+            branded: true,
+          ),
+          const SizedBox(width: 6),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 190),
+            constraints: const BoxConstraints(maxWidth: 185),
             child: Text(
               display,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.uiLabel(
-                colors.textSecondary,
+                colors.textPrimary,
                 size: 11.5,
+                weight: FontWeight.w500,
               ),
             ),
           ),
-          if (hasModelChoices) ...[
-            const SizedBox(width: 3),
-            Icon(PolyglotIcons.chevronDown, size: 13, color: colors.textMuted),
+          if (canOpen) ...[
+            const SizedBox(width: 4),
+            Icon(
+              PolyglotIcons.chevronDown,
+              size: 13.5,
+              color: colors.textMuted,
+            ),
           ],
         ],
       ),
     );
   }
 
-  /// Borderless animated Moon-Phase reasoning effort trigger (true silver
-  /// moonlight, smooth phase morph on level change).
+  /// Borderless animated Moon-Phase reasoning effort trigger + bare vector
+  /// `FastBoltGlyph` ONLY when Codex Fast mode is enabled (zero emoji!).
   Widget _buildInlineEffortControl(PolyglotColors colors) {
     final opt = widget.thoughtLevelConfigOption!;
-    final interactive = widget.onSelectThoughtLevel != null;
+    final interactive = widget.onSelectThoughtLevel != null && !widget.isBusy;
     final phase = lunarPhaseForOption(opt.options, opt.currentValue);
     return _GhostInlineTrigger(
       key: _thoughtKey,
       onTap: interactive ? _showThoughtLevelMenu : null,
-      tooltip: '${opt.name}: ${opt.currentLabel} (${opt.options.length} levels)',
+      tooltip:
+          '${opt.name}: ${opt.currentLabel}${widget.isFastModeEnabled ? ' · Fast mode ON' : ''}',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -875,9 +1664,17 @@ final class _ComposerBarState extends State<ComposerBar> {
             opt.currentLabel,
             style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
           ),
+          if (widget.isFastModeEnabled) ...[
+            const SizedBox(width: 4),
+            FastBoltGlyph(color: colors.accentSecondary, size: 11.5),
+          ],
           if (interactive) ...[
             const SizedBox(width: 3),
-            Icon(PolyglotIcons.chevronDown, size: 13, color: colors.textMuted),
+            Icon(
+              PolyglotIcons.chevronDown,
+              size: 13.5,
+              color: colors.textMuted,
+            ),
           ],
         ],
       ),
@@ -885,14 +1682,23 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   /// Borderless animated Approval Level / Plan Workflow trigger.
-  /// Visually transforms into a highlighted Plan Route pill when in Plan mode!
   Widget _buildInlineModeControl(PolyglotColors colors) {
-    final interactive = widget.onSelectMode != null;
-    final label = widget.modeLabel ?? widget.currentModeId ?? 'Default';
+    final interactive = widget.onSelectMode != null && !widget.isBusy;
+    String? matchedModeName;
+    for (final m in widget.availableModes) {
+      if (m.id == widget.currentModeId) {
+        matchedModeName = m.name;
+        break;
+      }
+    }
+    final label =
+        widget.modeLabel ?? matchedModeName ?? widget.currentModeId ?? 'Default';
     final kind = approvalModeKindForId(widget.currentModeId);
-    final isPlan = kind == ApprovalModeKind.plan;
+    final isPlan =
+        kind == ApprovalModeKind.plan || widget.isCollaborationPlanEnabled;
     final isElevated =
-        kind == ApprovalModeKind.auto || kind == ApprovalModeKind.acceptEdits;
+        !isPlan &&
+        (kind == ApprovalModeKind.auto || kind == ApprovalModeKind.acceptEdits);
 
     final fg = isPlan
         ? colors.accentPrimary
@@ -904,7 +1710,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     return _GhostInlineTrigger(
       key: _modeKey,
       onTap: interactive ? _showModeMenu : null,
-      tooltip: isPlan ? 'Workflow: $label' : 'Approval level: $label',
+      tooltip: isPlan ? 'Workflow: Plan ($label)' : 'Approval level: $label',
       restingBackground: isPlan
           ? colors.bgAccentSubtle
           : (isElevated ? colors.statusOkSubtle.withValues(alpha: 0.75) : null),
@@ -912,7 +1718,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         mainAxisSize: MainAxisSize.min,
         children: [
           AnimatedApprovalModeIcon(
-            kind: kind,
+            kind: isPlan ? ApprovalModeKind.plan : kind,
             color: iconColor,
             size: 13.5,
             glowActive: true,
@@ -920,7 +1726,7 @@ final class _ComposerBarState extends State<ComposerBar> {
           ),
           const SizedBox(width: 5),
           Text(
-            label,
+            widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
             style: PolyglotTypography.uiLabel(
               fg,
               size: 11.5,
@@ -931,7 +1737,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             const SizedBox(width: 3),
             Icon(
               PolyglotIcons.chevronDown,
-              size: 13,
+              size: 13.5,
               color: isPlan ? colors.accentPrimary : colors.textMuted,
             ),
           ],
@@ -970,62 +1776,6 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  Widget _buildHeroAgentChip(PolyglotColors colors) {
-    final hasModelChoices =
-        widget.onSelectModel != null && _availableModelChoices().isNotEmpty;
-    final modelText = widget.modelLabel;
-    return PolyglotChip(
-      key: _modelKey,
-      onTap: hasModelChoices ? _showModelMenu : null,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      borderRadius: 9,
-      backgroundColor: colors.bgHover,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          StatusDot(
-            color: widget.isAgentReady ? colors.statusOk : colors.textMuted,
-            size: 6,
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              widget.agentName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
-            ),
-          ),
-          if (modelText != null && modelText.isNotEmpty) ...[
-            Text(
-              ' · ',
-              style: PolyglotTypography.uiLabel(colors.textMuted, size: 12.5),
-            ),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 180),
-                child: Text(
-                  modelText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
-                    size: 12.5,
-                    weight: FontWeight.w400,
-                  ),
-                ),
-              ),
-            ),
-          ],
-          if (hasModelChoices) ...[
-            const SizedBox(width: 4),
-            Icon(PolyglotIcons.chevronDown, size: 14, color: colors.textMuted),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _buildHeroWorkspaceChip(PolyglotColors colors) {
     final ws = widget.workspacePath;
     final interactive = widget.onSelectWorkspace != null;
@@ -1035,34 +1785,36 @@ final class _ComposerBarState extends State<ComposerBar> {
               : ws)
         : 'Choose folder…';
 
-    return PolyglotChip(
+    return _GhostInlineTrigger(
       key: _workspaceKey,
       onTap: interactive ? _showWorkspaceMenu : null,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      borderRadius: 9,
-      backgroundColor: colors.bgHover,
+      tooltip: ws ?? 'Choose workspace folder',
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(PolyglotIcons.folder, size: 13.5, color: colors.accentSecondary),
-          const SizedBox(width: 6),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 180),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 12.5,
-                ),
+          Icon(PolyglotIcons.folder, size: 13.5, color: colors.textSecondary),
+          const SizedBox(width: 5.5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 145),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                colors.textSecondary,
+                size: 11.5,
+                weight: FontWeight.w500,
               ),
             ),
           ),
           if (interactive) ...[
             const SizedBox(width: 3),
-            Icon(PolyglotIcons.chevronDown, size: 14, color: colors.textMuted),
+            Icon(
+              PolyglotIcons.chevronDown,
+              size: 13.5,
+              color: colors.textMuted,
+            ),
           ],
         ],
       ),
@@ -1162,6 +1914,37 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 }
 
+final class _MiniToggleSwitch extends StatelessWidget {
+  const _MiniToggleSwitch({required this.value, required this.activeColor});
+
+  final bool value;
+  final Color activeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return AnimatedContainer(
+      duration: PolyglotMotion.fast(context),
+      width: 30,
+      height: 17,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: value ? activeColor : colors.bgHover,
+        borderRadius: BorderRadius.circular(99),
+      ),
+      alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        width: 13,
+        height: 13,
+        decoration: BoxDecoration(
+          color: value ? colors.accentOnPrimary : colors.textMuted,
+          shape: BoxShape.circle,
+        ),
+      ),
+    );
+  }
+}
+
 final class _MicroDot extends StatelessWidget {
   const _MicroDot({required this.color});
   final Color color;
@@ -1180,7 +1963,6 @@ final class _MicroDot extends StatelessWidget {
   );
 }
 
-/// Borderless hoverable inline control inside the integrated composer footer.
 final class _GhostInlineTrigger extends StatefulWidget {
   const _GhostInlineTrigger({
     super.key,
@@ -1188,12 +1970,14 @@ final class _GhostInlineTrigger extends StatefulWidget {
     this.onTap,
     this.tooltip,
     this.restingBackground,
+    this.padding = const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
   });
 
   final Widget child;
   final VoidCallback? onTap;
   final String? tooltip;
   final Color? restingBackground;
+  final EdgeInsetsGeometry padding;
 
   @override
   State<_GhostInlineTrigger> createState() => _GhostInlineTriggerState();
@@ -1238,10 +2022,7 @@ final class _GhostInlineTriggerState extends State<_GhostInlineTrigger> {
                 ),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-              child: widget.child,
-            ),
+            Padding(padding: widget.padding, child: widget.child),
           ],
         ),
       ),
@@ -1251,8 +2032,6 @@ final class _GhostInlineTriggerState extends State<_GhostInlineTrigger> {
   }
 }
 
-/// Shows an aerospace-styled border-diet popover anchored cleanly above or
-/// below [triggerBox] with soft shadow elevation and calibrated entrance motion.
 Future<T?> _showAnchoredMenu<T>({
   required BuildContext context,
   required RenderBox triggerBox,
@@ -1281,10 +2060,10 @@ Future<T?> _showAnchoredMenu<T>({
     ),
   );
   final availableHeight = openAbove
-      ? (triggerRect.top - gap - edgeMargin).clamp(120.0, 360.0)
+      ? (triggerRect.top - gap - edgeMargin).clamp(120.0, 420.0)
       : (screenSize.height - triggerRect.bottom - gap - edgeMargin).clamp(
           120.0,
-          360.0,
+          420.0,
         );
 
   final duration = PolyglotMotion.fast(context);
@@ -1319,7 +2098,7 @@ Future<T?> _showAnchoredMenu<T>({
                     color: colors.bgElevated,
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: colors.borderSubtle.withValues(alpha: 0.55),
+                      color: colors.borderSubtle.withValues(alpha: 0.6),
                     ),
                     boxShadow: [
                       BoxShadow(

@@ -17,18 +17,26 @@ final class SessionReduceResult {
 /// Pure, deterministic reducer mapping ACP updates and lifecycle events onto
 /// immutable [SessionSnapshot] state.
 abstract final class SessionReducer {
-  /// Marks a session as created after `session/new` succeeds.
+  /// Marks a session as created/resumed after `session/new`, `session/resume`,
+  /// or `session/load` succeeds.
   static SessionReduceResult applySessionCreated(
     SessionSnapshot state,
-    SessionNewResult result,
-  ) => SessionReduceResult(
+    SessionNewResult result, {
+    DateTime? now,
+    String? tierLabel,
+  }) => SessionReduceResult(
     state.copyWith(
       acpSessionId: result.sessionId,
       status: SessionStatus.idle,
       activityState: AgentActivityState.idle,
-      models: result.models,
-      modes: result.modes,
-      configOptions: result.configOptions,
+      models: result.models ?? state.models,
+      modes: result.modes ?? state.modes,
+      configOptions: result.configOptions.isNotEmpty
+          ? result.configOptions
+          : state.configOptions,
+      isColdRestored: false,
+      activeTierLabel: tierLabel ?? result.tierName ?? state.activeTierLabel,
+      updatedAt: now ?? state.updatedAt,
       clearError: true,
     ),
     activityTransition: AgentActivityState.idle,
@@ -40,20 +48,87 @@ abstract final class SessionReducer {
     required String text,
     required String entryId,
     required DateTime now,
+    List<PromptAttachmentSummary> attachments = const [],
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
       ...finalized,
-      UserPromptEntry(id: entryId, timestamp: now, text: text),
+      UserPromptEntry(
+        id: entryId,
+        timestamp: now,
+        text: text,
+        attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
+      ),
     ]);
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.running,
         activityState: AgentActivityState.thinking,
         entries: updated,
+        participatingAgentIds: state.effectiveParticipatingAgentIds,
+        updatedAt: now,
         clearError: true,
       ),
       activityTransition: AgentActivityState.thinking,
+    );
+  }
+
+  /// Switches the active provider mid-thread (in-thread cross-provider relay)
+  /// and appends a subtle [ProviderHandoffEntry] divider.
+  static SessionReduceResult applyProviderSwitch(
+    SessionSnapshot state, {
+    required String toAgentId,
+    required String toAgentName,
+    String? toModelLabel,
+    required String entryId,
+    required DateTime now,
+    List<ConfigOption> cachedConfigOptions = const [],
+    List<AvailableCommand> cachedCommands = const [],
+    String? tierLabel,
+  }) {
+    final finalized = _finalizeStreamingTail(state.entries, now);
+    final diffCount = state.allDiffs.length;
+    final note = diffCount > 0
+        ? 'Summary + $diffCount ${diffCount == 1 ? 'diff' : 'diffs'} carried over'
+        : (finalized.isNotEmpty ? 'Conversation summary carried over' : null);
+
+    final nextEntries = finalized.isNotEmpty
+        ? List<TranscriptEntry>.unmodifiable([
+            ...finalized,
+            ProviderHandoffEntry(
+              id: entryId,
+              timestamp: now,
+              fromAgentId: state.agentProfileId,
+              toAgentId: toAgentId,
+              toAgentName: toAgentName,
+              toModelLabel: toModelLabel,
+              summaryNote: note,
+            ),
+          ])
+        : finalized;
+
+    final nextParticipants = <String>[
+      ...state.effectiveParticipatingAgentIds,
+      if (!state.effectiveParticipatingAgentIds.contains(toAgentId)) toAgentId,
+    ];
+
+    return SessionReduceResult(
+      state.copyWith(
+        agentProfileId: toAgentId,
+        clearAcpSessionId: true,
+        status: SessionStatus.idle,
+        activityState: AgentActivityState.idle,
+        entries: nextEntries,
+        configOptions: cachedConfigOptions,
+        availableCommands: cachedCommands,
+        isColdRestored: false,
+        participatingAgentIds: List<String>.unmodifiable(nextParticipants),
+        activeTierLabel: tierLabel,
+        updatedAt: now,
+        clearPendingPermission: true,
+        clearError: true,
+      ),
+      activityTransition: AgentActivityState.idle,
     );
   }
 
@@ -146,6 +221,7 @@ abstract final class SessionReducer {
             ? state.usage.copyWith(lastTurnUsage: result.usage)
             : state.usage,
         lastStopReason: result.stopReason,
+        updatedAt: now,
         clearPendingPermission: true,
       ),
       activityTransition: nextActivity,
@@ -257,6 +333,9 @@ abstract final class SessionReducer {
         timestamp: now,
         text: text,
         startedAt: now,
+        agentId: state.agentProfileId,
+        modelId: state.currentModelId,
+        modelLabel: state.currentModelLabel,
       ),
     );
     return SessionReduceResult(
@@ -305,6 +384,9 @@ abstract final class SessionReducer {
         text: text,
         isStreaming: true,
         messageId: chunk.messageId,
+        agentId: state.agentProfileId,
+        modelId: state.currentModelId,
+        modelLabel: state.currentModelLabel,
       ),
     );
     return SessionReduceResult(
@@ -375,6 +457,7 @@ abstract final class SessionReducer {
       content: tool.content,
       rawInput: tool.rawInput,
       rawOutput: tool.rawOutput,
+      agentId: state.agentProfileId,
     );
     if (existingIdx >= 0) {
       entries[existingIdx] = nextEntry;
@@ -459,6 +542,7 @@ abstract final class SessionReducer {
           content: patch.content ?? const [],
           rawInput: patch.rawInput,
           rawOutput: patch.rawOutput,
+          agentId: state.agentProfileId,
         ),
       );
     }

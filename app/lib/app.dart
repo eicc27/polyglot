@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'agents/agent_detector.dart';
-import 'agents/agent_profile.dart';
+import 'agents/agent_registry.dart';
 import 'infra/app_paths.dart';
 import 'infra/json_store.dart';
 import 'infra/log_buffer.dart';
+import 'infra/polyglot_db.dart';
 import 'infra/process_runner.dart';
 import 'services/app_settings.dart';
 import 'services/command_registry.dart';
@@ -18,10 +18,17 @@ import 'ui/shell/app_shell.dart';
 
 /// Composition root creating all backend layers once and wiring the UI shell.
 final class PolyglotApp extends StatefulWidget {
-  const PolyglotApp({super.key, this.settingsService});
+  const PolyglotApp({
+    super.key,
+    this.settingsService,
+    this.database,
+  });
 
   /// Optional pre-loaded [SettingsService] for instant first-frame theming.
   final SettingsService? settingsService;
+
+  /// Optional pre-opened [PolyglotDatabase] (e.g., in-memory DB in tests).
+  final PolyglotDatabase? database;
 
   @override
   State<PolyglotApp> createState() => _PolyglotAppState();
@@ -31,14 +38,15 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final AppPaths _paths;
   late final SettingsService _settingsService;
   late final bool _ownsSettingsService;
+  late final PolyglotDatabase? _database;
+  late final bool _ownsDatabase;
   late final WorkspaceService _workspaceService;
   late final LogBuffer _logBuffer;
   late final ProcessRunner _processRunner;
-  late final AgentDetector _agentDetector;
+  late final AgentRegistry _agentRegistry;
   late final AgentStateEventBus _eventBus;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
-  late final AgentProfile _defaultProfile;
 
   @override
   void initState() {
@@ -54,18 +62,47 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       _ownsSettingsService = true;
       unawaited(_settingsService.load());
     }
+
+    if (widget.database != null) {
+      _database = widget.database;
+      _ownsDatabase = false;
+    } else {
+      PolyglotDatabase? opened;
+      try {
+        opened = PolyglotDatabase.open(_paths.databaseFilePath);
+      } catch (error) {
+        debugPrint(
+          'PolyglotDatabase.open failed ($error); falling back to in-memory.',
+        );
+        try {
+          opened = PolyglotDatabase.inMemory();
+        } catch (memError) {
+          debugPrint('PolyglotDatabase.inMemory failed: $memError');
+          opened = null;
+        }
+      }
+      _database = opened;
+      _ownsDatabase = opened != null;
+    }
+
     _workspaceService = WorkspaceService(settingsService: _settingsService);
     _logBuffer = LogBuffer();
     _processRunner = const IoProcessRunner();
-    _agentDetector = AgentDetector(processRunner: _processRunner);
+    _agentRegistry = AgentRegistry(
+      processRunner: _processRunner,
+      settingsService: _settingsService,
+      database: _database,
+      logBuffer: _logBuffer,
+    );
     _eventBus = AgentStateEventBus();
     _sessionManager = SessionManager(
       processRunner: _processRunner,
       eventBus: _eventBus,
       logBuffer: _logBuffer,
+      database: _database,
+      agentRegistry: _agentRegistry,
     );
     _commandRegistry = CommandRegistry();
-    _defaultProfile = AgentPresets.agy();
   }
 
   @override
@@ -73,11 +110,15 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
     unawaited(_eventBus.dispose());
+    _agentRegistry.dispose();
     _workspaceService.dispose();
     _logBuffer.dispose();
     _commandRegistry.dispose();
     if (_ownsSettingsService) {
       _settingsService.dispose();
+    }
+    if (_ownsDatabase) {
+      _database?.close();
     }
     super.dispose();
   }
@@ -110,9 +151,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           workspaceService: _workspaceService,
           sessionManager: _sessionManager,
           commandRegistry: _commandRegistry,
-          agentDetector: _agentDetector,
+          agentRegistry: _agentRegistry,
           logBuffer: _logBuffer,
-          defaultProfile: _defaultProfile,
         ),
       );
     },

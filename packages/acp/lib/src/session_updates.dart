@@ -37,6 +37,11 @@ final class ToolCallLocation {
 
   final String path;
   final int? line;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'path': path,
+    if (line != null) 'line': line,
+  };
 }
 
 /// Typed content item attached to a tool call (`content`, `diff`, `terminal`).
@@ -72,11 +77,19 @@ sealed class ToolCallContent {
       ),
     };
   }
+
+  Map<String, Object?> toJson();
 }
 
 final class ToolCallBlockContent extends ToolCallContent {
   const ToolCallBlockContent(this.block);
   final ContentBlock block;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'content',
+    'content': block.toJson(),
+  };
 }
 
 final class ToolCallDiffContent extends ToolCallContent {
@@ -89,6 +102,14 @@ final class ToolCallDiffContent extends ToolCallContent {
   final String path;
   final String? oldText;
   final String newText;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'diff',
+    'path': path,
+    if (oldText != null) 'oldText': oldText,
+    'newText': newText,
+  };
 }
 
 final class ToolCallTerminalContent extends ToolCallContent {
@@ -103,12 +124,24 @@ final class ToolCallTerminalContent extends ToolCallContent {
   final String? command;
   final String? output;
   final int? exitCode;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+    'type': 'terminal',
+    'terminalId': terminalId,
+    if (command != null) 'command': command,
+    if (output != null) 'output': output,
+    if (exitCode != null) 'exitCode': exitCode,
+  };
 }
 
 final class ToolCallUnknownContent extends ToolCallContent {
   const ToolCallUnknownContent({required this.type, required this.raw});
   final String type;
   final Map<String, Object?> raw;
+
+  @override
+  Map<String, Object?> toJson() => raw;
 }
 
 /// Lifecycle status of a tool call.
@@ -148,6 +181,12 @@ final class PlanEntry {
   final String content;
   final String status;
   final String? priority;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'content': content,
+    'status': status,
+    if (priority != null) 'priority': priority,
+  };
 }
 
 /// Slash command advertised via `available_commands_update`.
@@ -170,6 +209,12 @@ final class AvailableCommand {
   final String name;
   final String description;
   final String? inputHint;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    'description': description,
+    if (inputHint != null) 'input': <String, Object?>{'hint': inputHint},
+  };
 }
 
 /// Sealed algebraic type for all ACP `session/update` variants.

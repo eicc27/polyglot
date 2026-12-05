@@ -31,6 +31,12 @@ final class AgentInfo {
   final String name;
   final String? version;
   final String? title;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    if (version != null) 'version': version,
+    if (title != null) 'title': title,
+  };
 }
 
 /// Client capabilities advertised in `initialize`.
@@ -65,6 +71,12 @@ final class PromptCapabilities {
   final bool image;
   final bool audio;
   final bool embeddedContext;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'image': image,
+    'audio': audio,
+    'embeddedContext': embeddedContext,
+  };
 }
 
 /// Session lifecycle capabilities advertised by the agent.
@@ -91,6 +103,14 @@ final class SessionCapabilities {
   final bool resume;
   final bool close;
   final bool fork;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (list) 'list': <String, Object?>{},
+    if (load) 'load': <String, Object?>{},
+    if (resume) 'resume': <String, Object?>{},
+    if (close) 'close': <String, Object?>{},
+    if (fork) 'fork': <String, Object?>{},
+  };
 }
 
 /// Capabilities returned by the agent during `initialize`.
@@ -130,6 +150,13 @@ final class AgentCapabilities {
   final PromptCapabilities promptCapabilities;
   final SessionCapabilities sessionCapabilities;
   final Map<String, Object?>? meta;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'loadSession': loadSession,
+    'promptCapabilities': promptCapabilities.toJson(),
+    'sessionCapabilities': sessionCapabilities.toJson(),
+    if (meta != null) '_meta': meta,
+  };
 }
 
 /// Authentication method offered by an agent.
@@ -147,6 +174,12 @@ final class AuthMethod {
   final String id;
   final String name;
   final String? description;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    if (description != null) 'description': description,
+  };
 }
 
 /// Parameters for `initialize`.
@@ -276,6 +309,12 @@ final class ModeInfo {
   final String id;
   final String name;
   final String? description;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    if (description != null) 'description': description,
+  };
 }
 
 /// Execution mode state returned by `session/new`.
@@ -323,6 +362,13 @@ final class ConfigOptionChoice {
   final String name;
   final String? description;
   final String? group;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'value': value,
+    'name': name,
+    if (description != null) 'description': description,
+    if (group != null) 'group': group,
+  };
 }
 
 /// Session configuration option returned in `session/new` or `config_option_update`.
@@ -401,6 +447,29 @@ final class ConfigOption {
     }
     return currentValue;
   }
+
+  ConfigOption copyWith({
+    String? currentValue,
+    List<ConfigOptionChoice>? options,
+  }) => ConfigOption(
+    id: id,
+    name: name,
+    type: type,
+    currentValue: currentValue ?? this.currentValue,
+    category: category,
+    description: description,
+    options: options ?? this.options,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'type': type,
+    'currentValue': currentValue,
+    if (category != null) 'category': category,
+    if (description != null) 'description': description,
+    'options': options.map((o) => o.toJson()).toList(growable: false),
+  };
 }
 
 /// Parameters for `session/new`.
@@ -426,14 +495,21 @@ final class SessionNewResult {
     this.meta,
   });
 
-  factory SessionNewResult.fromJson(Map<String, Object?> json) {
+  factory SessionNewResult.fromJson(
+    Map<String, Object?> json, {
+    String? fallbackSessionId,
+  }) {
     final modelsMap = optionalJsonMap(
       json['models'],
       context: 'session.models',
     );
     final modesMap = optionalJsonMap(json['modes'], context: 'session.modes');
+    final sessionId =
+        optionalString(json, 'sessionId') ??
+        fallbackSessionId ??
+        requireString(json, 'sessionId', context: 'SessionNewResult');
     return SessionNewResult(
-      sessionId: requireString(json, 'sessionId', context: 'SessionNewResult'),
+      sessionId: sessionId,
       models: modelsMap != null ? SessionModels.fromJson(modelsMap) : null,
       modes: modesMap != null ? SessionModes.fromJson(modesMap) : null,
       configOptions: optionalList(
@@ -451,6 +527,74 @@ final class SessionNewResult {
   final SessionModes? modes;
   final List<ConfigOption> configOptions;
   final Map<String, Object?>? meta;
+
+  /// Extracts an advertised account subscription tier name from `_meta` when
+  /// reported by an agent (e.g., Antigravity's `_meta.antigravity.tier.name`
+  /// = `"Google AI Ultra"`).
+  String? get tierName {
+    final m = meta;
+    if (m == null) return null;
+    final agy = m['antigravity'];
+    if (agy is Map<Object?, Object?>) {
+      final tier = agy['tier'];
+      if (tier is Map<Object?, Object?>) {
+        final name = tier['name'];
+        if (name is String && name.trim().isNotEmpty) return name.trim();
+      }
+    }
+    final directTier = m['tier'];
+    if (directTier is String && directTier.trim().isNotEmpty) {
+      return directTier.trim();
+    }
+    if (directTier is Map<Object?, Object?>) {
+      final name = directTier['name'];
+      if (name is String && name.trim().isNotEmpty) return name.trim();
+    }
+    return null;
+  }
+}
+
+/// Summary item returned by `session/list`.
+final class SessionListEntry {
+  const SessionListEntry({
+    required this.sessionId,
+    this.cwd,
+    this.title,
+    this.updatedAt,
+  });
+
+  factory SessionListEntry.fromJson(Map<String, Object?> json) =>
+      SessionListEntry(
+        sessionId: requireString(json, 'sessionId', context: 'SessionListEntry'),
+        cwd: optionalString(json, 'cwd'),
+        title: optionalString(json, 'title'),
+        updatedAt: optionalString(json, 'updatedAt'),
+      );
+
+  final String sessionId;
+  final String? cwd;
+  final String? title;
+  final String? updatedAt;
+}
+
+/// Result returned by `session/list`.
+final class SessionListResult {
+  const SessionListResult({this.sessions = const [], this.nextCursor});
+
+  factory SessionListResult.fromJson(Map<String, Object?> json) =>
+      SessionListResult(
+        sessions: optionalList(
+          json,
+          'sessions',
+          (raw) => SessionListEntry.fromJson(
+            requireJsonMap(raw, context: 'SessionListEntry'),
+          ),
+        ),
+        nextCursor: optionalString(json, 'nextCursor'),
+      );
+
+  final List<SessionListEntry> sessions;
+  final String? nextCursor;
 }
 
 /// Content block used in prompts and streamed message/thought chunks.
@@ -651,6 +795,15 @@ final class TokenUsage {
   final int? cachedWriteTokens;
   final int? thoughtTokens;
   final int? totalTokens;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (inputTokens != null) 'inputTokens': inputTokens,
+    if (outputTokens != null) 'outputTokens': outputTokens,
+    if (cachedReadTokens != null) 'cachedReadTokens': cachedReadTokens,
+    if (cachedWriteTokens != null) 'cachedWriteTokens': cachedWriteTokens,
+    if (thoughtTokens != null) 'thoughtTokens': thoughtTokens,
+    if (totalTokens != null) 'totalTokens': totalTokens,
+  };
 }
 
 /// Result returned by `session/prompt`.

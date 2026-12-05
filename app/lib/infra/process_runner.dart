@@ -68,11 +68,16 @@ final class IoProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
   }) async {
+    final lower = executable.toLowerCase();
+    final needsShell =
+        Platform.isWindows &&
+        (lower.endsWith('.cmd') || lower.endsWith('.bat'));
     final process = await Process.start(
       executable,
       arguments,
       workingDirectory: workingDirectory,
       environment: environment,
+      runInShell: needsShell,
     );
     return _IoManagedProcess(process);
   }
@@ -85,11 +90,16 @@ final class IoProcessRunner implements ProcessRunner {
     Map<String, String>? environment,
     Duration? timeout,
   }) async {
+    final lower = executable.toLowerCase();
+    final needsShell =
+        Platform.isWindows &&
+        (lower.endsWith('.cmd') || lower.endsWith('.bat'));
     final process = await Process.start(
       executable,
       arguments,
       workingDirectory: workingDirectory,
       environment: environment,
+      runInShell: needsShell,
     );
 
     final stdoutFuture = process.stdout.transform(utf8.decoder).join();

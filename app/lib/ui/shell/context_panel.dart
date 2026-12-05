@@ -31,6 +31,7 @@ final class ContextPanel extends StatefulWidget {
     this.activeSession,
     this.focusedReviewToolCallId,
     this.onInspectDiff,
+    this.showLogTab = false,
     this.width = expandedWidth,
     this.isResizing = false,
     this.elevatedOverlay = false,
@@ -47,6 +48,9 @@ final class ContextPanel extends StatefulWidget {
   final SessionController? activeSession;
   final String? focusedReviewToolCallId;
   final ValueChanged<String>? onInspectDiff;
+
+  /// Controlled by `Settings → Developer diagnostics` (OFF by default).
+  final bool showLogTab;
   final double width;
   final bool isResizing;
   final bool elevatedOverlay;
@@ -167,16 +171,17 @@ final class _ContextPanelState extends State<ContextPanel> {
                           dialogContext,
                         ).pop(ContextPanelTab.changes),
                       ),
-                      _SwitcherRow(
-                        tab: ContextPanelTab.log,
-                        label: 'Log',
-                        badge: logCount > 0 ? '$logCount' : null,
-                        shortcut: isMac ? '⌘⇧L' : 'Ctrl+Shift+L',
-                        selected: widget.activeTab == ContextPanelTab.log,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.log),
-                      ),
+                      if (widget.showLogTab)
+                        _SwitcherRow(
+                          tab: ContextPanelTab.log,
+                          label: 'Log',
+                          badge: logCount > 0 ? '$logCount' : null,
+                          shortcut: isMac ? '⌘⇧L' : 'Ctrl+Shift+L',
+                          selected: widget.activeTab == ContextPanelTab.log,
+                          onTap: () => Navigator.of(
+                            dialogContext,
+                          ).pop(ContextPanelTab.log),
+                        ),
                     ],
                   ),
                 ),
@@ -282,7 +287,12 @@ final class _ContextPanelState extends State<ContextPanel> {
         const PlanProgress(completed: 0, inProgress: 0, total: 0);
     final changes = state?.touchedFiles ?? const <SessionFileChange>[];
 
-    final (activeLabel, activeBadge) = switch (widget.activeTab) {
+    final effectiveTab =
+        (!widget.showLogTab && widget.activeTab == ContextPanelTab.log)
+        ? ContextPanelTab.plan
+        : widget.activeTab;
+
+    final (activeLabel, activeBadge) = switch (effectiveTab) {
       ContextPanelTab.review => (
         'Review',
         diffs.isNotEmpty ? '${diffs.length}' : null,
@@ -311,7 +321,7 @@ final class _ContextPanelState extends State<ContextPanel> {
               children: [
                 _FocusViewTrigger(
                   key: _focusSwitcherKey,
-                  tab: widget.activeTab,
+                  tab: effectiveTab,
                   label: activeLabel,
                   badge: activeBadge,
                   onTap: () => _openViewSwitcher(
@@ -322,7 +332,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                   ),
                 ),
                 const Spacer(),
-                if (widget.activeTab != ContextPanelTab.review &&
+                if (effectiveTab != ContextPanelTab.review &&
                     diffs.isNotEmpty)
                   _QuickJumpButton(
                     tooltip: 'Review (${diffs.length} diffs)',
@@ -339,7 +349,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     ),
                     onTap: () => widget.onSelectTab(ContextPanelTab.review),
                   ),
-                if (widget.activeTab != ContextPanelTab.plan &&
+                if (effectiveTab != ContextPanelTab.plan &&
                     progress.isNotEmpty) ...[
                   const SizedBox(width: 4),
                   _QuickJumpButton(
@@ -356,7 +366,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     onTap: () => widget.onSelectTab(ContextPanelTab.plan),
                   ),
                 ],
-                if (widget.activeTab != ContextPanelTab.changes &&
+                if (effectiveTab != ContextPanelTab.changes &&
                     changes.isNotEmpty) ...[
                   const SizedBox(width: 4),
                   _QuickJumpButton(
@@ -387,7 +397,7 @@ final class _ContextPanelState extends State<ContextPanel> {
           color: colors.borderSubtle.withValues(alpha: 0.35),
         ),
         Expanded(
-          child: switch (widget.activeTab) {
+          child: switch (effectiveTab) {
             ContextPanelTab.review => ReviewTab(
               diffs: diffs,
               workspacePath: state?.workspacePath,

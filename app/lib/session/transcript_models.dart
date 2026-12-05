@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:path/path.dart' as p;
 
+import '../agents/agent_adapter.dart';
 import '../agents/agent_connection.dart';
+import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 
 /// High-level lifecycle status of a chat session.
@@ -69,15 +71,78 @@ sealed class TranscriptEntry {
   final DateTime timestamp;
 }
 
+/// Lightweight persisted metadata for an attachment sent with a user prompt.
+final class PromptAttachmentSummary {
+  const PromptAttachmentSummary({
+    required this.kind,
+    required this.displayName,
+    this.path,
+    this.sizeLabel,
+  });
+
+  factory PromptAttachmentSummary.fromAttachment(ComposerAttachment att) =>
+      PromptAttachmentSummary(
+        kind: att.kind,
+        displayName: att.displayName,
+        path: att.path,
+        sizeLabel: att.formattedSize,
+      );
+
+  factory PromptAttachmentSummary.fromJson(Map<String, Object?> json) =>
+      PromptAttachmentSummary(
+        kind: switch (json['kind']) {
+          'folder' => ComposerAttachmentKind.folder,
+          'image' => ComposerAttachmentKind.image,
+          _ => ComposerAttachmentKind.file,
+        },
+        displayName: (json['displayName'] as String?) ?? 'attachment',
+        path: json['path'] as String?,
+        sizeLabel: json['sizeLabel'] as String?,
+      );
+
+  final ComposerAttachmentKind kind;
+  final String displayName;
+  final String? path;
+  final String? sizeLabel;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': kind.name,
+    'displayName': displayName,
+    'path': ?path,
+    'sizeLabel': ?sizeLabel,
+  };
+}
+
 /// Prompt submitted by the user.
 final class UserPromptEntry extends TranscriptEntry {
   const UserPromptEntry({
     required super.id,
     required super.timestamp,
     required this.text,
+    this.attachments = const [],
   });
 
   final String text;
+  final List<PromptAttachmentSummary> attachments;
+}
+
+/// Inline cross-provider handoff marker rendered when switching providers mid-thread.
+final class ProviderHandoffEntry extends TranscriptEntry {
+  const ProviderHandoffEntry({
+    required super.id,
+    required super.timestamp,
+    required this.fromAgentId,
+    required this.toAgentId,
+    required this.toAgentName,
+    this.toModelLabel,
+    this.summaryNote,
+  });
+
+  final String fromAgentId;
+  final String toAgentId;
+  final String toAgentName;
+  final String? toModelLabel;
+  final String? summaryNote;
 }
 
 /// Collapsible reasoning block (`Thought for Ns`).
@@ -88,11 +153,17 @@ final class ThoughtEntry extends TranscriptEntry {
     required this.text,
     required this.startedAt,
     this.completedAt,
+    this.agentId,
+    this.modelId,
+    this.modelLabel,
   });
 
   final String text;
   final DateTime startedAt;
   final DateTime? completedAt;
+  final String? agentId;
+  final String? modelId;
+  final String? modelLabel;
 
   bool get isCompleted => completedAt != null;
 
@@ -109,6 +180,9 @@ final class ThoughtEntry extends TranscriptEntry {
     text: text ?? this.text,
     startedAt: startedAt,
     completedAt: completedAt ?? this.completedAt,
+    agentId: agentId,
+    modelId: modelId,
+    modelLabel: modelLabel,
   );
 }
 
@@ -120,11 +194,17 @@ final class AssistantMessageEntry extends TranscriptEntry {
     required this.text,
     required this.isStreaming,
     this.messageId,
+    this.agentId,
+    this.modelId,
+    this.modelLabel,
   });
 
   final String text;
   final bool isStreaming;
   final String? messageId;
+  final String? agentId;
+  final String? modelId;
+  final String? modelLabel;
 
   AssistantMessageEntry copyWith({String? text, bool? isStreaming}) =>
       AssistantMessageEntry(
@@ -133,6 +213,9 @@ final class AssistantMessageEntry extends TranscriptEntry {
         text: text ?? this.text,
         isStreaming: isStreaming ?? this.isStreaming,
         messageId: messageId,
+        agentId: agentId,
+        modelId: modelId,
+        modelLabel: modelLabel,
       );
 }
 
@@ -149,6 +232,7 @@ final class ToolCallEntry extends TranscriptEntry {
     this.content = const [],
     this.rawInput,
     this.rawOutput,
+    this.agentId,
   });
 
   final String toolCallId;
@@ -159,6 +243,7 @@ final class ToolCallEntry extends TranscriptEntry {
   final List<ToolCallContent> content;
   final Object? rawInput;
   final Object? rawOutput;
+  final String? agentId;
 
   /// All diff payloads attached to this tool call.
   List<ToolCallDiffContent> get diffs =>
@@ -257,6 +342,7 @@ final class ToolCallEntry extends TranscriptEntry {
     content: content ?? this.content,
     rawInput: updateRawInput ? rawInput : this.rawInput,
     rawOutput: updateRawOutput ? rawOutput : this.rawOutput,
+    agentId: agentId,
   );
 }
 
@@ -393,6 +479,13 @@ final class SessionSnapshot {
     this.pendingPermission,
     this.lastStopReason,
     this.error,
+    this.isColdRestored = false,
+    this.pinned = false,
+    this.parentSessionId,
+    this.participatingAgentIds = const [],
+    this.activeTierLabel,
+    this.createdAt,
+    this.updatedAt,
   });
 
   final String id;
@@ -412,22 +505,147 @@ final class SessionSnapshot {
   final PendingPermission? pendingPermission;
   final StopReason? lastStopReason;
   final AgentError? error;
+  final bool isColdRestored;
+  final bool pinned;
+  final String? parentSessionId;
+  final List<String> participatingAgentIds;
+  final String? activeTierLabel;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
 
-  bool get isConnected => acpSessionId != null;
+  /// Ordered unique provider IDs that have participated in this thread.
+  List<String> get effectiveParticipatingAgentIds {
+    final result = <String>[];
+    for (final aid in participatingAgentIds) {
+      if (aid.isNotEmpty && !result.contains(aid)) result.add(aid);
+    }
+    if (agentProfileId.isNotEmpty && !result.contains(agentProfileId)) {
+      result.add(agentProfileId);
+    }
+    return List<String>.unmodifiable(result);
+  }
+
+  bool get isConnected => acpSessionId != null && !isColdRestored;
   bool get isBusy =>
       status == SessionStatus.connecting ||
       status == SessionStatus.running ||
       status == SessionStatus.needsPermission;
 
   /// Returns the modern ACP `model` config option if offered by the agent.
-  ConfigOption? get modelConfigOption => _findConfigOption('model');
+  ConfigOption? get modelConfigOption =>
+      AgentAdapter.findOptionForSlot(configOptions, AgentConfigSlot.model);
 
   /// Returns the modern ACP `thought_level` config option if offered.
-  ConfigOption? get thoughtLevelConfigOption =>
-      _findConfigOption('thought_level');
+  ConfigOption? get thoughtLevelConfigOption => AgentAdapter.findOptionForSlot(
+    configOptions,
+    AgentConfigSlot.thoughtLevel,
+  );
+
+  /// Returns the ACP `speed` (`fast-mode`) config option if offered (Codex).
+  ConfigOption? get speedConfigOption =>
+      AgentAdapter.findOptionForSlot(configOptions, AgentConfigSlot.speed);
 
   /// Returns the modern ACP `mode` config option if offered.
-  ConfigOption? get modeConfigOption => _findConfigOption('mode');
+  ConfigOption? get modeConfigOption =>
+      AgentAdapter.findOptionForSlot(configOptions, AgentConfigSlot.mode);
+
+  /// Returns the ACP `collaboration_mode` option if offered (Codex Plan mode).
+  ConfigOption? get collaborationModeConfigOption =>
+      AgentAdapter.findOptionForSlot(
+        configOptions,
+        AgentConfigSlot.collaborationMode,
+      );
+
+  /// Whether fast/priority speed mode is currently active (e.g. Codex `fast-mode`).
+  bool get isFastModeEnabled {
+    final opt = speedConfigOption;
+    if (opt == null) return false;
+    final val = opt.currentValue.toLowerCase().trim();
+    return val == 'on' || val == 'true' || val == 'fast' || val == 'enabled';
+  }
+
+  /// Whether Codex's separate `collaboration_mode` is switched to `Plan`.
+  bool get isCollaborationPlanEnabled {
+    final opt = collaborationModeConfigOption;
+    if (opt == null) return false;
+    return opt.currentValue.toLowerCase().contains('plan');
+  }
+
+  /// Active model value ID if known.
+  String? get currentModelId {
+    final opt = modelConfigOption;
+    if (opt != null && opt.currentValue.isNotEmpty) return opt.currentValue;
+    return models?.currentModelId;
+  }
+
+  /// Builds a concise structured handoff prompt for cross-provider relay,
+  /// `Fork & Review`, or Tier-3 cold restart fallback when native ACP resume is
+  /// unavailable or expired.
+  String buildHandoffContext({
+    bool includeSummary = true,
+    bool includeDiffs = true,
+    bool includeTerminalOutput = false,
+    int maxTurns = 8,
+  }) {
+    final buf = StringBuffer();
+    if (includeSummary) {
+      final turnLines = <String>[];
+      for (final entry in entries) {
+        switch (entry) {
+          case UserPromptEntry(:final text):
+            turnLines.add('User: ${_truncateText(text, 260)}');
+          case AssistantMessageEntry(:final text, :final modelLabel):
+            final who = modelLabel != null && modelLabel.isNotEmpty
+                ? 'Assistant ($modelLabel)'
+                : 'Assistant';
+            turnLines.add('$who: ${_truncateText(text, 360)}');
+          case ToolCallEntry(:final title, :final status, :final outputText):
+            turnLines.add('Tool [${status.wireValue}]: $title');
+            if (includeTerminalOutput &&
+                outputText != null &&
+                outputText.trim().isNotEmpty) {
+              turnLines.add('  Output: ${_truncateText(outputText, 240)}');
+            }
+          case ThoughtEntry() || ProviderHandoffEntry():
+            break;
+        }
+      }
+      final recent = turnLines.length > maxTurns * 2
+          ? turnLines.sublist(turnLines.length - maxTurns * 2)
+          : turnLines;
+      if (recent.isNotEmpty) {
+        buf.writeln('## Previous Conversation Summary');
+        for (final line in recent) {
+          buf.writeln('- $line');
+        }
+        buf.writeln();
+      }
+    }
+
+    if (includeDiffs) {
+      final diffs = allDiffs;
+      if (diffs.isNotEmpty) {
+        buf.writeln('## Modified Files & Diffs (${diffs.length})');
+        for (final diff in diffs.take(8)) {
+          buf.writeln(
+            '### ${diff.displayPath} (+${diff.addedLines} -${diff.removedLines})',
+          );
+          if (diff.oldText != null && diff.oldText!.isNotEmpty) {
+            buf.writeln('Before:\n```\n${_truncateText(diff.oldText!, 600)}\n```');
+          }
+          buf.writeln('After:\n```\n${_truncateText(diff.newText, 800)}\n```');
+        }
+        buf.writeln();
+      }
+    }
+    return buf.toString().trim();
+  }
+
+  static String _truncateText(String input, int maxChars) {
+    final clean = input.trim();
+    if (clean.length <= maxChars) return clean;
+    return '${clean.substring(0, maxChars)}…';
+  }
 
   /// Display label for the currently active model (for the composer chip).
   String? get currentModelLabel {
@@ -619,17 +837,10 @@ final class SessionSnapshot {
         .toList(growable: false);
   }
 
-  ConfigOption? _findConfigOption(String categoryOrId) {
-    for (final option in configOptions) {
-      if (option.category == categoryOrId || option.id == categoryOrId) {
-        return option;
-      }
-    }
-    return null;
-  }
-
   SessionSnapshot copyWith({
+    String? agentProfileId,
     String? acpSessionId,
+    bool clearAcpSessionId = false,
     String? title,
     SessionStatus? status,
     AgentActivityState? activityState,
@@ -645,11 +856,20 @@ final class SessionSnapshot {
     StopReason? lastStopReason,
     AgentError? error,
     bool clearError = false,
+    bool? isColdRestored,
+    bool? pinned,
+    String? parentSessionId,
+    List<String>? participatingAgentIds,
+    String? activeTierLabel,
+    DateTime? createdAt,
+    DateTime? updatedAt,
   }) => SessionSnapshot(
     id: id,
-    agentProfileId: agentProfileId,
+    agentProfileId: agentProfileId ?? this.agentProfileId,
     workspacePath: workspacePath,
-    acpSessionId: acpSessionId ?? this.acpSessionId,
+    acpSessionId: clearAcpSessionId
+        ? null
+        : (acpSessionId ?? this.acpSessionId),
     title: title ?? this.title,
     status: status ?? this.status,
     activityState: activityState ?? this.activityState,
@@ -665,6 +885,13 @@ final class SessionSnapshot {
         : (pendingPermission ?? this.pendingPermission),
     lastStopReason: lastStopReason ?? this.lastStopReason,
     error: clearError ? null : (error ?? this.error),
+    isColdRestored: isColdRestored ?? this.isColdRestored,
+    pinned: pinned ?? this.pinned,
+    parentSessionId: parentSessionId ?? this.parentSessionId,
+    participatingAgentIds: participatingAgentIds ?? this.participatingAgentIds,
+    activeTierLabel: activeTierLabel ?? this.activeTierLabel,
+    createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
   );
 }
 

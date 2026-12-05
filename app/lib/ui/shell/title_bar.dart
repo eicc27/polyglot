@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../agents/agent_profile.dart';
 import '../../infra/desktop_window.dart';
 import '../../services/command_registry.dart';
 import '../../session/transcript_models.dart';
@@ -10,6 +11,7 @@ import '../design/glow_layer.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
+import '../design/provider_icon.dart';
 
 /// Custom integrated `40px` desktop title bar with native caption controls,
 /// quiet immutable workspace breadcrumb, border-diet pills, and mathematically
@@ -26,10 +28,12 @@ final class PolyglotTitleBar extends StatelessWidget {
     required this.onOpenPalette,
     this.workspaceLabel,
     this.sessionTitle,
+    this.activeProviderKind,
     this.statusColor,
     this.isBusy = false,
     this.planProgress,
     this.onOpenPlan,
+    this.onForkReview,
   });
 
   static const double height = 40;
@@ -45,10 +49,12 @@ final class PolyglotTitleBar extends StatelessWidget {
   /// Quiet read-only workspace folder name shown alongside active session title.
   final String? workspaceLabel;
   final String? sessionTitle;
+  final AgentProviderKind? activeProviderKind;
   final Color? statusColor;
   final bool isBusy;
   final PlanProgress? planProgress;
   final VoidCallback? onOpenPlan;
+  final VoidCallback? onForkReview;
 
   @override
   Widget build(BuildContext context) {
@@ -74,9 +80,11 @@ final class PolyglotTitleBar extends StatelessWidget {
               planProgress != null &&
               planProgress!.isNotEmpty &&
               onOpenPlan != null;
+          final hasForkButton = onForkReview != null && sessionTitle != null;
           final rightRailWidth =
               (showWindowsCaptions ? 270.0 : 136.0) +
-              (hasPlanPill ? 92.0 : 0.0);
+              (hasPlanPill ? 92.0 : 0.0) +
+              (hasForkButton ? 114.0 : 0.0);
           final leftRailWidth = isMac ? 124.0 : 64.0;
           final symmetricClearance = rightRailWidth > leftRailWidth
               ? rightRailWidth
@@ -137,6 +145,10 @@ final class PolyglotTitleBar extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (hasForkButton) ...[
+                    _ReviewWithPillButton(onTap: onForkReview!),
+                    const SizedBox(width: 6),
+                  ],
                   if (hasPlanPill) ...[
                     _PlanProgressPill(
                       progress: planProgress!,
@@ -253,7 +265,74 @@ final class PolyglotTitleBar extends StatelessWidget {
             style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
           ),
         ),
+        if (activeProviderKind != null) ...[
+          const SizedBox(width: 7),
+          ProviderIcon(
+            kind: activeProviderKind!,
+            size: 13,
+            branded: true,
+          ),
+        ],
       ],
+    );
+  }
+}
+
+final class _ReviewWithPillButton extends StatefulWidget {
+  const _ReviewWithPillButton({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  State<_ReviewWithPillButton> createState() => _ReviewWithPillButtonState();
+}
+
+final class _ReviewWithPillButtonState extends State<_ReviewWithPillButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final radius = BorderRadius.circular(6);
+    return Tooltip(
+      message: 'Fork & review this thread with another model',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? colors.bgHover
+                  : colors.bgElevated.withValues(alpha: 0.72),
+              borderRadius: radius,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ForkBranchGlyph(
+                  color: _hovered ? colors.textPrimary : colors.textSecondary,
+                  size: 12.5,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  'Review with…',
+                  style: PolyglotTypography.uiLabel(
+                    _hovered ? colors.textPrimary : colors.textSecondary,
+                    size: 11,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -4,6 +4,22 @@ import 'package:path/path.dart' as p;
 
 import '../infra/app_paths.dart';
 
+/// Canonical provider family used to resolve official icons and adapter hooks.
+enum AgentProviderKind {
+  antigravity('antigravity'),
+  codex('codex'),
+  custom('custom');
+
+  const AgentProviderKind(this.wireValue);
+  final String wireValue;
+
+  static AgentProviderKind fromWire(String? value) => switch (value) {
+    'antigravity' || 'agy' => AgentProviderKind.antigravity,
+    'codex' || 'openai' => AgentProviderKind.codex,
+    _ => AgentProviderKind.custom,
+  };
+}
+
 /// Configuration describing how to locate and launch an ACP coding agent.
 final class AgentProfile {
   const AgentProfile({
@@ -16,6 +32,8 @@ final class AgentProfile {
     this.authCheckArgs = const [],
     this.loginCommandHint,
     this.fallbackSearchPaths = const [],
+    this.isBuiltIn = false,
+    this.providerKind = AgentProviderKind.custom,
   });
 
   factory AgentProfile.fromJson(Map<String, Object?> json) {
@@ -40,6 +58,14 @@ final class AgentProfile {
         }
       }
     }
+    final kindRaw = json['providerKind'];
+    final kind = kindRaw is String
+        ? AgentProviderKind.fromWire(kindRaw)
+        : (id == 'agy'
+              ? AgentProviderKind.antigravity
+              : (id == 'codex'
+                    ? AgentProviderKind.codex
+                    : AgentProviderKind.custom));
     return AgentProfile(
       id: id,
       name: name,
@@ -49,6 +75,8 @@ final class AgentProfile {
       loginCommandHint: json['loginCommandHint'] is String
           ? json['loginCommandHint']! as String
           : null,
+      isBuiltIn: json['isBuiltIn'] is bool ? json['isBuiltIn']! as bool : false,
+      providerKind: kind,
     );
   }
 
@@ -61,6 +89,12 @@ final class AgentProfile {
   final List<String> authCheckArgs;
   final String? loginCommandHint;
   final List<String> fallbackSearchPaths;
+  final bool isBuiltIn;
+  final AgentProviderKind providerKind;
+
+  /// Human-readable command invocation summary (e.g. `agy acp`).
+  String get commandSummary =>
+      args.isEmpty ? command : '$command ${args.join(' ')}';
 
   AgentProfile copyWith({
     String? id,
@@ -72,6 +106,8 @@ final class AgentProfile {
     List<String>? authCheckArgs,
     String? loginCommandHint,
     List<String>? fallbackSearchPaths,
+    bool? isBuiltIn,
+    AgentProviderKind? providerKind,
   }) => AgentProfile(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -82,6 +118,8 @@ final class AgentProfile {
     authCheckArgs: authCheckArgs ?? this.authCheckArgs,
     loginCommandHint: loginCommandHint ?? this.loginCommandHint,
     fallbackSearchPaths: fallbackSearchPaths ?? this.fallbackSearchPaths,
+    isBuiltIn: isBuiltIn ?? this.isBuiltIn,
+    providerKind: providerKind ?? this.providerKind,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -91,12 +129,14 @@ final class AgentProfile {
     'args': args,
     'env': env,
     'loginCommandHint': ?loginCommandHint,
+    'isBuiltIn': isBuiltIn,
+    'providerKind': providerKind.wireValue,
   };
 }
 
-/// Built-in agent profile presets.
+/// Built-in agent profile presets supported in M3 (Antigravity + Codex).
 abstract final class AgentPresets {
-  /// Default M1 preset for Google Antigravity (`agy acp`).
+  /// Built-in preset for Google Antigravity (`agy acp`).
   static AgentProfile agy({Map<String, String>? environment}) {
     final env = environment ?? Platform.environment;
     return AgentProfile(
@@ -108,12 +148,34 @@ abstract final class AgentPresets {
       authCheckArgs: const ['usage'],
       loginCommandHint: 'agy',
       fallbackSearchPaths: _agyFallbackPaths(env),
+      isBuiltIn: true,
+      providerKind: AgentProviderKind.antigravity,
     );
   }
 
-  /// Default presets bundled in M1 (more agents unlock in M3).
+  /// Built-in preset for OpenAI Codex via official `@agentclientprotocol/codex-acp`.
+  static AgentProfile codex({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    return AgentProfile(
+      id: 'codex',
+      name: 'Codex',
+      command: 'npx',
+      args: const ['-y', '@agentclientprotocol/codex-acp'],
+      versionArgs: const [],
+      authCheckArgs: const [],
+      loginCommandHint: 'codex login',
+      fallbackSearchPaths: _nodeFallbackPaths(env),
+      isBuiltIn: true,
+      providerKind: AgentProviderKind.codex,
+    );
+  }
+
+  /// Built-in M3 presets (Antigravity + Codex; Gemini CLI intentionally deferred).
   static List<AgentProfile> defaults({Map<String, String>? environment}) =>
-      List<AgentProfile>.unmodifiable([agy(environment: environment)]);
+      List<AgentProfile>.unmodifiable([
+        agy(environment: environment),
+        codex(environment: environment),
+      ]);
 
   static List<String> _agyFallbackPaths(Map<String, String> env) {
     final paths = <String>[];
@@ -133,6 +195,28 @@ abstract final class AgentPresets {
       }
       paths.add('/opt/homebrew/bin/agy');
       paths.add('/usr/local/bin/agy');
+    }
+    return List<String>.unmodifiable(paths);
+  }
+
+  static List<String> _nodeFallbackPaths(Map<String, String> env) {
+    final paths = <String>[];
+    final home = AppPaths.userHomeDir(environment: env);
+    if (Platform.isWindows) {
+      final programFiles = env['ProgramFiles'];
+      if (programFiles != null && programFiles.isNotEmpty) {
+        paths.add(p.join(programFiles, 'nodejs', 'npx.cmd'));
+      }
+      if (home != null) {
+        paths.add(p.join(home, 'AppData', 'Roaming', 'npm', 'codex-acp.cmd'));
+      }
+    } else {
+      if (home != null) {
+        paths.add(p.join(home, '.nvm', 'current', 'bin', 'npx'));
+        paths.add(p.join(home, '.volta', 'bin', 'npx'));
+      }
+      paths.add('/opt/homebrew/bin/npx');
+      paths.add('/usr/local/bin/npx');
     }
     return List<String>.unmodifiable(paths);
   }

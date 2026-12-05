@@ -14,6 +14,7 @@ final class AgentDetectionResult {
     this.resolvedPath,
     this.version,
     this.authStatus = AgentAuthStatus.unknown,
+    this.tierLabel,
     this.statusDetail,
     this.fixHint,
   });
@@ -23,10 +24,30 @@ final class AgentDetectionResult {
   final String? resolvedPath;
   final String? version;
   final AgentAuthStatus authStatus;
+  final String? tierLabel;
   final String? statusDetail;
   final String? fixHint;
 
   bool get isReady => installed && authStatus != AgentAuthStatus.notSignedIn;
+
+  AgentDetectionResult copyWith({
+    bool? installed,
+    String? resolvedPath,
+    String? version,
+    AgentAuthStatus? authStatus,
+    String? tierLabel,
+    String? statusDetail,
+    String? fixHint,
+  }) => AgentDetectionResult(
+    profile: profile,
+    installed: installed ?? this.installed,
+    resolvedPath: resolvedPath ?? this.resolvedPath,
+    version: version ?? this.version,
+    authStatus: authStatus ?? this.authStatus,
+    tierLabel: tierLabel ?? this.tierLabel,
+    statusDetail: statusDetail ?? this.statusDetail,
+    fixHint: fixHint ?? this.fixHint,
+  );
 }
 
 /// Detects installed ACP agent binaries, versions, and sign-in status.
