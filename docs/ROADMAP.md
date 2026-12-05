@@ -26,7 +26,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 5. **Plugins are add-ons:** the core never depends on a plugin.
 
 ## M0: Foundations
-- [ ] CI (GitHub Actions): `flutter analyze`, `flutter test`, `flutter build` on Windows + macOS
+- [x] CI (GitHub Actions): `flutter analyze`, `flutter test`, `flutter build` on Windows + macOS
 - [x] Stricter lints in `analysis_options.yaml` (`strict-casts`, `strict-raw-types`, `strict-inference`)
 - [x] `docs/architecture.md` + ADRs (`docs/adr/0001-flutter-host-godot-pets.md`, `0002-acp-only.md`, `0003-layering-and-state.md`, `0004-testing-policy.md`)
 - [x] Contribution notes for future me (branch per feature, conventional commits)
