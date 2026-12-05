@@ -87,6 +87,7 @@ final class SessionCapabilities {
     this.resume = false,
     this.close = false,
     this.fork = false,
+    this.systemPrompt = false,
   });
 
   factory SessionCapabilities.fromJson(Map<String, Object?> json) =>
@@ -96,6 +97,9 @@ final class SessionCapabilities {
         resume: json['resume'] != null && json['resume'] != false,
         close: json['close'] != null && json['close'] != false,
         fork: json['fork'] != null && json['fork'] != false,
+        systemPrompt:
+            (json['systemPrompt'] != null && json['systemPrompt'] != false) ||
+            (json['system_prompt'] != null && json['system_prompt'] != false),
       );
 
   final bool list;
@@ -103,6 +107,7 @@ final class SessionCapabilities {
   final bool resume;
   final bool close;
   final bool fork;
+  final bool systemPrompt;
 
   Map<String, Object?> toJson() => <String, Object?>{
     if (list) 'list': <String, Object?>{},
@@ -110,6 +115,33 @@ final class SessionCapabilities {
     if (resume) 'resume': <String, Object?>{},
     if (close) 'close': <String, Object?>{},
     if (fork) 'fork': <String, Object?>{},
+    if (systemPrompt) 'systemPrompt': <String, Object?>{},
+  };
+}
+
+/// MCP transport capabilities reported by an agent during `initialize`.
+final class McpCapabilities {
+  const McpCapabilities({
+    this.http = false,
+    this.sse = false,
+    this.acp = false,
+  });
+
+  factory McpCapabilities.fromJson(Map<String, Object?> json) =>
+      McpCapabilities(
+        http: optionalBool(json, 'http') ?? false,
+        sse: optionalBool(json, 'sse') ?? false,
+        acp: optionalBool(json, 'acp') ?? false,
+      );
+
+  final bool http;
+  final bool sse;
+  final bool acp;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'http': http,
+    'sse': sse,
+    'acp': acp,
   };
 }
 
@@ -119,6 +151,7 @@ final class AgentCapabilities {
     this.loadSession = false,
     this.promptCapabilities = const PromptCapabilities(),
     this.sessionCapabilities = const SessionCapabilities(),
+    this.mcpCapabilities = const McpCapabilities(),
     this.meta,
   });
 
@@ -131,6 +164,10 @@ final class AgentCapabilities {
       json['sessionCapabilities'] ?? json['session_capabilities'],
       context: 'sessionCapabilities',
     );
+    final mcpMap = optionalJsonMap(
+      json['mcpCapabilities'] ?? json['mcp_capabilities'],
+      context: 'mcpCapabilities',
+    );
     return AgentCapabilities(
       loadSession:
           optionalBool(json, 'loadSession') ??
@@ -142,6 +179,9 @@ final class AgentCapabilities {
       sessionCapabilities: sessionMap != null
           ? SessionCapabilities.fromJson(sessionMap)
           : const SessionCapabilities(),
+      mcpCapabilities: mcpMap != null
+          ? McpCapabilities.fromJson(mcpMap)
+          : const McpCapabilities(),
       meta: optionalJsonMap(json['_meta'], context: 'agentCapabilities._meta'),
     );
   }
@@ -149,12 +189,14 @@ final class AgentCapabilities {
   final bool loadSession;
   final PromptCapabilities promptCapabilities;
   final SessionCapabilities sessionCapabilities;
+  final McpCapabilities mcpCapabilities;
   final Map<String, Object?>? meta;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'loadSession': loadSession,
     'promptCapabilities': promptCapabilities.toJson(),
     'sessionCapabilities': sessionCapabilities.toJson(),
+    'mcpCapabilities': mcpCapabilities.toJson(),
     if (meta != null) '_meta': meta,
   };
 }
@@ -474,14 +516,20 @@ final class ConfigOption {
 
 /// Parameters for `session/new`.
 final class SessionNewParams {
-  const SessionNewParams({required this.cwd, this.mcpServers = const []});
+  const SessionNewParams({
+    required this.cwd,
+    this.mcpServers = const [],
+    this.systemPrompt,
+  });
 
   final String cwd;
   final List<Map<String, Object?>> mcpServers;
+  final Object? systemPrompt;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'cwd': cwd,
     'mcpServers': mcpServers,
+    'systemPrompt': ?systemPrompt,
   };
 }
 

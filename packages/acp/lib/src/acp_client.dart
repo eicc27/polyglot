@@ -99,10 +99,15 @@ final class AcpClient {
   Future<SessionNewResult> newSession({
     required String cwd,
     List<Map<String, Object?>> mcpServers = const [],
+    Object? systemPrompt,
   }) async {
     final raw = await _peer.sendRequest(
       'session/new',
-      SessionNewParams(cwd: cwd, mcpServers: mcpServers).toJson(),
+      SessionNewParams(
+        cwd: cwd,
+        mcpServers: mcpServers,
+        systemPrompt: systemPrompt,
+      ).toJson(),
     );
     return SessionNewResult.fromJson(raw);
   }
@@ -112,11 +117,13 @@ final class AcpClient {
     required String sessionId,
     required String cwd,
     List<Map<String, Object?>> mcpServers = const [],
+    Object? systemPrompt,
   }) async {
     final raw = await _peer.sendRequest('session/resume', <String, Object?>{
       'sessionId': sessionId,
       'cwd': cwd,
       'mcpServers': mcpServers,
+      'systemPrompt': ?systemPrompt,
     });
     return SessionNewResult.fromJson(raw, fallbackSessionId: sessionId);
   }
@@ -126,11 +133,13 @@ final class AcpClient {
     required String sessionId,
     required String cwd,
     List<Map<String, Object?>> mcpServers = const [],
+    Object? systemPrompt,
   }) async {
     final raw = await _peer.sendRequest('session/load', <String, Object?>{
       'sessionId': sessionId,
       'cwd': cwd,
       'mcpServers': mcpServers,
+      'systemPrompt': ?systemPrompt,
     });
     return SessionNewResult.fromJson(raw, fallbackSessionId: sessionId);
   }

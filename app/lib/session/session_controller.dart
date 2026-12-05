@@ -10,6 +10,7 @@ import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_db.dart';
+import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
 import 'session_reducer.dart';
@@ -53,6 +54,7 @@ final class SessionController extends ChangeNotifier {
     this.onPermissionRequested,
     this.onLiveCapabilities,
     this.database,
+    this.planMcpServer,
     AgentCapabilityProfile? cachedCapabilities,
     String? initialTitle,
     String? parentSessionId,
@@ -84,6 +86,7 @@ final class SessionController extends ChangeNotifier {
     this.onPermissionRequested,
     this.onLiveCapabilities,
     this.database,
+    this.planMcpServer,
     DateTime Function()? clock,
   }) : _preferredModelId = snapshot.currentModelId,
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
@@ -101,6 +104,7 @@ final class SessionController extends ChangeNotifier {
   final ValueChanged<PermissionRequest>? onPermissionRequested;
   final LiveCapabilitiesCallback? onLiveCapabilities;
   final PolyglotDatabase? database;
+  final PolyglotPlanMcpServer? planMcpServer;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
   final DateTime Function() _clock;
@@ -112,6 +116,7 @@ final class SessionController extends ChangeNotifier {
   int _entryCounter = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
+  final Set<String> _suppressedPlanToolIds = <String>{};
 
   /// Optional structured handoff context prepended on the very next prompt
   /// (populated after in-thread provider relay or Tier-3 cold restart fallback).
@@ -169,27 +174,67 @@ final class SessionController extends ChangeNotifier {
       await _updateSub?.cancel();
       _updateSub = conn.client.updates.listen(_handleSessionUpdate);
 
+      // Attach Polyglot's built-in local loopback Plan MCP server & strict
+      // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
+      // or Custom ACP servers) so every provider can stream live Plan steps.
+      final caps = conn.capabilities;
+      var sessionMcpServers = const <Map<String, Object?>>[];
+      Object? sessionSystemPrompt;
+      final mcp = planMcpServer;
+      if (mcp != null && caps.mcpCapabilities.http) {
+        try {
+          await mcp.ensureStarted();
+          mcp.registerSession(_state.id, applyExternalPlan);
+          final cfg = mcp.mcpServerConfigForSession(_state.id);
+          if (cfg != null) {
+            sessionMcpServers = <Map<String, Object?>>[cfg];
+            if (caps.sessionCapabilities.systemPrompt) {
+              sessionSystemPrompt = PolyglotPlanMcpServer.systemPromptAppend;
+            }
+          }
+        } catch (error) {
+          debugPrint('PolyglotPlanMcpServer setup skipped: $error');
+        }
+      }
+
       SessionNewResult created;
       var usedNativeResume = false;
 
       if (wasCold && previousAcpId != null && previousAcpId.isNotEmpty) {
-        final caps = conn.capabilities;
         if (caps.sessionCapabilities.resume) {
           try {
             created = await conn.client.resumeSession(
               sessionId: previousAcpId,
               cwd: _state.workspacePath,
+              mcpServers: sessionMcpServers,
+              systemPrompt: sessionSystemPrompt,
             );
             usedNativeResume = true;
           } catch (_) {
-            created = await _tryLoadOrNew(conn, previousAcpId, caps);
+            created = await _tryLoadOrNew(
+              conn,
+              previousAcpId,
+              caps,
+              mcpServers: sessionMcpServers,
+              systemPrompt: sessionSystemPrompt,
+            );
             usedNativeResume = created.sessionId == previousAcpId;
           }
         } else if (caps.loadSession || caps.sessionCapabilities.load) {
-          created = await _tryLoadOrNew(conn, previousAcpId, caps);
+          created = await _tryLoadOrNew(
+            conn,
+            previousAcpId,
+            caps,
+            mcpServers: sessionMcpServers,
+            systemPrompt: sessionSystemPrompt,
+          );
           usedNativeResume = created.sessionId == previousAcpId;
         } else {
-          created = await conn.client.newSession(cwd: _state.workspacePath);
+          created = await _newSessionWithFallback(
+            conn,
+            mcpServers: sessionMcpServers,
+            systemPrompt: sessionSystemPrompt,
+          );
         }
 
         // Tier 3 fallback: preserve continuity via structured SQLite handoff!
@@ -200,7 +245,11 @@ final class SessionController extends ChangeNotifier {
           }
         }
       } else {
-        created = await conn.client.newSession(cwd: _state.workspacePath);
+        created = await _newSessionWithFallback(
+          conn,
+          mcpServers: sessionMcpServers,
+          systemPrompt: sessionSystemPrompt,
+        );
       }
 
       if (_disposed) {
@@ -240,17 +289,45 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<SessionNewResult> _newSessionWithFallback(
+    AgentConnection conn, {
+    List<Map<String, Object?>> mcpServers = const [],
+    Object? systemPrompt,
+  }) async {
+    try {
+      return await conn.client.newSession(
+        cwd: _state.workspacePath,
+        mcpServers: mcpServers,
+        systemPrompt: systemPrompt,
+      );
+    } on AcpRpcException {
+      if (systemPrompt != null) {
+        // Retry gracefully if a custom agent advertises systemPrompt with a
+        // non-standard schema.
+        return conn.client.newSession(
+          cwd: _state.workspacePath,
+          mcpServers: mcpServers,
+        );
+      }
+      rethrow;
+    }
+  }
+
   Future<SessionNewResult> _tryLoadOrNew(
     AgentConnection conn,
     String previousAcpId,
-    AgentCapabilities caps,
-  ) async {
+    AgentCapabilities caps, {
+    List<Map<String, Object?>> mcpServers = const [],
+    Object? systemPrompt,
+  }) async {
     if (caps.loadSession || caps.sessionCapabilities.load) {
       _suppressReplayChunks = true;
       try {
         return await conn.client.loadSession(
           sessionId: previousAcpId,
           cwd: _state.workspacePath,
+          mcpServers: mcpServers,
+          systemPrompt: systemPrompt,
         );
       } catch (_) {
         // Session expired or not recognized by agent; fall back cleanly.
@@ -258,7 +335,26 @@ final class SessionController extends ChangeNotifier {
         _suppressReplayChunks = false;
       }
     }
-    return conn.client.newSession(cwd: _state.workspacePath);
+    return _newSessionWithFallback(
+      conn,
+      mcpServers: mcpServers,
+      systemPrompt: systemPrompt,
+    );
+  }
+
+  /// Applies a live execution plan update pushed directly from Polyglot's
+  /// built-in loopback MCP `polyglot_plan:update_plan` tool.
+  void applyExternalPlan(List<PlanEntry> entries) {
+    if (_disposed || entries.isEmpty) return;
+    _applyReduceResult(
+      SessionReducer.reduceUpdate(
+        _state,
+        PlanUpdate(entries: entries),
+        now: _clock(),
+        nextEntryId: _nextEntryId,
+      ),
+    );
+    _persistNow();
   }
 
   void _handleSessionUpdate(SessionUpdateEvent event) {
@@ -266,37 +362,49 @@ final class SessionController extends ChangeNotifier {
     if (_state.acpSessionId != null && event.sessionId != _state.acpSessionId) {
       return;
     }
+    final update = event.update;
     if (_suppressReplayChunks &&
-        (event.update is UserMessageChunkUpdate ||
-            event.update is AgentMessageChunkUpdate ||
-            event.update is AgentThoughtChunkUpdate ||
-            event.update is ToolCallStartUpdate ||
-            event.update is ToolCallPatchUpdate)) {
+        (update is UserMessageChunkUpdate ||
+            update is AgentMessageChunkUpdate ||
+            update is AgentThoughtChunkUpdate ||
+            update is ToolCallStartUpdate ||
+            update is ToolCallPatchUpdate)) {
+      return;
+    }
+
+    // Track internal plan checklist / Guardian Review tool calls so follow-up
+    // status patches never create phantom "Tool call" transcript cards.
+    if (update is ToolCallStartUpdate &&
+        SessionReducer.isInternalPlanToolCall(update)) {
+      _suppressedPlanToolIds.add(update.toolCallId);
+    } else if (update is ToolCallPatchUpdate &&
+        (_suppressedPlanToolIds.contains(update.toolCallId) ||
+            update.toolCallId.startsWith('plan-review:'))) {
       return;
     }
 
     final reduced = SessionReducer.reduceUpdate(
       _state,
-      event.update,
+      update,
       now: _clock(),
       nextEntryId: _nextEntryId,
     );
     _applyReduceResult(reduced);
 
-    if (event.update is AvailableCommandsUpdate) {
+    if (update is AvailableCommandsUpdate) {
       onLiveCapabilities?.call(
         agentId: _profile.id,
         commands: _state.availableCommands,
       );
-    } else if (event.update is ConfigOptionUpdate) {
+    } else if (update is ConfigOptionUpdate) {
       onLiveCapabilities?.call(
         agentId: _profile.id,
         configOptions: _state.configOptions,
       );
     }
-    if (event.update is PlanUpdate ||
-        event.update is SessionInfoUpdate ||
-        event.update is ToolCallPatchUpdate) {
+    if (update is PlanUpdate ||
+        update is SessionInfoUpdate ||
+        update is ToolCallPatchUpdate) {
       _persistNow();
     }
   }
@@ -737,6 +845,7 @@ final class SessionController extends ChangeNotifier {
   Future<void> close() async {
     if (_disposed) return;
     _disposed = true;
+    planMcpServer?.unregisterSession(_state.id);
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
       _permissionCompleter!.complete(const PermissionCancelled());
       _permissionCompleter = null;
@@ -766,6 +875,7 @@ final class SessionManager extends ChangeNotifier {
     this.logBuffer,
     this.database,
     this.agentRegistry,
+    this.planMcpServer,
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -789,6 +899,7 @@ final class SessionManager extends ChangeNotifier {
   final LogBuffer? logBuffer;
   final PolyglotDatabase? database;
   final AgentRegistry? agentRegistry;
+  final PolyglotPlanMcpServer? planMcpServer;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
 
@@ -839,6 +950,7 @@ final class SessionManager extends ChangeNotifier {
         onPermissionRequested: onPermissionRequested,
         onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
         database: db,
+        planMcpServer: planMcpServer,
         clock: _clock,
       );
       _sessions.add(controller);
@@ -880,6 +992,7 @@ final class SessionManager extends ChangeNotifier {
       onPermissionRequested: onPermissionRequested,
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
       database: database,
+      planMcpServer: planMcpServer,
       clock: _clock,
     );
     _sessions.insert(0, controller);

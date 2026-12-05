@@ -278,11 +278,30 @@ abstract final class SessionReducer {
       }
     }
 
+    var nextPlan = state.plan;
+    // Strict fallback for Codex Plan mode (`kind: "switch_mode"`,
+    // `rawInput.plan`): if the model hasn't already populated `state.plan` via
+    // `polyglot_plan:update_plan`, extract steps strictly from its explicit
+    // `## Steps` or fenced ```polyglot-steps block (never guessing free prose).
+    if (nextPlan.isEmpty &&
+        request.toolCall['kind'] == 'switch_mode' &&
+        request.toolCall['rawInput'] is Map<Object?, Object?>) {
+      final rawIn = request.toolCall['rawInput']! as Map<Object?, Object?>;
+      final planText = rawIn['plan'];
+      if (planText is String && planText.trim().isNotEmpty) {
+        final parsed = extractStrictPlanStepsFromMarkdown(planText);
+        if (parsed != null && parsed.isNotEmpty) {
+          nextPlan = List<PlanEntry>.unmodifiable(parsed);
+        }
+      }
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.needsPermission,
         activityState: AgentActivityState.needsPermission,
         entries: nextEntries,
+        plan: nextPlan,
         pendingPermission: PendingPermission(request: request, receivedAt: now),
       ),
       activityTransition: AgentActivityState.needsPermission,
@@ -419,25 +438,26 @@ abstract final class SessionReducer {
     required DateTime now,
     required String Function() nextEntryId,
   }) {
-    // Some ACP agents (including live `agy acp`) publish live execution plans
-    // via checklist tool calls (`update_steps`, `update_plan`, `TodoWrite`,
-    // `write_todos`) instead of emitting `sessionUpdate: "plan"`. Map them
-    // directly into `state.plan` and avoid cluttering the transcript.
-    if (_isPlanChecklistTool(tool.name, tool.title)) {
+    // Some ACP agents (including live `agy acp` and Polyglot's built-in
+    // `polyglot_plan:update_plan` MCP tool) publish live execution plans via
+    // checklist tool calls instead of emitting `sessionUpdate: "plan"`. Map
+    // them directly into `state.plan` and suppress internal Guardian Reviews
+    // for `polyglot_plan` so the transcript stays calm and clutter-free.
+    if (isInternalPlanToolCall(tool)) {
       final extracted = _extractPlanEntriesFromInput(tool.rawInput);
-      if (extracted != null) {
-        final entries = List<TranscriptEntry>.of(state.entries)
-          ..removeWhere(
-            (entry) =>
-                entry is ToolCallEntry && entry.toolCallId == tool.toolCallId,
-          );
-        return SessionReduceResult(
-          state.copyWith(
-            entries: List<TranscriptEntry>.unmodifiable(entries),
-            plan: List<PlanEntry>.unmodifiable(extracted),
-          ),
+      final entries = List<TranscriptEntry>.of(state.entries)
+        ..removeWhere(
+          (entry) =>
+              entry is ToolCallEntry && entry.toolCallId == tool.toolCallId,
         );
-      }
+      return SessionReduceResult(
+        state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(entries),
+          plan: extracted != null
+              ? List<PlanEntry>.unmodifiable(extracted)
+              : state.plan,
+        ),
+      );
     }
 
     final entries = List<TranscriptEntry>.of(
@@ -627,6 +647,96 @@ abstract final class SessionReducer {
     return entries;
   }
 
+  /// Returns `true` for internal plan checklist tool calls (`update_steps`,
+  /// `polyglot_plan: update_plan`, `TodoWrite`) and internal Codex Guardian
+  /// Reviews targeting `polyglot_plan` so they stay out of the transcript.
+  static bool isInternalPlanToolCall(ToolCallStartUpdate tool) {
+    if (_isPlanChecklistTool(tool.name, tool.title)) return true;
+    final raw = tool.rawInput;
+    if (raw is Map<Object?, Object?>) {
+      if (raw['server'] == 'polyglot_plan') return true;
+      final action = raw['action'];
+      if (action is Map<Object?, Object?> &&
+          action['server'] == 'polyglot_plan') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Strictly extracts ordered [PlanEntry] items from a Plan-mode Markdown body
+  /// ONLY when it contains either:
+  /// 1. A fenced ` ```polyglot-steps ` JSON array (`[{"title": ..., "status": ...}]`), or
+  /// 2. An explicit `## Steps` (or `### Steps`) heading containing numbered
+  ///    (`1. ...`) or checklist (`- [ ] ...` / `- [x] ...`) items.
+  ///
+  /// Never guesses steps from arbitrary unstructured prose.
+  static List<PlanEntry>? extractStrictPlanStepsFromMarkdown(String markdown) {
+    // 1. Check for strict fenced ```polyglot-steps JSON block
+    final fenced = RegExp(
+      r'```polyglot-steps\s*\r?\n([\s\S]*?)```',
+      caseSensitive: false,
+    ).firstMatch(markdown);
+    if (fenced != null) {
+      final extracted = _extractPlanEntriesFromInput(fenced.group(1));
+      if (extracted != null && extracted.isNotEmpty) return extracted;
+    }
+
+    // 2. Check for an explicit `## Steps` / `### Steps` section
+    final lines = const LineSplitter().convert(markdown);
+    final headingIdx = lines.indexWhere(
+      (line) => RegExp(
+        r'^\s*#{1,4}\s+steps\s*$',
+        caseSensitive: false,
+      ).hasMatch(line),
+    );
+    if (headingIdx < 0) return null;
+
+    final numberedRe = RegExp(r'^\s*\d+[.)]\s+(.+)$');
+    final checkboxRe = RegExp(r'^\s*[-*]\s+\[([ xX~-])\]\s+(.+)$');
+    final headingRe = RegExp(r'^\s*#{1,6}\s+');
+
+    final entries = <PlanEntry>[];
+    for (var i = headingIdx + 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (headingRe.hasMatch(line)) break;
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        if (entries.isNotEmpty) {
+          // Allow blank lines between numbered items, stop only at non-list prose
+          continue;
+        }
+        continue;
+      }
+      final cb = checkboxRe.firstMatch(line);
+      if (cb != null) {
+        final mark = cb.group(1)!.toLowerCase();
+        final text = cb.group(2)!.trim();
+        if (text.isNotEmpty) {
+          final status = switch (mark) {
+            'x' => 'completed',
+            '~' => 'in_progress',
+            '-' => 'skipped',
+            _ => 'pending',
+          };
+          entries.add(PlanEntry(content: text, status: status));
+        }
+        continue;
+      }
+      final num = numberedRe.firstMatch(line);
+      if (num != null) {
+        final text = num.group(1)!.trim();
+        if (text.isNotEmpty) {
+          entries.add(PlanEntry(content: text, status: 'pending'));
+        }
+        continue;
+      }
+      // Non-list prose line ends the strict Steps section once items started
+      if (entries.isNotEmpty) break;
+    }
+    return entries.isEmpty ? null : List<PlanEntry>.unmodifiable(entries);
+  }
+
   static bool _isPlanChecklistTool(String? name, String? title) {
     const toolNames = <String>{
       'update_steps',
@@ -636,12 +746,19 @@ abstract final class SessionReducer {
       'write_todos',
     };
     final normName = name?.toLowerCase().trim();
-    if (normName != null && toolNames.contains(normName)) return true;
+    if (normName != null &&
+        (toolNames.contains(normName) ||
+            normName.endsWith(':update_plan') ||
+            normName.endsWith('.update_plan'))) {
+      return true;
+    }
     final normTitle = title?.toLowerCase().trim() ?? '';
     for (final candidate in toolNames) {
       if (normTitle == candidate ||
           normTitle == 'run $candidate' ||
-          normTitle.endsWith(' $candidate')) {
+          normTitle.endsWith(' $candidate') ||
+          normTitle.endsWith(':$candidate') ||
+          normTitle.endsWith(': $candidate')) {
         return true;
       }
     }
@@ -656,6 +773,12 @@ abstract final class SessionReducer {
       } catch (_) {
         return null;
       }
+    }
+
+    // Unwrap MCP tool-call envelope `{server, tool, arguments: {steps: [...]}}`
+    if (root is Map<Object?, Object?> &&
+        root['arguments'] is Map<Object?, Object?>) {
+      root = root['arguments'];
     }
 
     Object? rawItems;

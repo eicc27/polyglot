@@ -7,6 +7,7 @@ import 'infra/app_paths.dart';
 import 'infra/json_store.dart';
 import 'infra/log_buffer.dart';
 import 'infra/polyglot_db.dart';
+import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'services/app_settings.dart';
 import 'services/command_registry.dart';
@@ -45,6 +46,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final ProcessRunner _processRunner;
   late final AgentRegistry _agentRegistry;
   late final AgentStateEventBus _eventBus;
+  late final PolyglotPlanMcpServer _planMcpServer;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
 
@@ -95,12 +97,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       logBuffer: _logBuffer,
     );
     _eventBus = AgentStateEventBus();
+    _planMcpServer = PolyglotPlanMcpServer();
     _sessionManager = SessionManager(
       processRunner: _processRunner,
       eventBus: _eventBus,
       logBuffer: _logBuffer,
       database: _database,
       agentRegistry: _agentRegistry,
+      planMcpServer: _planMcpServer,
     );
     _commandRegistry = CommandRegistry();
   }
@@ -109,6 +113,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   void dispose() {
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
+    unawaited(_planMcpServer.close());
     unawaited(_eventBus.dispose());
     _agentRegistry.dispose();
     _workspaceService.dispose();
