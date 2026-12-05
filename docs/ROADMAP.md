@@ -14,20 +14,22 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 | CI / builds | GitHub Actions on Windows + macOS. macOS DMG and Windows zip are produced by CI workflows as downloadable artifacts. |
 | Tracking | This file (checkboxes). No GitHub issues/projects for now. |
 | UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See UI_SPEC.md. |
+| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; pure-Dart `packages/acp`. |
+| Remote control | M1: experiment with agy's built-in remote-control on ACP sessions. M6: Polyglot-native remote for all agents. |
 | Plugins | Start at M5. Only the internal agent-state event bus is built early (M1). |
 
 ## Principles
 1. **Agent-agnostic:** standard ACP only; agent-specific `_meta` extras are optional.
 2. **Native & fast:** startup < 1 s, ~0% idle CPU, smooth long transcripts.
 3. **User in control:** every edit and command is visible and approvable.
-4. **Reviewable code:** small files, plain Dart, tests per feature, one branch per feature.
+4. **Reviewable code:** small files, plain Dart, tests only for stable contracts ([ADR 0004](adr/0004-testing-policy.md)), one branch per feature.
 5. **Plugins are add-ons:** the core never depends on a plugin.
 
 ## M0: Foundations
 - [ ] CI (GitHub Actions): `flutter analyze`, `flutter test`, `flutter build` on Windows + macOS
 - [ ] Stricter lints in `analysis_options.yaml` (`strict-casts`, `strict-raw-types`, `strict-inference`)
-- [ ] `docs/architecture.md` + ADRs (`docs/adr/0001-flutter-godot.md`, `0002-acp-only.md`)
-- [ ] Contribution notes for future me (branch per feature, conventional commits)
+- [x] `docs/architecture.md` + ADRs (`docs/adr/0001-flutter-host-godot-pets.md`, `0002-acp-only.md`, `0003-layering-and-state.md`, `0004-testing-policy.md`)
+- [x] Contribution notes for future me (branch per feature, conventional commits)
 - [ ] Enable Windows Developer Mode (user action; needed for native Flutter plugins)
 
 **Done when:** CI is green on Windows + macOS.
@@ -43,7 +45,8 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 - [ ] Basic ⌘K / Ctrl+K command palette + default shortcuts
 - [ ] Log tab (agent stderr / protocol)
 - [ ] Settings: agent executable path, default workspace, accent color
-- [ ] Engineering: typed ACP layer + fake-agent tests; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
+- [ ] Engineering: typed ACP layer in `packages/acp` with fixture tests from recorded agent traffic; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
+- [ ] Spike: agy `remote-control` with ACP sessions (do sessions appear on antigravity.google.com? do phone turns reach Polyglot?); add a settings toggle if usable
 
 **Done when:** a full day of real work with agy is comfortable.
 
@@ -91,6 +94,13 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 - [ ] Plugin manager UI (enable/disable, settings)
 - [ ] Later: scripted/sandboxed plugins
 
+## M6: Remote (v1.x)
+Polyglot-native remote control for **all** agents (can be scheduled before M5 if needed).
+- [ ] Small phone-friendly web companion (PWA) served by Polyglot, reachable only over a private network (e.g. Tailscale) with a pairing code
+- [ ] Mirror sessions, stream transcripts, answer approval prompts, send prompts
+- [ ] Push/OS notifications for approvals and finished turns
+- [ ] Built on the session layer + command registry (no UI coupling)
+
 ## Out of scope
 Hosting models, being a full code editor, mobile/web builds, cloud sync, public distribution.
 
@@ -102,4 +112,5 @@ Hosting models, being a full code editor, mobile/web builds, cloud sync, public 
 | Long transcripts slow | Virtualized list, incremental markdown, perf tests |
 | macOS GUI apps lack shell PATH | Auto-detect agent paths + settings override |
 | Native plugin packages need Windows Developer Mode | User enables it once (M0) |
+| Remote control exposure | Private network only, pairing code, no public endpoints |
 | Flaky network (CN) | Mirrors, clear error messages |
