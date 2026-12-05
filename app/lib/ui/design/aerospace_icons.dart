@@ -255,10 +255,17 @@ ApprovalModeKind approvalModeKindForId(String? modeId) {
   if (lower == 'plan' || lower.contains('plan')) {
     return ApprovalModeKind.plan;
   }
-  if (lower == 'auto' || lower.contains('yolo') || lower.contains('bypass')) {
+  if (lower == 'auto' ||
+      lower.contains('auto') ||
+      lower.contains('full') ||
+      lower.contains('yolo') ||
+      lower.contains('bypass')) {
     return ApprovalModeKind.auto;
   }
-  if (lower.contains('accept') || lower.contains('edit')) {
+  if (lower.contains('accept') ||
+      lower.contains('edit') ||
+      lower.contains('workspace') ||
+      lower == 'agent') {
     return ApprovalModeKind.acceptEdits;
   }
   return ApprovalModeKind.ask;

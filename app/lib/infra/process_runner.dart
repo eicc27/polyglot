@@ -79,7 +79,7 @@ final class IoProcessRunner implements ProcessRunner {
       environment: environment,
       runInShell: needsShell,
     );
-    return _IoManagedProcess(process);
+    return _IoManagedProcess(process, startedViaShell: needsShell);
   }
 
   @override
@@ -167,25 +167,31 @@ final class IoProcessRunner implements ProcessRunner {
 
   Future<String?> _resolveCandidateFile(String candidate) async {
     final normalized = p.normalize(candidate);
-    if (await File(normalized).exists()) {
-      return normalized;
-    }
     if (Platform.isWindows && p.extension(normalized).isEmpty) {
-      for (final ext in const ['.exe', '.cmd', '.bat']) {
+      // On Windows, PATHEXT executables (.exe/.cmd/.bat/.com) MUST take
+      // priority over extensionless POSIX shell shims (e.g., `nodejs/npx`
+      // alongside `nodejs/npx.cmd`), which fail Win32 CreateProcess with
+      // "%1 is not a valid Win32 application".
+      for (final ext in const ['.exe', '.cmd', '.bat', '.com']) {
         final withExt = '$normalized$ext';
         if (await File(withExt).exists()) {
           return withExt;
         }
       }
+      return null;
+    }
+    if (await File(normalized).exists()) {
+      return normalized;
     }
     return null;
   }
 }
 
 final class _IoManagedProcess implements ManagedProcess {
-  _IoManagedProcess(this._process);
+  _IoManagedProcess(this._process, {this.startedViaShell = false});
 
   final Process _process;
+  final bool startedViaShell;
 
   @override
   int get pid => _process.pid;
@@ -203,6 +209,15 @@ final class _IoManagedProcess implements ManagedProcess {
   Future<int> get exitCode => _process.exitCode;
 
   @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) =>
-      _process.kill(signal);
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    if (Platform.isWindows && startedViaShell) {
+      // Kill the full process tree so cmd.exe wrappers (.cmd/.bat) don't leave
+      // child node/agent processes orphaned in the background.
+      unawaited(
+        Process.run('taskkill', ['/PID', '${_process.pid}', '/T', '/F'])
+            .catchError((_) => ProcessResult(0, 1, '', '')),
+      );
+    }
+    return _process.kill(signal);
+  }
 }
