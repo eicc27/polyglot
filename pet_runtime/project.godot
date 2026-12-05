@@ -1,0 +1,13 @@
+; Engine configuration file.
+; Minimal Godot 4.x project skeleton for the Polyglot pet runtime.
+
+config_version=5
+
+[application]
+
+config/name="Polyglot Pet Runtime"
+config/features=PackedStringArray("4.7", "Forward Plus")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"

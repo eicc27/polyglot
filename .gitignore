@@ -1,0 +1,6 @@
+# Godot local cache
+pet_runtime/.godot/
+
+# OS files
+.DS_Store
+Thumbs.db
