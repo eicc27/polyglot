@@ -670,7 +670,7 @@ void main() {
         expect(find.text('Test handshake'), findsOneWidget);
         await _captureIfRequested(tester, customKey, '06_light_custom_acp.png');
 
-        // 07 Fork & Review collapsed (1-click progressive disclosure)
+        // 07 Fork & Review collapsed (1-click progressive disclosure + editable prompt)
         final forkKey = GlobalKey();
         await tester.pumpWidget(
           RepaintBoundary(
@@ -687,6 +687,7 @@ void main() {
                     agentRegistry: registry,
                     settingsService: settings,
                     sourceAgentId: 'agy',
+                    sourceTitle: 'Refactor unified ACP adapter',
                     diffCount: 3,
                   ),
                 ),
@@ -696,6 +697,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Fork & Review'), findsOneWidget);
+        expect(find.text('REVIEW PROMPT'), findsOneWidget);
         expect(find.text('Options'), findsOneWidget);
         await _captureIfRequested(
           tester,
@@ -703,16 +705,30 @@ void main() {
           '07_dark_fork_review_collapsed.png',
         );
 
-        // 08 Fork & Review expanded
-        await tester.tap(find.text('Options'));
+        // 08 Fork & Review with expanded structured Model list & Effort + customized prompt
+        await tester.tap(find.text('6.2 Astra'));
         await tester.pumpAndSettle();
-        expect(find.text('Condensed turn summary'), findsOneWidget);
-        expect(find.text('Workspace diffs (3)'), findsOneWidget);
+        expect(find.text('MODEL'), findsOneWidget);
+        expect(find.text('EFFORT'), findsOneWidget);
+        await tester.enterText(
+          find.byType(TextField),
+          'Focus on Windows path handling, SQLite WAL locking, and edge cases.',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Save as default'), findsOneWidget);
+        expect(find.text('Reset'), findsOneWidget);
         await _captureIfRequested(
           tester,
           forkKey,
           '08_dark_fork_review_expanded.png',
         );
+
+        // Collapse picker & expand Options to verify context checkboxes too
+        await tester.tap(find.text('6.2 Astra').first);
+        await tester.tap(find.text('Options'));
+        await tester.pumpAndSettle();
+        expect(find.text('Condensed turn summary'), findsOneWidget);
+        expect(find.text('Workspace diffs (3)'), findsOneWidget);
       },
     );
   });

@@ -899,6 +899,7 @@ final class SessionManager extends ChangeNotifier {
     String? modelId,
     String? thoughtLevel,
     String? modeId,
+    String? customPrompt,
     bool includeSummary = true,
     bool includeDiffs = true,
     bool includeTerminalOutput = false,
@@ -925,8 +926,11 @@ final class SessionManager extends ChangeNotifier {
       includeDiffs: includeDiffs,
       includeTerminalOutput: includeTerminalOutput,
     );
+    final trimmedPrompt = customPrompt?.trim();
     final userVisiblePrompt =
-        'Review the work from "$baseTitle" for correctness, edge cases, regressions, and architectural clarity.';
+        (trimmedPrompt != null && trimmedPrompt.isNotEmpty)
+        ? trimmedPrompt
+        : 'Review the work from "$baseTitle" for correctness, edge cases, regressions, and architectural clarity.';
 
     unawaited(
       reviewController.sendPrompt(

@@ -43,6 +43,7 @@ final class AppSettings {
     this.preferredReviewIncludeSummary = true,
     this.preferredReviewIncludeDiffs = true,
     this.preferredReviewIncludeTerminal = false,
+    this.preferredReviewPrompt,
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -91,6 +92,7 @@ final class AppSettings {
     final revSummary = json['preferredReviewIncludeSummary'];
     final revDiffs = json['preferredReviewIncludeDiffs'];
     final revTerm = json['preferredReviewIncludeTerminal'];
+    final revPrompt = json['preferredReviewPrompt'];
 
     return AppSettings(
       agentExecutablePaths: Map<String, String>.unmodifiable(execPaths),
@@ -143,6 +145,10 @@ final class AppSettings {
       preferredReviewIncludeSummary: revSummary is bool ? revSummary : true,
       preferredReviewIncludeDiffs: revDiffs is bool ? revDiffs : true,
       preferredReviewIncludeTerminal: revTerm is bool ? revTerm : false,
+      preferredReviewPrompt:
+          revPrompt is String && revPrompt.trim().isNotEmpty
+          ? revPrompt.trim()
+          : null,
     );
   }
 
@@ -200,6 +206,7 @@ final class AppSettings {
   final bool preferredReviewIncludeSummary;
   final bool preferredReviewIncludeDiffs;
   final bool preferredReviewIncludeTerminal;
+  final String? preferredReviewPrompt;
 
   /// Returns the configured executable path override for [agentId], if any.
   String? executableOverrideFor(String agentId) =>
@@ -229,6 +236,8 @@ final class AppSettings {
     bool? preferredReviewIncludeSummary,
     bool? preferredReviewIncludeDiffs,
     bool? preferredReviewIncludeTerminal,
+    String? preferredReviewPrompt,
+    bool clearPreferredReviewPrompt = false,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -261,6 +270,9 @@ final class AppSettings {
         preferredReviewIncludeDiffs ?? this.preferredReviewIncludeDiffs,
     preferredReviewIncludeTerminal:
         preferredReviewIncludeTerminal ?? this.preferredReviewIncludeTerminal,
+    preferredReviewPrompt: clearPreferredReviewPrompt
+        ? null
+        : (preferredReviewPrompt ?? this.preferredReviewPrompt),
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -286,6 +298,7 @@ final class AppSettings {
     'preferredReviewIncludeSummary': preferredReviewIncludeSummary,
     'preferredReviewIncludeDiffs': preferredReviewIncludeDiffs,
     'preferredReviewIncludeTerminal': preferredReviewIncludeTerminal,
+    'preferredReviewPrompt': ?preferredReviewPrompt,
   };
 }
 
@@ -413,6 +426,8 @@ final class SettingsService extends ChangeNotifier {
     bool? includeSummary,
     bool? includeDiffs,
     bool? includeTerminal,
+    String? promptTemplate,
+    bool clearPromptTemplate = false,
   }) => update(
     (current) => current.copyWith(
       preferredReviewAgentId: agentId ?? current.preferredReviewAgentId,
@@ -426,6 +441,8 @@ final class SettingsService extends ChangeNotifier {
           includeDiffs ?? current.preferredReviewIncludeDiffs,
       preferredReviewIncludeTerminal:
           includeTerminal ?? current.preferredReviewIncludeTerminal,
+      preferredReviewPrompt: promptTemplate,
+      clearPreferredReviewPrompt: clearPromptTemplate,
     ),
   );
 }

@@ -490,13 +490,14 @@ void main() {
         expect(codexReply.agentId, equals('codex'));
         expect(codexReply.text, equals('Reply from Codex'));
 
-        // 1-click Fork & Review spawns a linked child session
+        // 1-click Fork & Review spawns a linked child session with custom prompt
         final forked = await manager.forkForReview(
           source: session,
           reviewerProfile: AgentPresets.codex(),
           modelId: '6.2-astra',
           thoughtLevel: 'xhigh',
           modeId: 'read-only',
+          customPrompt: 'Audit SQLite locking and Windows .cmd resolution.',
         );
         await Future<void>.delayed(const Duration(milliseconds: 50));
 
@@ -505,6 +506,10 @@ void main() {
         expect(
           runner.recordedPrompts.last,
           contains('<polyglot_review_handoff>'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Audit SQLite locking and Windows .cmd resolution.'),
         );
 
         await manager.closeAll();

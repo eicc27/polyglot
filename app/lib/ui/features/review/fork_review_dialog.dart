@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_adapter.dart';
@@ -18,6 +20,7 @@ final class ForkReviewRequest {
     required this.modelId,
     required this.thoughtLevel,
     required this.modeId,
+    required this.prompt,
     required this.includeSummary,
     required this.includeDiffs,
     required this.includeTerminal,
@@ -28,6 +31,7 @@ final class ForkReviewRequest {
   final String? modelId;
   final String? thoughtLevel;
   final String? modeId;
+  final String prompt;
   final bool includeSummary;
   final bool includeDiffs;
   final bool includeTerminal;
@@ -35,10 +39,12 @@ final class ForkReviewRequest {
 }
 
 /// Compact 1-click `Fork & Review` dialog (`03E` spec) with:
-/// - Automatically remembered default reviewer provider + model + effort + options
+/// - Remembered default reviewer provider + model + effort + options
+/// - Clean structured scrollable model list (zero tag-cloud clustering) &
+///   separated lunar effort control
+/// - Editable review prompt pre-populated with a sensible default (and optional
+///   1-click `Save default` / `Reset`)
 /// - Progressive disclosure: `▸ Options` collapsed by default for instant launch
-/// - Expanding `▾ Options` exposes Provider/Model/Effort/Mode & context checkboxes
-/// - Calm tonal surfaces (zero nested border spam) + unified stroke chevrons
 final class ForkReviewDialog extends StatefulWidget {
   const ForkReviewDialog({
     super.key,
@@ -46,12 +52,19 @@ final class ForkReviewDialog extends StatefulWidget {
     required this.settingsService,
     required this.sourceAgentId,
     required this.diffCount,
+    this.sourceTitle = 'Session',
   });
 
   final AgentRegistry agentRegistry;
   final SettingsService settingsService;
   final String sourceAgentId;
+  final String sourceTitle;
   final int diffCount;
+
+  static String buildDefaultPrompt(String sourceTitle) {
+    final title = sourceTitle.trim().isEmpty ? 'Session' : sourceTitle.trim();
+    return 'Review the work from "$title" for correctness, edge cases, regressions, and architectural clarity.';
+  }
 
   static Future<ForkReviewRequest?> show(
     BuildContext context, {
@@ -59,6 +72,7 @@ final class ForkReviewDialog extends StatefulWidget {
     required SettingsService settingsService,
     required String sourceAgentId,
     required int diffCount,
+    String sourceTitle = 'Session',
   }) => showGeneralDialog<ForkReviewRequest>(
     context: context,
     barrierDismissible: true,
@@ -69,6 +83,7 @@ final class ForkReviewDialog extends StatefulWidget {
       agentRegistry: agentRegistry,
       settingsService: settingsService,
       sourceAgentId: sourceAgentId,
+      sourceTitle: sourceTitle,
       diffCount: diffCount,
     ),
     transitionBuilder: (_, animation, _, child) {
@@ -101,6 +116,23 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
   bool _optionsExpanded = false;
   bool _pickerExpanded = false;
 
+  late final TextEditingController _promptController;
+  final FocusNode _promptFocusNode = FocusNode();
+  bool _promptFocused = false;
+  bool _savedPromptToast = false;
+
+  String get _builtInDefaultPrompt =>
+      ForkReviewDialog.buildDefaultPrompt(widget.sourceTitle);
+
+  String get _effectiveDefaultPrompt {
+    final saved = widget.settingsService.settings.preferredReviewPrompt;
+    if (saved == null || saved.trim().isEmpty) return _builtInDefaultPrompt;
+    final title = widget.sourceTitle.trim().isEmpty
+        ? 'Session'
+        : widget.sourceTitle.trim();
+    return saved.replaceAll('{title}', title);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -126,6 +158,33 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
       preferredModel: s.preferredReviewModelId,
       preferredEffort: s.preferredReviewThoughtLevel,
     );
+
+    _promptController = TextEditingController(text: _effectiveDefaultPrompt)
+      ..addListener(_onPromptChanged);
+    _promptFocusNode.addListener(_onPromptFocusChanged);
+  }
+
+  @override
+  void dispose() {
+    _promptController
+      ..removeListener(_onPromptChanged)
+      ..dispose();
+    _promptFocusNode
+      ..removeListener(_onPromptFocusChanged)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _onPromptChanged() {
+    if (mounted) {
+      setState(() => _savedPromptToast = false);
+    }
+  }
+
+  void _onPromptFocusChanged() {
+    if (mounted && _promptFocused != _promptFocusNode.hasFocus) {
+      setState(() => _promptFocused = _promptFocusNode.hasFocus);
+    }
   }
 
   void _syncModelAndEffortForAgent({
@@ -170,14 +229,45 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
     );
   }
 
+  Future<void> _saveCurrentPromptAsDefault() async {
+    final text = _promptController.text.trim();
+    if (text.isEmpty || text == _builtInDefaultPrompt) {
+      await widget.settingsService.saveReviewPreferences(
+        clearPromptTemplate: true,
+      );
+    } else {
+      // Preserve `{title}` placeholder if the current session title appears verbatim
+      final title = widget.sourceTitle.trim();
+      final template = (title.isNotEmpty && text.contains('"$title"'))
+          ? text.replaceAll('"$title"', '"{title}"')
+          : text;
+      await widget.settingsService.saveReviewPreferences(
+        promptTemplate: template,
+      );
+    }
+    if (mounted) setState(() => _savedPromptToast = true);
+  }
+
+  void _resetPromptToDefault() {
+    _promptController.text = _builtInDefaultPrompt;
+    _promptController.selection = TextSelection.collapsed(
+      offset: _promptController.text.length,
+    );
+    unawaited(
+      widget.settingsService.saveReviewPreferences(clearPromptTemplate: true),
+    );
+  }
+
   void _submit({bool switchInThread = false}) {
     _savePrefs();
+    final trimmed = _promptController.text.trim();
     Navigator.of(context).pop(
       ForkReviewRequest(
         agentId: _agentId,
         modelId: _modelId,
         thoughtLevel: _thoughtLevel,
         modeId: _modeId,
+        prompt: trimmed.isNotEmpty ? trimmed : _builtInDefaultPrompt,
         includeSummary: _includeSummary,
         includeDiffs: _includeDiffs,
         includeTerminal: _includeTerminal,
@@ -212,13 +302,17 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
       summaryParts.add('${widget.diffCount} diffs');
     }
 
+    final currentPrompt = _promptController.text.trim();
+    final isModifiedFromSaved = currentPrompt != _effectiveDefaultPrompt.trim();
+    final isDifferentFromBuiltIn = currentPrompt != _builtInDefaultPrompt.trim();
+
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       shadowColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
+        constraints: const BoxConstraints(maxWidth: 492, maxHeight: 680),
         child: Container(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
           decoration: BoxDecoration(
@@ -238,79 +332,85 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
               ),
             ],
           ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Header
-                Row(
-                  children: [
-                    Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: colors.bgElevated,
-                        borderRadius: BorderRadius.circular(7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Pinned Header
+              Row(
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: colors.bgElevated,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Center(
+                      child: ForkBranchGlyph(
+                        color: colors.textPrimary,
+                        size: 14,
                       ),
-                      child: Center(
-                        child: ForkBranchGlyph(
-                          color: colors.textPrimary,
-                          size: 14,
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Text(
+                    'Fork & Review',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 13.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgElevated,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      'Saved default',
+                      style: PolyglotTypography.mono(
+                        colors.textMuted,
+                        size: 10,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => Navigator.of(context).pop(),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          PolyglotIcons.close,
+                          size: 15,
+                          color: colors.textMuted,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 9),
-                    Text(
-                      'Fork & Review',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 13.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgElevated,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        'Saved default',
-                        style: PolyglotTypography.mono(
-                          colors.textMuted,
-                          size: 9.5,
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () => Navigator.of(context).pop(),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Icon(
-                            PolyglotIcons.close,
-                            size: 15,
-                            color: colors.textMuted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
 
-                // Single clean unified reviewer model trigger (pre-populated!)
+              // Scrollable body (so header & Start Review footer never clip)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+
+                // Reviewer summary bar — click to expand structured Provider/Model/Effort picker
                 MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
                     onTap: () =>
                         setState(() => _pickerExpanded = !_pickerExpanded),
                     child: Container(
@@ -412,18 +512,109 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
                   ),
                 ),
 
-                // Inline Provider + Specific Model + Effort chooser (progressive!)
+                // Inline structured Provider + Scrollable Model List + Effort chooser
                 if (_pickerExpanded) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   _buildProviderModelPicker(colors, modelOpt, effOpt),
                 ],
+                const SizedBox(height: 12),
+
+                // Editable Review Prompt (pre-filled with default, customizable in 1 click)
+                Row(
+                  children: [
+                    Text(
+                      'REVIEW PROMPT',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 10,
+                        weight: FontWeight.w600,
+                      ).copyWith(letterSpacing: 0.65),
+                    ),
+                    const Spacer(),
+                    if (_savedPromptToast)
+                      Text(
+                        'Saved as default',
+                        style: PolyglotTypography.uiLabel(
+                          colors.statusOk,
+                          size: 10.5,
+                          weight: FontWeight.w500,
+                        ),
+                      )
+                    else ...[
+                      if (isModifiedFromSaved && currentPrompt.isNotEmpty) ...[
+                        _TinyInlineAction(
+                          label: 'Save as default',
+                          accented: true,
+                          onTap: () => unawaited(_saveCurrentPromptAsDefault()),
+                        ),
+                        if (isDifferentFromBuiltIn) const SizedBox(width: 10),
+                      ],
+                      if (isDifferentFromBuiltIn)
+                        _TinyInlineAction(
+                          label: 'Reset',
+                          onTap: _resetPromptToDefault,
+                        ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Focus(
+                  onKeyEvent: (_, event) {
+                    if (event is KeyDownEvent &&
+                        event.logicalKey == LogicalKeyboardKey.enter) {
+                      final primary = Platform.isMacOS
+                          ? HardwareKeyboard.instance.isMetaPressed
+                          : HardwareKeyboard.instance.isControlPressed;
+                      if (primary) {
+                        _submit();
+                        return KeyEventResult.handled;
+                      }
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: AnimatedContainer(
+                    duration: PolyglotMotion.fast(context),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgCanvas.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: _promptFocused
+                            ? colors.accentPrimary.withValues(alpha: 0.5)
+                            : Colors.transparent,
+                      ),
+                    ),
+                    child: TextField(
+                      controller: _promptController,
+                      focusNode: _promptFocusNode,
+                      minLines: 2,
+                      maxLines: 4,
+                      style: PolyglotTypography.body(
+                        colors.textPrimary,
+                        size: 12.5,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        border: InputBorder.none,
+                        contentPadding: EdgeInsets.zero,
+                        hintText: 'Customize review instructions…',
+                        hintStyle: PolyglotTypography.body(
+                          colors.textMuted,
+                          size: 12.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 10),
 
                 // Progressive Disclosure Options Row (collapsed by default!)
                 MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
                     onTap: () =>
                         setState(() => _optionsExpanded = !_optionsExpanded),
                     child: Container(
@@ -473,59 +664,62 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
                   const SizedBox(height: 10),
                   _buildExpandedOptions(colors, modeOpt),
                 ],
+                    ],
+                  ),
+                ),
+              ),
 
-                const SizedBox(height: 14),
-                // Footer — instant 1-click launch!
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () => _submit(switchInThread: true),
-                          child: Text(
-                            'Switch in thread instead',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.uiLabel(
-                              colors.textMuted,
-                              size: 11.5,
-                              weight: FontWeight.w400,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    MouseRegion(
+              const SizedBox(height: 14),
+              // Pinned Footer — instant 1-click launch!
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Flexible(
+                    child: MouseRegion(
                       cursor: SystemMouseCursors.click,
                       child: GestureDetector(
-                        onTap: () => _submit(switchInThread: false),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 15,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.accentPrimary,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            'Start Review →',
-                            style: PolyglotTypography.uiLabel(
-                              colors.accentOnPrimary,
-                              size: 12,
-                              weight: FontWeight.w600,
-                            ),
+                        onTap: () => _submit(switchInThread: true),
+                        child: Text(
+                          'Switch in thread instead',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11.5,
+                            weight: FontWeight.w400,
                           ),
                         ),
                       ),
                     ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                  const SizedBox(width: 12),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => _submit(switchInThread: false),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 15,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.accentPrimary,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          'Start Review →',
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentOnPrimary,
+                            size: 12,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -610,45 +804,115 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
             ],
           ),
         ),
+
+        // Clean structured scrollable model list (no dense tag-cloud pill wall!)
         if (modelOpt != null && modelOpt.options.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final choice in modelOpt.options)
-                _SelectablePill(
-                  label: choice.name,
-                  selected: choice.value == _modelId,
-                  onTap: () {
-                    setState(() => _modelId = choice.value);
-                    _savePrefs();
-                  },
-                ),
-            ],
+          const SizedBox(height: 12),
+          Text(
+            'MODEL',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 10,
+              weight: FontWeight.w600,
+            ).copyWith(letterSpacing: 0.65),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            constraints: const BoxConstraints(maxHeight: 148),
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: colors.bgCanvas,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final choice in modelOpt.options)
+                    _ModelListRow(
+                      label: choice.name,
+                      selected: choice.value == _modelId,
+                      onTap: () {
+                        setState(() => _modelId = choice.value);
+                        _savePrefs();
+                      },
+                    ),
+                ],
+              ),
+            ),
           ),
         ],
+
+        // Separated Effort selector
         if (effOpt != null && effOpt.options.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final choice in effOpt.options)
-                _SelectablePill(
-                  label: choice.name,
-                  leading: LunarPhaseIcon(
-                    phase: lunarPhaseForOption(effOpt.options, choice.value),
-                    size: 12,
-                  ),
-                  selected: choice.value == _thoughtLevel,
-                  onTap: () {
-                    setState(() => _thoughtLevel = choice.value);
-                    _savePrefs();
-                  },
-                ),
-            ],
+          const SizedBox(height: 12),
+          Text(
+            'EFFORT',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 10,
+              weight: FontWeight.w600,
+            ).copyWith(letterSpacing: 0.65),
           ),
+          const SizedBox(height: 6),
+          if (effOpt.options.length <= 4)
+            Container(
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: colors.bgCanvas,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Row(
+                children: [
+                  for (final choice in effOpt.options)
+                    Expanded(
+                      child: _EffortSegmentButton(
+                        label: choice.name,
+                        phase: lunarPhaseForOption(
+                          effOpt.options,
+                          choice.value,
+                        ),
+                        selected: choice.value == _thoughtLevel,
+                        onTap: () {
+                          setState(() => _thoughtLevel = choice.value);
+                          _savePrefs();
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: colors.bgCanvas,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  for (final choice in effOpt.options)
+                    _SelectablePill(
+                      label: choice.name,
+                      leading: LunarPhaseIcon(
+                        phase: lunarPhaseForOption(
+                          effOpt.options,
+                          choice.value,
+                        ),
+                        size: 12,
+                      ),
+                      selected: choice.value == _thoughtLevel,
+                      onTap: () {
+                        setState(() => _thoughtLevel = choice.value);
+                        _savePrefs();
+                      },
+                    ),
+                ],
+              ),
+            ),
         ],
       ],
     );
@@ -718,6 +982,186 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
   }
 }
 
+final class _ModelListRow extends StatefulWidget {
+  const _ModelListRow({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_ModelListRow> createState() => _ModelListRowState();
+}
+
+final class _ModelListRowState extends State<_ModelListRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? colors.bgElevated
+                : _hovered
+                ? colors.bgElevated.withValues(alpha: 0.55)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6.5),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    widget.selected
+                        ? colors.textPrimary
+                        : _hovered
+                        ? colors.textPrimary
+                        : colors.textSecondary,
+                    size: 12,
+                    weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+              if (widget.selected) ...[
+                const SizedBox(width: 8),
+                Icon(PolyglotIcons.check, size: 14, color: colors.accentPrimary),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _EffortSegmentButton extends StatefulWidget {
+  const _EffortSegmentButton({
+    required this.label,
+    required this.phase,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final double phase;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_EffortSegmentButton> createState() => _EffortSegmentButtonState();
+}
+
+final class _EffortSegmentButtonState extends State<_EffortSegmentButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? colors.bgElevated
+                : _hovered
+                ? colors.bgElevated.withValues(alpha: 0.45)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6.5),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              LunarPhaseIcon(phase: widget.phase, size: 12),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    widget.selected ? colors.textPrimary : colors.textSecondary,
+                    size: 11.5,
+                    weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _TinyInlineAction extends StatefulWidget {
+  const _TinyInlineAction({
+    required this.label,
+    required this.onTap,
+    this.accented = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool accented;
+
+  @override
+  State<_TinyInlineAction> createState() => _TinyInlineActionState();
+}
+
+final class _TinyInlineActionState extends State<_TinyInlineAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Text(
+          widget.label,
+          style: PolyglotTypography.uiLabel(
+            widget.accented
+                ? colors.accentPrimary
+                : _hovered
+                ? colors.textPrimary
+                : colors.textMuted,
+            size: 10.5,
+            weight: widget.accented ? FontWeight.w500 : FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 final class _SelectablePill extends StatelessWidget {
   const _SelectablePill({
     required this.label,
@@ -741,8 +1185,8 @@ final class _SelectablePill extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           decoration: BoxDecoration(
-            color: selected ? colors.bgAccentSubtle : colors.bgElevated,
-            borderRadius: BorderRadius.circular(7),
+            color: selected ? colors.bgElevated : Colors.transparent,
+            borderRadius: BorderRadius.circular(6.5),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -751,7 +1195,7 @@ final class _SelectablePill extends StatelessWidget {
               Text(
                 label,
                 style: PolyglotTypography.uiLabel(
-                  selected ? colors.accentPrimary : colors.textSecondary,
+                  selected ? colors.textPrimary : colors.textSecondary,
                   size: 11.5,
                   weight: selected ? FontWeight.w600 : FontWeight.w400,
                 ),
@@ -794,27 +1238,26 @@ final class _CheckRow extends StatelessWidget {
                 border: checked
                     ? null
                     : Border.all(
-                        color: colors.textMuted.withValues(alpha: 0.6),
-                        width: 1.3,
+                        color: colors.textMuted.withValues(alpha: 0.55),
                       ),
               ),
               child: checked
-                  ? const Center(
-                      child: Icon(
-                        Icons.check_rounded,
-                        size: 11,
-                        color: Colors.white,
-                      ),
+                  ? const Icon(
+                      PolyglotIcons.check,
+                      size: 11,
+                      color: Colors.white,
                     )
                   : null,
             ),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: PolyglotTypography.uiLabel(
-                checked ? colors.textPrimary : colors.textMuted,
-                size: 11.5,
-                weight: FontWeight.w400,
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                label,
+                style: PolyglotTypography.uiLabel(
+                  checked ? colors.textPrimary : colors.textMuted,
+                  size: 12,
+                  weight: FontWeight.w400,
+                ),
               ),
             ),
           ],

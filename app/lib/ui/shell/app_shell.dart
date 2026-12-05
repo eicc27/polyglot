@@ -581,6 +581,7 @@ final class _AppShellState extends State<AppShell> {
       agentRegistry: widget.agentRegistry,
       settingsService: widget.settingsService,
       sourceAgentId: session.profile.id,
+      sourceTitle: session.state.title ?? 'Session',
       diffCount: session.state.allDiffs.length,
     );
     if (request == null || !mounted) return;
@@ -598,6 +599,10 @@ final class _AppShellState extends State<AppShell> {
         executableOverride: override,
         cachedCapabilities: widget.agentRegistry.capabilitiesFor(adapter.id),
       );
+      if (request.prompt.isNotEmpty) {
+        _composerController.text = request.prompt;
+        _composerFocusNode.requestFocus();
+      }
       return;
     }
 
@@ -608,6 +613,7 @@ final class _AppShellState extends State<AppShell> {
       modelId: request.modelId,
       thoughtLevel: request.thoughtLevel,
       modeId: request.modeId,
+      customPrompt: request.prompt,
       includeSummary: request.includeSummary,
       includeDiffs: request.includeDiffs,
       includeTerminalOutput: request.includeTerminal,
