@@ -1,0 +1,410 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+
+/// Aerospace-grounded selectable accent color preset.
+final class AccentPreset {
+  const AccentPreset({
+    required this.id,
+    required this.name,
+    required this.reference,
+    required this.darkColor,
+    required this.lightColor,
+    required this.darkSubtle,
+    required this.lightSubtle,
+  });
+
+  final String id;
+  final String name;
+  final String reference;
+  final Color darkColor;
+  final Color lightColor;
+  final Color darkSubtle;
+  final Color lightSubtle;
+
+  /// All built-in M1 aerospace accent presets (NASA / Kapton / Roscosmos).
+  static const List<AccentPreset> all = [
+    AccentPreset(
+      id: 'supernova',
+      name: 'Supernova',
+      reference: 'NASA PMS 185 · International Orange',
+      darkColor: Color(0xFFF05A28),
+      lightColor: Color(0xFFDF4619),
+      darkSubtle: Color(0xFF2C1914),
+      lightSubtle: Color(0xFFFCEAE3),
+    ),
+    AccentPreset(
+      id: 'kapton',
+      name: 'Kapton Gold',
+      reference: 'Spacecraft MLI thermal foil · Artemis ochre',
+      darkColor: Color(0xFFD9A45B),
+      lightColor: Color(0xFFB58030),
+      darkSubtle: Color(0xFF2B2214),
+      lightSubtle: Color(0xFFFAF0DE),
+    ),
+    AccentPreset(
+      id: 'orbit',
+      name: 'NASA Orbit',
+      reference: 'NASA Pantone 286 · NASAWDS Blue',
+      darkColor: Color(0xFF4B8BF5),
+      lightColor: Color(0xFF0B3D91),
+      darkSubtle: Color(0xFF14213B),
+      lightSubtle: Color(0xFFE5EEFC),
+    ),
+    AccentPreset(
+      id: 'soyuz',
+      name: 'Soyuz Teal',
+      reference: 'Roscosmos Soyuz anti-fatigue cockpit turquoise',
+      darkColor: Color(0xFF3B9E8C),
+      lightColor: Color(0xFF2A6F68),
+      darkSubtle: Color(0xFF112824),
+      lightSubtle: Color(0xFFDFEFEA),
+    ),
+    AccentPreset(
+      id: 'roscosmos',
+      name: 'Roscosmos Red',
+      reference: 'Roscosmos insignia crimson',
+      darkColor: Color(0xFFED3B52),
+      lightColor: Color(0xFFD91E3C),
+      darkSubtle: Color(0xFF2E141B),
+      lightSubtle: Color(0xFFFDE8EC),
+    ),
+  ];
+
+  static AccentPreset byId(String id) {
+    for (final preset in all) {
+      if (preset.id == id) return preset;
+    }
+    return all.first;
+  }
+}
+
+/// Semantic color tokens for Polyglot's Dark ("Deep Field") and Light ("Flight Manual") themes.
+final class PolyglotColors extends ThemeExtension<PolyglotColors> {
+  const PolyglotColors({
+    required this.bgCanvas,
+    required this.bgSubtle,
+    required this.bgElevated,
+    required this.bgHover,
+    required this.bgUserCard,
+    required this.bgAccentSubtle,
+    required this.borderSubtle,
+    required this.borderStrong,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.textMuted,
+    required this.accentPrimary,
+    required this.accentSecondary,
+    required this.accentOnPrimary,
+    required this.statusOk,
+    required this.statusOkSubtle,
+    required this.statusDanger,
+  });
+
+  factory PolyglotColors.dark(AccentPreset accent) => PolyglotColors(
+    bgCanvas: const Color(0xFF0B0D14),
+    bgSubtle: const Color(0xFF111520),
+    bgElevated: const Color(0xFF171C2A),
+    bgHover: const Color(0xFF1F2536),
+    bgUserCard: const Color(0xFF141926),
+    bgAccentSubtle: accent.darkSubtle,
+    borderSubtle: const Color(0xFF21273A),
+    borderStrong: const Color(0xFF333C54),
+    textPrimary: const Color(0xFFF3EFE6),
+    textSecondary: const Color(0xFFA3ABB9),
+    textMuted: const Color(0xFF687085),
+    accentPrimary: accent.darkColor,
+    accentSecondary: const Color(0xFFD9A45B),
+    accentOnPrimary: const Color(0xFFFFFDF8),
+    statusOk: const Color(0xFF3B9E8C),
+    statusOkSubtle: const Color(0xFF112824),
+    statusDanger: const Color(0xFFED3B52),
+  );
+
+  factory PolyglotColors.light(AccentPreset accent) => PolyglotColors(
+    bgCanvas: const Color(0xFFF8F5EE),
+    bgSubtle: const Color(0xFFEFECE3),
+    bgElevated: const Color(0xFFFFFDF9),
+    bgHover: const Color(0xFFE6E1D5),
+    bgUserCard: const Color(0xFFF2EFE6),
+    bgAccentSubtle: accent.lightSubtle,
+    borderSubtle: const Color(0xFFE0DACD),
+    borderStrong: const Color(0xFFC8C0B0),
+    textPrimary: const Color(0xFF181B22),
+    textSecondary: const Color(0xFF555963),
+    textMuted: const Color(0xFF86837A),
+    accentPrimary: accent.lightColor,
+    accentSecondary: const Color(0xFFB58030),
+    accentOnPrimary: const Color(0xFFFFFDF9),
+    statusOk: const Color(0xFF2A6F68),
+    statusOkSubtle: const Color(0xFFDFEFEA),
+    statusDanger: const Color(0xFFD91E3C),
+  );
+
+  final Color bgCanvas;
+  final Color bgSubtle;
+  final Color bgElevated;
+  final Color bgHover;
+  final Color bgUserCard;
+  final Color bgAccentSubtle;
+  final Color borderSubtle;
+  final Color borderStrong;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color textMuted;
+  final Color accentPrimary;
+  final Color accentSecondary;
+  final Color accentOnPrimary;
+  final Color statusOk;
+  final Color statusOkSubtle;
+  final Color statusDanger;
+
+  @override
+  PolyglotColors copyWith({
+    Color? bgCanvas,
+    Color? bgSubtle,
+    Color? bgElevated,
+    Color? bgHover,
+    Color? bgUserCard,
+    Color? bgAccentSubtle,
+    Color? borderSubtle,
+    Color? borderStrong,
+    Color? textPrimary,
+    Color? textSecondary,
+    Color? textMuted,
+    Color? accentPrimary,
+    Color? accentSecondary,
+    Color? accentOnPrimary,
+    Color? statusOk,
+    Color? statusOkSubtle,
+    Color? statusDanger,
+  }) => PolyglotColors(
+    bgCanvas: bgCanvas ?? this.bgCanvas,
+    bgSubtle: bgSubtle ?? this.bgSubtle,
+    bgElevated: bgElevated ?? this.bgElevated,
+    bgHover: bgHover ?? this.bgHover,
+    bgUserCard: bgUserCard ?? this.bgUserCard,
+    bgAccentSubtle: bgAccentSubtle ?? this.bgAccentSubtle,
+    borderSubtle: borderSubtle ?? this.borderSubtle,
+    borderStrong: borderStrong ?? this.borderStrong,
+    textPrimary: textPrimary ?? this.textPrimary,
+    textSecondary: textSecondary ?? this.textSecondary,
+    textMuted: textMuted ?? this.textMuted,
+    accentPrimary: accentPrimary ?? this.accentPrimary,
+    accentSecondary: accentSecondary ?? this.accentSecondary,
+    accentOnPrimary: accentOnPrimary ?? this.accentOnPrimary,
+    statusOk: statusOk ?? this.statusOk,
+    statusOkSubtle: statusOkSubtle ?? this.statusOkSubtle,
+    statusDanger: statusDanger ?? this.statusDanger,
+  );
+
+  @override
+  PolyglotColors lerp(covariant PolyglotColors? other, double t) {
+    if (other == null) return this;
+    return PolyglotColors(
+      bgCanvas: Color.lerp(bgCanvas, other.bgCanvas, t)!,
+      bgSubtle: Color.lerp(bgSubtle, other.bgSubtle, t)!,
+      bgElevated: Color.lerp(bgElevated, other.bgElevated, t)!,
+      bgHover: Color.lerp(bgHover, other.bgHover, t)!,
+      bgUserCard: Color.lerp(bgUserCard, other.bgUserCard, t)!,
+      bgAccentSubtle: Color.lerp(bgAccentSubtle, other.bgAccentSubtle, t)!,
+      borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
+      borderStrong: Color.lerp(borderStrong, other.borderStrong, t)!,
+      textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
+      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
+      textMuted: Color.lerp(textMuted, other.textMuted, t)!,
+      accentPrimary: Color.lerp(accentPrimary, other.accentPrimary, t)!,
+      accentSecondary: Color.lerp(accentSecondary, other.accentSecondary, t)!,
+      accentOnPrimary: Color.lerp(accentOnPrimary, other.accentOnPrimary, t)!,
+      statusOk: Color.lerp(statusOk, other.statusOk, t)!,
+      statusOkSubtle: Color.lerp(statusOkSubtle, other.statusOkSubtle, t)!,
+      statusDanger: Color.lerp(statusDanger, other.statusDanger, t)!,
+    );
+  }
+}
+
+/// Editorial serif + UI sans + code monospace typography with CJK fallback.
+abstract final class PolyglotTypography {
+  static const String displayFamily = 'Newsreader';
+  static const String uiFamily = 'Inter';
+  static const String monoFamily = 'JetBrainsMono';
+
+  static List<String> get cjkFallback {
+    if (Platform.isMacOS) return const ['PingFang SC', 'Hiragino Sans GB'];
+    if (Platform.isWindows) return const ['Microsoft YaHei UI', 'Segoe UI'];
+    return const ['Noto Sans CJK SC', 'sans-serif'];
+  }
+
+  static TextStyle displayHero(
+    Color color, {
+    FontStyle style = FontStyle.normal,
+  }) => TextStyle(
+    fontFamily: displayFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: 34,
+    height: 42 / 34,
+    fontWeight: FontWeight.w400,
+    fontStyle: style,
+    color: color,
+    letterSpacing: -0.3,
+  );
+
+  static TextStyle displayTitle(Color color) => TextStyle(
+    fontFamily: displayFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: 20,
+    height: 28 / 20,
+    fontWeight: FontWeight.w600,
+    color: color,
+    letterSpacing: -0.2,
+  );
+
+  static TextStyle heading(Color color, {double size = 18}) => TextStyle(
+    fontFamily: displayFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: size,
+    height: 1.35,
+    fontWeight: FontWeight.w600,
+    color: color,
+  );
+
+  static TextStyle body(
+    Color color, {
+    double size = 14,
+    FontWeight weight = FontWeight.w400,
+  }) => TextStyle(
+    fontFamily: uiFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: size,
+    height: 1.55,
+    fontWeight: weight,
+    color: color,
+  );
+
+  static TextStyle uiLabel(
+    Color color, {
+    double size = 12.5,
+    FontWeight weight = FontWeight.w500,
+  }) => TextStyle(
+    fontFamily: uiFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: size,
+    height: 1.35,
+    fontWeight: weight,
+    color: color,
+  );
+
+  static TextStyle mono(
+    Color color, {
+    double size = 12.5,
+    FontWeight weight = FontWeight.w400,
+    double height = 1.55,
+  }) => TextStyle(
+    fontFamily: monoFamily,
+    fontFamilyFallback: cjkFallback,
+    fontSize: size,
+    height: height,
+    fontWeight: weight,
+    color: color,
+  );
+
+  /// Tight-leading monospace style for single-line UI pills, keycaps, and badges.
+  static TextStyle monoBadge(
+    Color color, {
+    double size = 10.5,
+    FontWeight weight = FontWeight.w500,
+  }) => mono(color, size: size, weight: weight, height: 1.2);
+}
+
+/// Subtle motion baseline (120–200 ms ease-out, honors OS reduce-motion).
+abstract final class PolyglotMotion {
+  static const Curve easeOut = Curves.easeOutCubic;
+
+  static Duration fast(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 120);
+
+  static Duration normal(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? Duration.zero
+      : const Duration(milliseconds: 180);
+}
+
+/// Builds a complete Material [ThemeData] backed by [PolyglotColors].
+ThemeData buildPolyglotTheme({
+  required Brightness brightness,
+  required String accentId,
+}) {
+  final accent = AccentPreset.byId(accentId);
+  final colors = brightness == Brightness.dark
+      ? PolyglotColors.dark(accent)
+      : PolyglotColors.light(accent);
+
+  final scheme = ColorScheme(
+    brightness: brightness,
+    primary: colors.accentPrimary,
+    onPrimary: colors.accentOnPrimary,
+    secondary: colors.accentSecondary,
+    onSecondary: colors.bgCanvas,
+    error: colors.statusDanger,
+    onError: colors.accentOnPrimary,
+    surface: colors.bgCanvas,
+    onSurface: colors.textPrimary,
+    surfaceContainer: colors.bgSubtle,
+    surfaceContainerHigh: colors.bgElevated,
+    surfaceContainerHighest: colors.bgHover,
+    outline: colors.borderStrong,
+    outlineVariant: colors.borderSubtle,
+  );
+
+  return ThemeData(
+    useMaterial3: true,
+    brightness: brightness,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: colors.bgCanvas,
+    fontFamily: PolyglotTypography.uiFamily,
+    fontFamilyFallback: PolyglotTypography.cjkFallback,
+    dividerColor: colors.borderSubtle,
+    dividerTheme: DividerThemeData(
+      color: colors.borderSubtle,
+      thickness: 1,
+      space: 1,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: colors.bgElevated,
+      surfaceTintColor: Colors.transparent,
+    ),
+    splashFactory: NoSplash.splashFactory,
+    highlightColor: Colors.transparent,
+    hoverColor: colors.bgHover,
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: colors.accentPrimary,
+      selectionColor: colors.accentPrimary.withValues(alpha: 0.24),
+      selectionHandleColor: colors.accentPrimary,
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thickness: const WidgetStatePropertyAll<double>(6),
+      radius: const Radius.circular(6),
+      thumbColor: WidgetStatePropertyAll<Color>(
+        colors.borderStrong.withValues(alpha: 0.65),
+      ),
+    ),
+    tooltipTheme: TooltipThemeData(
+      waitDuration: const Duration(milliseconds: 450),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: colors.borderStrong),
+      ),
+      textStyle: PolyglotTypography.uiLabel(colors.textPrimary, size: 11.5),
+    ),
+    extensions: [colors],
+  );
+}
+
+extension PolyglotThemeContext on BuildContext {
+  PolyglotColors get colors => Theme.of(this).extension<PolyglotColors>()!;
+  bool get isDark => Theme.of(this).brightness == Brightness.dark;
+}

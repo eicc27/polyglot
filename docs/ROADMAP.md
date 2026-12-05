@@ -35,16 +35,16 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 **Done when:** CI is green on Windows + macOS.
 
 ## M1: Talk (v0.1)
-- [ ] App shell: integrated title bar, collapsible sidebar/context-panel frames, light/dark + accent theme, motion baseline
-- [ ] Empty state: prominent hero composer with `[workspace ▾]` dropdown (recent workspaces + folder picker)
-- [ ] First-run / agent auto-detection slim bottom status strip (`agy` detection + sign-in status; expands only on error)
-- [ ] Connect to the agent in a workspace (`initialize`, `session/new`); auth errors with fix hints
-- [ ] Document-style transcript: streaming markdown, code highlighting + copy (`agent_message_chunk`)
-- [ ] Collapsible "Thought for Ns" rows (`agent_thought_chunk`)
-- [ ] Composer: multiline, CJK IME QA, [agent · model] chip (models from `session/new`), Stop replaces Send (`session/cancel`)
-- [ ] Basic ⌘K / Ctrl+K command palette + default shortcuts
-- [ ] Log tab (agent stderr / protocol)
-- [ ] Settings: agent executable path, default workspace, accent color
+- [x] App shell: integrated title bar, collapsible sidebar/context-panel frames, light/dark + accent theme, motion baseline
+- [x] Empty state: prominent hero composer with `[workspace ▾]` dropdown (recent workspaces + folder picker)
+- [x] First-run / agent auto-detection slim bottom status strip (`agy` detection + sign-in status; expands only on error)
+- [x] Connect to the agent in a workspace (`initialize`, `session/new`); auth errors with fix hints
+- [x] Document-style transcript: streaming markdown, code highlighting + copy (`agent_message_chunk`)
+- [x] Collapsible "Thought for Ns" rows (`agent_thought_chunk`)
+- [ ] Composer: multiline, CJK IME QA *(IME composing guard implemented; manual live QA pending)*, [agent · model] chip (models from `session/new`), Stop replaces Send (`session/cancel`)
+- [x] Basic ⌘K / Ctrl+K command palette + default shortcuts
+- [x] Log tab (agent stderr / protocol)
+- [x] Settings: agent executable path, default workspace, accent color
 - [x] Engineering: typed ACP layer in `packages/acp` with fixture tests from recorded agent traffic; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
 - [x] Spike: agy `remote-control` with ACP sessions — tested with `agy 1.5.25`: `agy acp` keeps its own remote-control toggle off (no `--remote-control` / `/remote-control`), while the separate `agy remote-control` daemon only shares saved conversations on disk (no live sync back into an open ACP process). Skipped Settings toggle; defer live remote control to M6.
 
