@@ -103,7 +103,8 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final change = widget.change;
-    final dir = p.posix.dirname(change.displayPath);
+    final normalizedDisplayPath = change.displayPath.replaceAll(r'\', '/');
+    final dir = p.posix.dirname(normalizedDisplayPath);
     final showDir = dir.isNotEmpty && dir != '.';
     final canOpenDiff = change.hasDiff && change.latestToolCallId != null;
     final canTap = canOpenDiff || widget.onPreviewFile != null;

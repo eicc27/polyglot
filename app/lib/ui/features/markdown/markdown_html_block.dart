@@ -130,14 +130,18 @@ final class _MarkdownHtmlBlockState extends State<MarkdownHtmlBlock> {
             padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
             child: Row(
               children: [
-                Text(
-                  'HTML PREVIEW',
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 10.5,
+                Expanded(
+                  child: Text(
+                    'HTML PREVIEW',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 10.5,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 PolyglotChip(
                   onTap: () => setState(() => _rendered = false),
                   padding: const EdgeInsets.symmetric(

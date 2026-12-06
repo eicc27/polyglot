@@ -58,7 +58,13 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
 
   Future<void> _toggleSource(SkillSource source, bool enabled) async {
     await widget.settingsService.setSkillSourceEnabled(source.id, enabled);
-    await _rescan();
+    unawaited(
+      widget.skillsRegistry.refresh(
+        workspacePath: widget.workingDirectory,
+        disabledSourceIds: widget.settingsService.settings.disabledSkillSources
+            .toSet(),
+      ),
+    );
   }
 
   Future<void> _createSkill() async {
@@ -151,30 +157,43 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
             // Top section header + actions
             Row(
               children: [
-                Text(
-                  'CENTRALIZED SKILLS HUB',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textMuted,
-                    size: 10.5,
-                    weight: FontWeight.w600,
-                  ).copyWith(letterSpacing: 0.7),
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'CENTRALIZED SKILLS HUB',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 10.5,
+                            weight: FontWeight.w600,
+                          ).copyWith(letterSpacing: 0.7),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.bgSubtle,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          '${allSkills.length}',
+                          style: PolyglotTypography.mono(
+                            colors.textMuted,
+                            size: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.bgSubtle,
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text(
-                    '${allSkills.length}',
-                    style: PolyglotTypography.mono(colors.textMuted, size: 10),
-                  ),
-                ),
-                const Spacer(),
                 PolyglotChip(
                   onTap: () => unawaited(_rescan()),
                   padding: const EdgeInsets.symmetric(
@@ -599,42 +618,60 @@ final class _SkillCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(
-                '/${skill.slug}',
-                style: PolyglotTypography.mono(
-                  colors.textPrimary,
-                  size: 12,
-                  weight: FontWeight.w600,
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '/${skill.slug}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.mono(
+                          colors.textPrimary,
+                          size: 12,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: skill.isInCanonicalHub
+                            ? colors.bgAccentSubtle
+                            : colors.bgElevated,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        skill.source.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.mono(
+                          skill.isInCanonicalHub
+                              ? colors.accentPrimary
+                              : colors.textSecondary,
+                          size: 9.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (skill.alsoFoundIn.isNotEmpty) ...[
+                      const SizedBox(width: 5),
+                      Text(
+                        '+${skill.alsoFoundIn.length}',
+                        style: PolyglotTypography.mono(
+                          colors.textMuted,
+                          size: 9.5,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              const SizedBox(width: 7),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: skill.isInCanonicalHub
-                      ? colors.bgAccentSubtle
-                      : colors.bgElevated,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  skill.source.label,
-                  style: PolyglotTypography.mono(
-                    skill.isInCanonicalHub
-                        ? colors.accentPrimary
-                        : colors.textSecondary,
-                    size: 9.5,
-                    weight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (skill.alsoFoundIn.isNotEmpty) ...[
-                const SizedBox(width: 5),
-                Text(
-                  '+${skill.alsoFoundIn.length}',
-                  style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
-                ),
-              ],
-              const Spacer(),
+              const SizedBox(width: 8),
               if (onPreview != null)
                 PolyglotChip(
                   onTap: onPreview,

@@ -295,53 +295,60 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   // Tab bar (calm tonal pill tabs, no heavy chrome)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-                    child: Row(
-                      children: [
-                        _TabButton(
-                          label: 'Appearance',
-                          selected: _activeTab == SettingsTab.appearance,
-                          onTap: () =>
-                              setState(() => _activeTab = SettingsTab.appearance),
-                        ),
-                        const SizedBox(width: 6),
-                        _TabButton(
-                          label: 'Agents',
-                          badgeCount: widget.agentRegistry.adapters.length,
-                          selected: _activeTab == SettingsTab.agents,
-                          onTap: () =>
-                              setState(() => _activeTab = SettingsTab.agents),
-                        ),
-                        if (widget.skillsRegistry != null) ...[
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _TabButton(
+                            label: 'Appearance',
+                            selected: _activeTab == SettingsTab.appearance,
+                            onTap: () => setState(
+                              () => _activeTab = SettingsTab.appearance,
+                            ),
+                          ),
                           const SizedBox(width: 6),
                           _TabButton(
-                            label: 'Skills',
-                            badgeCount: widget.skillsRegistry!.skills.length,
-                            selected: _activeTab == SettingsTab.skills,
-                            onTap: () =>
-                                setState(() => _activeTab = SettingsTab.skills),
+                            label: 'Agents',
+                            badgeCount: widget.agentRegistry.adapters.length,
+                            selected: _activeTab == SettingsTab.agents,
+                            onTap: () => setState(
+                              () => _activeTab = SettingsTab.agents,
+                            ),
+                          ),
+                          if (widget.skillsRegistry != null) ...[
+                            const SizedBox(width: 6),
+                            _TabButton(
+                              label: 'Skills',
+                              badgeCount: widget.skillsRegistry!.skills.length,
+                              selected: _activeTab == SettingsTab.skills,
+                              onTap: () => setState(
+                                () => _activeTab = SettingsTab.skills,
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 6),
+                          _TabButton(
+                            label: 'Usage',
+                            selected: _activeTab == SettingsTab.usage,
+                            onTap: () {
+                              setState(() => _activeTab = SettingsTab.usage);
+                              unawaited(
+                                widget.agentRegistry.refreshAllQuotas(
+                                  workingDirectory: widget.workingDirectory,
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(width: 6),
+                          _TabButton(
+                            label: 'Workspace',
+                            selected: _activeTab == SettingsTab.workspace,
+                            onTap: () => setState(
+                              () => _activeTab = SettingsTab.workspace,
+                            ),
                           ),
                         ],
-                        const SizedBox(width: 6),
-                        _TabButton(
-                          label: 'Usage',
-                          selected: _activeTab == SettingsTab.usage,
-                          onTap: () {
-                            setState(() => _activeTab = SettingsTab.usage);
-                            unawaited(
-                              widget.agentRegistry.refreshAllQuotas(
-                                workingDirectory: widget.workingDirectory,
-                              ),
-                            );
-                          },
-                        ),
-                        const SizedBox(width: 6),
-                        _TabButton(
-                          label: 'Workspace',
-                          selected: _activeTab == SettingsTab.workspace,
-                          onTap: () =>
-                              setState(() => _activeTab = SettingsTab.workspace),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                   Divider(

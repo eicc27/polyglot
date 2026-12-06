@@ -17,12 +17,14 @@ final class ReviewTab extends StatefulWidget {
     required this.diffs,
     required this.workspacePath,
     this.focusedToolCallId,
+    this.focusRevision = 0,
     this.settings,
   });
 
   final List<SessionDiffEntry> diffs;
   final String? workspacePath;
   final String? focusedToolCallId;
+  final int focusRevision;
   final AppSettings? settings;
 
   @override
@@ -31,13 +33,14 @@ final class ReviewTab extends StatefulWidget {
 
 final class _ReviewTabState extends State<ReviewTab> {
   String? _selectedDiffId;
-  bool _wrapLines = true;
+  PolyglotDiffDisplayMode _diffMode = PolyglotDiffDisplayMode.unified;
 
   @override
   void didUpdateWidget(covariant ReviewTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.focusedToolCallId != null &&
-        widget.focusedToolCallId != oldWidget.focusedToolCallId) {
+        (widget.focusedToolCallId != oldWidget.focusedToolCallId ||
+            widget.focusRevision != oldWidget.focusRevision)) {
       for (final d in widget.diffs) {
         if (d.toolCallId == widget.focusedToolCallId) {
           _selectedDiffId = d.id;
@@ -98,174 +101,194 @@ final class _ReviewTabState extends State<ReviewTab> {
 
     final current = _resolveSelected();
     final orderedDiffs = widget.diffs.reversed.toList(growable: false);
-    final dir = p.posix.dirname(current.displayPath);
+    final normalizedDisplayPath = current.displayPath.replaceAll(r'\', '/');
+    final dir = p.posix.dirname(normalizedDisplayPath);
     final showDir = dir.isNotEmpty && dir != '.';
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (orderedDiffs.length > 1)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var i = 0; i < orderedDiffs.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 6),
-                    _DiffFilePill(
-                      entry: orderedDiffs[i],
-                      selected: orderedDiffs[i].id == current.id,
-                      onTap: () => setState(
-                        () => _selectedDiffId = orderedDiffs[i].id,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  PolyglotFileIcon(filePath: current.path, size: 15),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      current.fileName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        colors.textPrimary,
-                        size: 12,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (current.addedLines > 0)
-                    Text(
-                      '+${current.addedLines}',
-                      style: PolyglotTypography.monoBadge(
-                        colors.statusOk,
-                        size: 10.5,
-                      ),
-                    ),
-                  if (current.addedLines > 0 && current.removedLines > 0)
-                    const SizedBox(width: 4),
-                  if (current.removedLines > 0)
-                    Text(
-                      '-${current.removedLines}',
-                      style: PolyglotTypography.monoBadge(
-                        colors.statusDanger,
-                        size: 10.5,
-                      ),
-                    ),
-                  const SizedBox(width: 6),
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.wrapText,
-                    tooltip: _wrapLines
-                        ? 'Disable word wrap (horizontal scroll)'
-                        : 'Enable word wrap',
-                    size: 13.5,
-                    padding: const EdgeInsets.all(4),
-                    color: _wrapLines ? colors.accentPrimary : null,
-                    onPressed: () => setState(() => _wrapLines = !_wrapLines),
-                  ),
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.folderOpen,
-                    tooltip: 'Reveal in folder',
-                    size: 13.5,
-                    padding: const EdgeInsets.all(4),
-                    onPressed: () => DesktopWindow.revealInFileManager(
-                      current.path,
-                      workspacePath: widget.workspacePath,
-                    ),
-                  ),
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.openInNew,
-                    tooltip:
-                        'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
-                    size: 13.5,
-                    padding: const EdgeInsets.all(4),
-                    onPressed: () => DesktopWindow.openInExternalEditor(
-                      current.path,
-                      workspacePath: widget.workspacePath,
-                      settings: widget.settings,
-                    ),
-                  ),
-                ],
-              ),
-              if (current.isPending || showDir) ...[
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    if (current.isPending) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.accentSecondary.withValues(
-                            alpha: context.isDark ? 0.14 : 0.13,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // PolyglotDiffView sits inside 12px horizontal padding on each side.
+        final canSplit =
+            (constraints.maxWidth - 24) >= kPolyglotDiffSplitMinWidth;
+        final inlineToggle = constraints.maxWidth >= 420;
+        final modeToggle = PolyglotDiffModeToggle(
+          mode: _diffMode,
+          canSplit: canSplit,
+          disabledSplitTooltip: 'Widen panel for Split view',
+          onChanged: (next) => setState(() => _diffMode = next),
+        );
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (orderedDiffs.length > 1)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < orderedDiffs.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 6),
+                        _DiffFilePill(
+                          entry: orderedDiffs[i],
+                          selected: orderedDiffs[i].id == current.id,
+                          onTap: () => setState(
+                            () => _selectedDiffId = orderedDiffs[i].id,
                           ),
-                          borderRadius: BorderRadius.circular(4),
                         ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            StatusDot(color: colors.accentSecondary, size: 5),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Pending',
-                              style: PolyglotTypography.monoBadge(
-                                colors.accentSecondary,
-                                size: 9.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
+                      ],
                     ],
-                    if (showDir)
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      PolyglotFileIcon(filePath: current.path, size: 15),
+                      const SizedBox(width: 7),
                       Expanded(
                         child: Text(
-                          dir,
+                          current.fileName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.monoBadge(
-                            colors.textMuted,
-                            size: 10.5,
-                            weight: FontWeight.w400,
+                            colors.textPrimary,
+                            size: 12,
                           ),
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      if (current.addedLines > 0)
+                        Text(
+                          '+${current.addedLines}',
+                          style: PolyglotTypography.monoBadge(
+                            colors.statusOk,
+                            size: 10.5,
+                          ),
+                        ),
+                      if (current.addedLines > 0 && current.removedLines > 0)
+                        const SizedBox(width: 4),
+                      if (current.removedLines > 0)
+                        Text(
+                          '-${current.removedLines}',
+                          style: PolyglotTypography.monoBadge(
+                            colors.statusDanger,
+                            size: 10.5,
+                          ),
+                        ),
+                      if (inlineToggle) ...[
+                        const SizedBox(width: 8),
+                        modeToggle,
+                      ],
+                      const SizedBox(width: 6),
+                      PolyglotIconButton(
+                        icon: PolyglotIcons.folderOpen,
+                        tooltip: 'Reveal in folder',
+                        size: 13.5,
+                        padding: const EdgeInsets.all(4),
+                        onPressed: () => DesktopWindow.revealInFileManager(
+                          current.path,
+                          workspacePath: widget.workspacePath,
+                        ),
+                      ),
+                      PolyglotIconButton(
+                        icon: PolyglotIcons.openInNew,
+                        tooltip:
+                            'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
+                        size: 13.5,
+                        padding: const EdgeInsets.all(4),
+                        onPressed: () => DesktopWindow.openInExternalEditor(
+                          current.path,
+                          workspacePath: widget.workspacePath,
+                          settings: widget.settings,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (current.isPending || showDir || !inlineToggle) ...[
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
+                        if (current.isPending) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.accentSecondary.withValues(
+                                alpha: context.isDark ? 0.14 : 0.13,
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                StatusDot(
+                                  color: colors.accentSecondary,
+                                  size: 5,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Pending',
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.accentSecondary,
+                                    size: 9.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        if (showDir)
+                          Expanded(
+                            child: Text(
+                              dir,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.monoBadge(
+                                colors.textMuted,
+                                size: 10.5,
+                                weight: FontWeight.w400,
+                              ),
+                            ),
+                          )
+                        else if (!inlineToggle)
+                          const Spacer(),
+                        if (!inlineToggle) ...[
+                          if (showDir) const SizedBox(width: 8),
+                          modeToggle,
+                        ],
+                      ],
+                    ),
                   ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
-            child: PolyglotDiffView(
-              displayPath: current.displayPath,
-              oldText: current.oldText,
-              newText: current.newText,
-              showHeader: false,
-              borderless: true,
-              wrapLines: _wrapLines,
-              expandViewport: true,
+                ],
+              ),
             ),
-          ),
-        ),
-      ],
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 12),
+                child: PolyglotDiffView(
+                  displayPath: current.displayPath,
+                  oldText: current.oldText,
+                  newText: current.newText,
+                  showHeader: false,
+                  borderless: true,
+                  expandViewport: true,
+                  mode: _diffMode,
+                  onModeChanged: (next) => setState(() => _diffMode = next),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

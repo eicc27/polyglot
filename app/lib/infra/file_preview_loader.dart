@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'desktop_window.dart';
+
 /// Lightweight descriptor describing a previewable file, attachment, or buffer
 /// used by [PreviewPluginRegistry] to select matching preview plugins.
 @immutable
@@ -46,17 +48,37 @@ final class FilePreviewDescriptor {
     final name = p.basename(normalized);
     final ext = p.extension(name).replaceFirst('.', '').toLowerCase();
     final sniffed = headerBytes != null ? _sniffMime(headerBytes) : null;
-    final mime =
-        mimeTypeOverride ?? sniffed ?? _mimeFromExtension(ext) ?? 'text/plain';
+    final fromExt = _mimeFromExtension(ext);
+    final looksBin = headerBytes != null && _looksBinary(headerBytes);
+    final String mime;
+    if (mimeTypeOverride != null) {
+      mime = mimeTypeOverride;
+    } else if (sniffed != null) {
+      mime = sniffed;
+    } else if (fromExt != null) {
+      mime = fromExt;
+    } else if (looksBin) {
+      mime = 'application/octet-stream';
+    } else {
+      mime = 'text/plain';
+    }
+
+    final isAlwaysBinaryMime =
+        mime == 'application/pdf' ||
+        mime == 'application/octet-stream' ||
+        (mime.startsWith('image/') && mime != 'image/svg+xml');
+    final isTextualMime =
+        mime.startsWith('text/') ||
+        mime == 'image/svg+xml' ||
+        mime == 'application/json' ||
+        mime == 'application/xml' ||
+        mime == 'application/javascript' ||
+        mime == 'application/typescript' ||
+        mime == 'application/x-yaml';
     final binary =
-        !mime.startsWith('text/') &&
-        mime != 'image/svg+xml' &&
-        mime != 'application/json' &&
-        mime != 'application/xml' &&
-        mime != 'application/javascript' &&
-        mime != 'application/typescript' &&
-        mime != 'application/x-yaml' &&
-        (headerBytes != null ? _looksBinary(headerBytes) : mime.startsWith('image/') || mime == 'application/octet-stream');
+        isAlwaysBinaryMime ||
+        (looksBin && mime != 'image/svg+xml') ||
+        (!isTextualMime && (headerBytes != null ? looksBin : true));
 
     return FilePreviewDescriptor(
       path: normalized,
@@ -150,8 +172,19 @@ final class FilePreviewDescriptor {
     'sql' => 'text/x-sql',
     'toml' || 'ini' || 'env' || 'conf' || 'cfg' || 'txt' || 'log' => 'text/plain',
     'pdf' => 'application/pdf',
-    'zip' || 'tar' || 'gz' || '7z' || 'exe' || 'dll' || 'dylib' || 'so' || 'db' =>
-      'application/octet-stream',
+    'zip' ||
+        'tar' ||
+        'gz' ||
+        '7z' ||
+        'exe' ||
+        'dll' ||
+        'dylib' ||
+        'so' ||
+        'db' ||
+        'wasm' ||
+        'bin' ||
+        'sqlite' ||
+        'sqlite3' => 'application/octet-stream',
     _ => null,
   };
 }
@@ -204,9 +237,14 @@ abstract final class FilePreviewLoader {
     Uint8List? inlineBytesOverride,
     String? mimeTypeOverride,
   }) async {
+    final resolvedPath = DesktopWindow.resolveLocalPath(
+      rawPath,
+      workspacePath: workspacePath,
+    );
+
     if (inlineTextOverride != null) {
       final desc = FilePreviewDescriptor.fromPath(
-        rawPath,
+        resolvedPath,
         mimeTypeOverride: mimeTypeOverride,
         byteSize: utf8.encode(inlineTextOverride).length,
       );
@@ -223,7 +261,7 @@ abstract final class FilePreviewLoader {
 
     if (inlineBytesOverride != null) {
       final desc = FilePreviewDescriptor.fromPath(
-        rawPath,
+        resolvedPath,
         mimeTypeOverride: mimeTypeOverride,
         byteSize: inlineBytesOverride.length,
         headerBytes: inlineBytesOverride,
@@ -242,14 +280,14 @@ abstract final class FilePreviewLoader {
       );
     }
 
-    final file = File(rawPath);
+    final file = File(resolvedPath);
     if (!await file.exists()) {
       return FilePreviewPayload(
         descriptor: FilePreviewDescriptor.fromPath(
-          rawPath,
+          resolvedPath,
           mimeTypeOverride: mimeTypeOverride,
         ),
-        error: 'File not found on disk: $rawPath',
+        error: 'File not found on disk: $resolvedPath',
       );
     }
 
@@ -266,7 +304,7 @@ abstract final class FilePreviewLoader {
       }
 
       final desc = FilePreviewDescriptor.fromPath(
-        rawPath,
+        resolvedPath,
         mimeTypeOverride: mimeTypeOverride,
         byteSize: size,
         headerBytes: header,
@@ -286,7 +324,8 @@ abstract final class FilePreviewLoader {
       if (desc.isBinary) {
         return FilePreviewPayload(
           descriptor: desc,
-          error: 'Binary file (${desc.mimeType}) — open in external app to inspect.',
+          error:
+              'Binary file (${desc.mimeType}) — open in external app to inspect.',
         );
       }
 
@@ -309,7 +348,7 @@ abstract final class FilePreviewLoader {
       String? baseline = diffOldTextOverride;
       String? baselineLabel = diffOldTextOverride != null ? 'Before' : null;
       if (baseline == null && !truncated && workspacePath != null) {
-        baseline = await _readGitHeadVersion(rawPath, workspacePath);
+        baseline = await _readGitHeadVersion(resolvedPath, workspacePath);
         if (baseline != null) baselineLabel = 'HEAD';
       }
 
@@ -325,7 +364,7 @@ abstract final class FilePreviewLoader {
     } catch (e) {
       return FilePreviewPayload(
         descriptor: FilePreviewDescriptor.fromPath(
-          rawPath,
+          resolvedPath,
           mimeTypeOverride: mimeTypeOverride,
         ),
         error: 'Unable to read file: $e',
@@ -334,8 +373,16 @@ abstract final class FilePreviewLoader {
   }
 
   /// Persists edited text back to disk safely.
-  static Future<void> saveText(String filePath, String content) async {
-    final file = File(filePath);
+  static Future<void> saveText(
+    String filePath,
+    String content, {
+    String? workspacePath,
+  }) async {
+    final resolvedPath = DesktopWindow.resolveLocalPath(
+      filePath,
+      workspacePath: workspacePath,
+    );
+    final file = File(resolvedPath);
     await file.writeAsString(content, flush: true);
   }
 

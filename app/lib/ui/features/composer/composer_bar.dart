@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -136,6 +138,12 @@ final class ComposerBar extends StatefulWidget {
 }
 
 final class _ComposerBarState extends State<ComposerBar> {
+  final GlobalKey _composerBoxKey = GlobalKey();
+  final LayerLink _composerLayerLink = LayerLink();
+  final OverlayPortalController _popoverPortalController =
+      OverlayPortalController();
+  final FocusNode _previewFocusNode = FocusNode();
+
   final GlobalKey _attachKey = GlobalKey();
   final GlobalKey _workspaceKey = GlobalKey();
   final GlobalKey _modelKey = GlobalKey();
@@ -152,6 +160,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     sections: [],
   );
   int _slashSelectedIndex = 0;
+  String? _dismissedSlashToken;
   UnsupportedCommandNotice? _unsupportedNotice;
 
   // Active workflow mode pill (`/goal`, `/plan`, `/browser`, `/schedule`, etc.).
@@ -163,13 +172,20 @@ final class _ComposerBarState extends State<ComposerBar> {
   // Floating `@` workspace context picker state
   String? _activeMentionQuery;
   int _mentionStartOffset = -1;
+  int? _dismissedMentionOffset;
+  String? _dismissedMentionToken;
   List<WorkspaceContextItem> _mentionMatches = const [];
   int _mentionSelectedIndex = 0;
   bool _mentionScanning = false;
   int _mentionSearchEpoch = 0;
 
+  Size? _lastOverlayScreenSize;
+  bool _overlayRepositionScheduled = false;
+  bool _pendingPostFramePopoverUpdate = false;
+
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
+  bool get _hasAnyPopover => _hasSlashPopover || _hasMentionPopover;
   bool _supportsWorkflowMode(ComposerWorkflowMode mode) {
     if (mode == ComposerWorkflowMode.plan) return true;
     if (mode == ComposerWorkflowMode.goal) {
@@ -192,6 +208,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     super.initState();
     _attachments.addAll(widget.initialAttachments);
     widget.focusNode.addListener(_onFocusChange);
+    _previewFocusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
   }
 
@@ -211,28 +228,97 @@ final class _ComposerBarState extends State<ComposerBar> {
       _activeWorkflowMode = null;
     }
     if (oldWidget.agentId != widget.agentId ||
+        oldWidget.providerKind != widget.providerKind ||
+        oldWidget.agentName != widget.agentName ||
         oldWidget.availableCommands != widget.availableCommands ||
-        oldWidget.hubSkills != widget.hubSkills) {
-      _updateInlinePopovers();
+        oldWidget.hubSkills != widget.hubSkills ||
+        oldWidget.workspacePath != widget.workspacePath) {
+      _updateInlinePopovers(allowControllerMutation: false);
+      _syncPopoverOverlay();
     }
   }
 
   @override
   void dispose() {
     widget.focusNode.removeListener(_onFocusChange);
+    _previewFocusNode.removeListener(_onFocusChange);
+    _previewFocusNode.dispose();
     widget.controller.removeListener(_onTextChange);
     super.dispose();
   }
 
   void _onFocusChange() {
-    if (mounted && _focused != widget.focusNode.hasFocus) {
-      setState(() => _focused = widget.focusNode.hasFocus);
+    final hasFocus = widget.focusNode.hasFocus || _previewFocusNode.hasFocus;
+    if (mounted && _focused != hasFocus) {
+      setState(() => _focused = hasFocus);
     }
   }
 
   void _onTextChange() {
     _updateInlinePopovers();
     if (mounted) setState(() {});
+    _syncPopoverOverlay();
+  }
+
+  void _syncPopoverOverlay() {
+    if (!mounted) return;
+    final shouldShow = _hasAnyPopover;
+    if (_popoverPortalController.isShowing == shouldShow) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      if (shouldShow) {
+        _popoverPortalController.show();
+      } else {
+        _popoverPortalController.hide();
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final wantShow = _hasAnyPopover;
+      if (wantShow && !_popoverPortalController.isShowing) {
+        _popoverPortalController.show();
+      } else if (!wantShow && _popoverPortalController.isShowing) {
+        _popoverPortalController.hide();
+      }
+    });
+  }
+
+  void _schedulePostFramePopoverUpdate() {
+    if (_pendingPostFramePopoverUpdate) return;
+    _pendingPostFramePopoverUpdate = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingPostFramePopoverUpdate = false;
+      if (!mounted) return;
+      setState(_updateInlinePopovers);
+      _syncPopoverOverlay();
+    });
+  }
+
+  void _scheduleOverlayReposition() {
+    if (_overlayRepositionScheduled) return;
+    _overlayRepositionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _overlayRepositionScheduled = false;
+      if (mounted && _popoverPortalController.isShowing) {
+        setState(() {});
+      }
+    });
+  }
+
+  static String? _leadingSlashToken(String text) {
+    if (!text.startsWith('/')) return null;
+    final m = RegExp(r'^/[^\s]*').firstMatch(text);
+    return m?.group(0);
+  }
+
+  static String? _mentionTokenAt(String text, int atIndex) {
+    if (atIndex < 0 || atIndex >= text.length || text[atIndex] != '@') {
+      return null;
+    }
+    final m = RegExp(r'^@[^\s@]*').firstMatch(text.substring(atIndex));
+    return m?.group(0);
   }
 
   void _clearSlashState() {
@@ -240,7 +326,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     _slashSelectedIndex = 0;
   }
 
-  void _updateInlinePopovers() {
+  void _updateInlinePopovers({bool allowControllerMutation = true}) {
     final text = widget.controller.text;
     // Automatically promote `/<workflow> <...>` into a crisp WorkflowModePill
     // when the active provider supports that workflow mode (or cross-provider
@@ -252,16 +338,21 @@ final class _ComposerBarState extends State<ComposerBar> {
       if (wfMatch != null) {
         final mode = ComposerWorkflowMode.fromCommandName(wfMatch.group(1)!);
         if (mode != null && _supportsWorkflowMode(mode)) {
-          final remainder = wfMatch.group(2) ?? '';
-          _activeWorkflowMode = mode;
-          _clearSlashState();
-          _unsupportedNotice = null;
-          _clearMentionState();
-          widget.controller.value = TextEditingValue(
-            text: remainder,
-            selection: TextSelection.collapsed(offset: remainder.length),
-          );
-          return;
+          if (!allowControllerMutation) {
+            _schedulePostFramePopoverUpdate();
+          } else {
+            final remainder = wfMatch.group(2) ?? '';
+            _activeWorkflowMode = mode;
+            _dismissedSlashToken = null;
+            _clearSlashState();
+            _unsupportedNotice = null;
+            _clearMentionState();
+            widget.controller.value = TextEditingValue(
+              text: remainder,
+              selection: TextSelection.collapsed(offset: remainder.length),
+            );
+            return;
+          }
         }
       }
     }
@@ -278,6 +369,22 @@ final class _ComposerBarState extends State<ComposerBar> {
           )
         : null;
 
+    final currentSlashToken = _leadingSlashToken(text);
+    if (_dismissedSlashToken != null &&
+        currentSlashToken != _dismissedSlashToken) {
+      _dismissedSlashToken = null;
+    }
+    if (_dismissedMentionOffset != null) {
+      final currentDismissedMention = _mentionTokenAt(
+        text,
+        _dismissedMentionOffset!,
+      );
+      if (currentDismissedMention != _dismissedMentionToken) {
+        _dismissedMentionOffset = null;
+        _dismissedMentionToken = null;
+      }
+    }
+
     final sel = widget.controller.selection;
     final cursor = sel.isValid && sel.baseOffset >= 0
         ? sel.baseOffset.clamp(0, text.length)
@@ -290,6 +397,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         beforeCursor.startsWith('/') &&
         !beforeCursor.contains(' ') &&
         !beforeCursor.contains('\n')) {
+      if (_dismissedSlashToken != null &&
+          currentSlashToken == _dismissedSlashToken) {
+        _clearSlashState();
+        _clearMentionState();
+        return;
+      }
       final q = beforeCursor.substring(1);
       final nextCatalog = SlashCommandCatalog.build(
         query: q,
@@ -297,6 +410,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         providerName: widget.agentName,
         advertisedCommands: widget.availableCommands,
         hubSkills: widget.hubSkills,
+        hasActiveSession: !widget.heroMode,
       );
       _slashCatalog = nextCatalog;
       if (_slashSelectedIndex >= nextCatalog.entries.length) {
@@ -314,6 +428,11 @@ final class _ComposerBarState extends State<ComposerBar> {
       if (atMatch != null) {
         final query = atMatch.group(1) ?? '';
         final atIndex = beforeCursor.lastIndexOf('@');
+        if (_dismissedMentionOffset == atIndex &&
+            _mentionTokenAt(text, atIndex) == _dismissedMentionToken) {
+          _clearMentionState();
+          return;
+        }
         if (_activeMentionQuery != query || _mentionStartOffset != atIndex) {
           _activeMentionQuery = query;
           _mentionStartOffset = atIndex;
@@ -356,8 +475,14 @@ final class _ComposerBarState extends State<ComposerBar> {
     // which opens the unified model/provider picker right away).
     final universalId = entry.universalActionId;
     if (universalId != null) {
+      if (universalId == 'switch' && widget.isBusy) {
+        widget.focusNode.requestFocus();
+        return;
+      }
+      _dismissedSlashToken = null;
       widget.controller.clear();
       setState(_clearSlashState);
+      _syncPopoverOverlay();
       if (universalId == 'switch') {
         unawaited(_showModelMenu());
       } else {
@@ -370,23 +495,31 @@ final class _ComposerBarState extends State<ComposerBar> {
     // 2. First-class workflow mode pills (`/goal`, `/plan`, `/browser`, ...).
     final wfMode = entry.workflowMode;
     if (wfMode != null && _supportsWorkflowMode(wfMode)) {
+      _dismissedSlashToken = null;
       setState(() {
         _activeWorkflowMode = wfMode;
         _clearSlashState();
         _unsupportedNotice = null;
       });
+      _syncPopoverOverlay();
       widget.controller.clear();
       widget.focusNode.requestFocus();
       return;
     }
 
-    // 3. Standard provider command or Skills Hub command: insert `/<name> `.
-    final inserted = '/${entry.name} ';
+    // 3. Standard provider command or Skills Hub command: preserve native
+    // advertised names (such as Codex's `$skill` prefix) when present.
+    _dismissedSlashToken = null;
+    final commandToken = entry.advertisedCommand != null
+        ? entry.advertisedCommand!.name.trim()
+        : entry.name;
+    final inserted = '/$commandToken ';
     widget.controller.value = TextEditingValue(
       text: inserted,
       selection: TextSelection.collapsed(offset: inserted.length),
     );
     setState(_clearSlashState);
+    _syncPopoverOverlay();
     widget.focusNode.requestFocus();
   }
 
@@ -423,8 +556,11 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
       );
     }
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
     _clearMentionState();
     setState(() {});
+    _syncPopoverOverlay();
     widget.focusNode.requestFocus();
   }
 
@@ -539,6 +675,9 @@ final class _ComposerBarState extends State<ComposerBar> {
         : rawText;
 
     final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
+    _dismissedSlashToken = null;
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
     widget.controller.clear();
     setState(() {
       _activeWorkflowMode = null;
@@ -548,6 +687,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       _clearSlashState();
       _clearMentionState();
     });
+    _syncPopoverOverlay();
     widget.onSubmit(text, snapshot);
   }
 
@@ -571,7 +711,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(_clearSlashState);
+        final dismissedToken = _leadingSlashToken(widget.controller.text);
+        setState(() {
+          _dismissedSlashToken = dismissedToken;
+          _clearSlashState();
+        });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
       if (isKeyDown &&
@@ -585,7 +730,19 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     if (_hasMentionPopover) {
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(_clearMentionState);
+        final dismissedOffset = _mentionStartOffset;
+        final dismissedToken = _mentionTokenAt(
+          widget.controller.text,
+          dismissedOffset,
+        );
+        setState(() {
+          _dismissedMentionOffset = dismissedOffset >= 0
+              ? dismissedOffset
+              : null;
+          _dismissedMentionToken = dismissedToken;
+          _clearMentionState();
+        });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
       if (_mentionMatches.isNotEmpty) {
@@ -623,6 +780,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (primaryDown && !HardwareKeyboard.instance.isAltPressed) {
       final shift = HardwareKeyboard.instance.isShiftPressed;
       if (!shift && event.logicalKey == LogicalKeyboardKey.keyB) {
+        if (widget.controller.text.isEmpty) {
+          return KeyEventResult.ignored;
+        }
         MarkdownInputActions.wrapSelection(widget.controller, '**', '**');
         return KeyEventResult.handled;
       }
@@ -680,6 +840,33 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     _submitIfReady();
     return KeyEventResult.handled;
+  }
+
+  KeyEventResult _handlePreviewKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      setState(() => _markdownPreviewMode = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.focusNode.requestFocus();
+      });
+      return KeyEventResult.handled;
+    }
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (isEnter &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      if (widget.hasPendingPermission &&
+          widget.controller.text.trim().isEmpty &&
+          _attachments.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      _submitIfReady();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _showAttachMenu() async {
@@ -1059,6 +1246,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   /// Unified Provider + Model Picker grouped cleanly by provider
   /// (`Antigravity`, `Codex`, Custom ACP) with official provider SVGs!
   Future<void> _showModelMenu() async {
+    if (widget.isBusy) return;
     final renderBox =
         _modelKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
@@ -1796,8 +1984,10 @@ final class _ComposerBarState extends State<ComposerBar> {
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          _buildAttachPlusButton(colors),
-                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: _buildAttachPlusButton(colors),
+                          ),
                           _buildUnifiedModelControl(colors),
                           if (hasThoughtLevel) ...[
                             _MicroDot(color: colors.textMuted),
@@ -1807,18 +1997,15 @@ final class _ComposerBarState extends State<ComposerBar> {
                             _MicroDot(color: colors.textMuted),
                             _buildInlineModeControl(colors),
                           ],
+                          if (_markdownPreviewMode ||
+                              MarkdownInputActions.containsMarkdownSyntax(
+                                widget.controller.text,
+                              ))
+                            _buildMarkdownPreviewToggle(colors),
+                          _buildHeroWorkspaceChip(colors),
                         ],
                       ),
                     ),
-                    if (_markdownPreviewMode ||
-                        MarkdownInputActions.containsMarkdownSyntax(
-                          widget.controller.text,
-                        )) ...[
-                      const SizedBox(width: 8),
-                      _buildMarkdownPreviewToggle(colors),
-                    ],
-                    const SizedBox(width: 8),
-                    _buildHeroWorkspaceChip(colors),
                     const SizedBox(width: 8),
                     _buildActionButton(colors, canSend: canSend),
                   ],
@@ -1848,39 +2035,30 @@ final class _ComposerBarState extends State<ComposerBar> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Row(
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          _buildAttachPlusButton(colors),
-                          const SizedBox(width: 6),
-                          _buildUnifiedModelControl(colors),
-                          if (hasThoughtLevel) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineEffortControl(colors),
-                          ],
-                          if (hasModes) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineModeControl(colors),
-                          ],
-                        ],
-                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _buildAttachPlusButton(colors),
                     ),
+                    _buildUnifiedModelControl(colors),
+                    if (hasThoughtLevel) ...[
+                      _MicroDot(color: colors.textMuted),
+                      _buildInlineEffortControl(colors),
+                    ],
+                    if (hasModes) ...[
+                      _MicroDot(color: colors.textMuted),
+                      _buildInlineModeControl(colors),
+                    ],
                     if (_markdownPreviewMode ||
                         MarkdownInputActions.containsMarkdownSyntax(
                           widget.controller.text,
-                        )) ...[
-                      const SizedBox(width: 8),
+                        ))
                       _buildMarkdownPreviewToggle(colors),
-                    ],
-                    if (widget.contextSize > 0) ...[
-                      const SizedBox(width: 10),
-                      _buildContextRingMeter(colors),
-                    ],
+                    if (widget.contextSize > 0) _buildContextRingMeter(colors),
                   ],
                 ),
               ],
@@ -1889,6 +2067,16 @@ final class _ComposerBarState extends State<ComposerBar> {
         ),
       ],
     );
+
+    final trimmedInput = widget.controller.text.trimLeft();
+    final hasWhitespaceAfterSlashCmd = RegExp(
+      r'^/[a-zA-Z0-9_-]+\s',
+    ).hasMatch(trimmedInput);
+    final showUnsupportedBanner =
+        _unsupportedNotice != null &&
+        widget.onSwitchProviderModel != null &&
+        !_hasSlashPopover &&
+        (hasWhitespaceAfterSlashCmd || _slashCatalog.isEmpty);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1902,34 +2090,133 @@ final class _ComposerBarState extends State<ComposerBar> {
             goal: widget.activeGoal!,
             onAction: widget.onControlGoal!,
           ),
-        if (_unsupportedNotice != null && widget.onSwitchProviderModel != null)
+        if (showUnsupportedBanner)
           UnsupportedCommandBanner(
             notice: _unsupportedNotice!,
             onSwitchProvider: () {
               final targetAgentId = _unsupportedNotice!.suggestedAgentId;
               setState(() => _unsupportedNotice = null);
               widget.onSwitchProviderModel?.call(targetAgentId, null);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                if (widget.agentId == targetAgentId) {
+                  setState(_updateInlinePopovers);
+                  _syncPopoverOverlay();
+                }
+              });
               widget.focusNode.requestFocus();
             },
           ),
-        if (_hasSlashPopover)
-          SlashCommandPopover(
+        OverlayPortal(
+          controller: _popoverPortalController,
+          overlayChildBuilder: _buildPopoverOverlay,
+          child: CompositedTransformTarget(
+            key: _composerBoxKey,
+            link: _composerLayerLink,
+            child: SizedBox(width: double.infinity, child: composerBox),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPopoverOverlay(BuildContext overlayContext) {
+    if (!_hasAnyPopover) return const SizedBox.shrink();
+
+    final mqSize = MediaQuery.sizeOf(overlayContext);
+    final overlayBox =
+        Overlay.maybeOf(overlayContext)?.context.findRenderObject()
+            as RenderBox?;
+    final screenSize = (overlayBox != null && overlayBox.hasSize)
+        ? overlayBox.size
+        : mqSize;
+
+    if (_lastOverlayScreenSize != screenSize) {
+      _lastOverlayScreenSize = screenSize;
+      _scheduleOverlayReposition();
+    }
+
+    final composerRenderBox =
+        _composerBoxKey.currentContext?.findRenderObject() as RenderBox?;
+    if (composerRenderBox == null ||
+        !composerRenderBox.hasSize ||
+        !composerRenderBox.attached) {
+      _scheduleOverlayReposition();
+      return const SizedBox.shrink();
+    }
+
+    final targetTopLeft = composerRenderBox.localToGlobal(
+      Offset.zero,
+      ancestor: overlayBox,
+    );
+    final targetSize = composerRenderBox.size;
+
+    const topMargin = 48.0;
+    const bottomMargin = 12.0;
+    const gap = 8.0;
+    final spaceAbove = targetTopLeft.dy - topMargin - gap;
+    final spaceBelow =
+        screenSize.height -
+        (targetTopLeft.dy + targetSize.height) -
+        bottomMargin -
+        gap;
+    final openBelow =
+        (widget.heroMode && spaceAbove < 180.0 && spaceBelow > spaceAbove) ||
+        (spaceAbove < 140.0 && spaceBelow > spaceAbove);
+    final availableHeight = openBelow ? spaceBelow : spaceAbove;
+    final maxAllowedHeight = _hasSlashPopover ? 380.0 : 248.0;
+    final maxHeight = availableHeight.clamp(140.0, maxAllowedHeight);
+
+    final rightSpace = (screenSize.width - targetTopLeft.dx - 12.0).clamp(
+      180.0,
+      screenSize.width,
+    );
+    final maxAllowedWidth = _hasSlashPopover ? 560.0 : 540.0;
+    final popoverWidth = math
+        .min(targetSize.width, math.min(rightSpace, maxAllowedWidth))
+        .clamp(180.0, maxAllowedWidth);
+
+    final Widget popoverChild = _hasSlashPopover
+        ? SlashCommandPopover(
             catalog: _slashCatalog,
             selectedIndex: _slashSelectedIndex,
             providerKind: widget.providerKind,
             providerName: widget.agentName,
             onSelect: _applySlashCommand,
+            maxHeight: maxHeight,
+            margin: EdgeInsets.zero,
+            shadowBelow: openBelow,
           )
-        else if (_hasMentionPopover)
-          WorkspaceMentionPopover(
+        : WorkspaceMentionPopover(
             query: _activeMentionQuery!,
             items: _mentionMatches,
             selectedIndex: _mentionSelectedIndex,
             isLoading: _mentionScanning,
             onSelect: _applyMentionItem,
+            maxHeight: maxHeight,
+            margin: EdgeInsets.zero,
+            shadowBelow: openBelow,
+          );
+
+    return Align(
+      alignment: Alignment.topLeft,
+      child: CompositedTransformFollower(
+        link: _composerLayerLink,
+        showWhenUnlinked: false,
+        targetAnchor: openBelow ? Alignment.bottomLeft : Alignment.topLeft,
+        followerAnchor: openBelow ? Alignment.topLeft : Alignment.bottomLeft,
+        offset: Offset(0, openBelow ? gap : -gap),
+        child: Material(
+          color: Colors.transparent,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: popoverWidth,
+              maxHeight: maxHeight,
+            ),
+            child: popoverChild,
           ),
-        SizedBox(width: double.infinity, child: composerBox),
-      ],
+        ),
+      ),
     );
   }
 
@@ -1981,11 +2268,14 @@ final class _ComposerBarState extends State<ComposerBar> {
         behavior: HitTestBehavior.opaque,
         onTap: () {
           setState(() => _markdownPreviewMode = !_markdownPreviewMode);
-          if (!_markdownPreviewMode) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) widget.focusNode.requestFocus();
-            });
-          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (_markdownPreviewMode) {
+              _previewFocusNode.requestFocus();
+            } else {
+              widget.focusNode.requestFocus();
+            }
+          });
         },
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -2027,19 +2317,27 @@ final class _ComposerBarState extends State<ComposerBar> {
     PolyglotColors colors, {
     required double minHeight,
     required double maxHeight,
-  }) => ConstrainedBox(
-    constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
-    child: SingleChildScrollView(
-      child: widget.controller.text.trim().isEmpty
-          ? Text(
-              'Nothing to preview yet.',
-              style: PolyglotTypography.body(colors.textMuted, size: 13.5),
-            )
-          : PolyglotMarkdownView(
-              data: widget.controller.text,
-              workspacePath: widget.workspacePath,
-              selectable: false,
-            ),
+  }) => Focus(
+    focusNode: _previewFocusNode,
+    onKeyEvent: _handlePreviewKeyEvent,
+    child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _previewFocusNode.requestFocus,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
+        child: SingleChildScrollView(
+          child: widget.controller.text.trim().isEmpty
+              ? Text(
+                  'Nothing to preview yet.',
+                  style: PolyglotTypography.body(colors.textMuted, size: 13.5),
+                )
+              : PolyglotMarkdownView(
+                  data: widget.controller.text,
+                  workspacePath: widget.workspacePath,
+                  selectable: false,
+                ),
+        ),
+      ),
     ),
   );
 
@@ -2158,16 +2456,18 @@ final class _ComposerBarState extends State<ComposerBar> {
             branded: true,
           ),
           const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 185),
-            child: Text(
-              display,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                colors.textPrimary,
-                size: 11.5,
-                weight: FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 185),
+              child: Text(
+                display,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
               ),
             ),
           ),
@@ -2204,9 +2504,19 @@ final class _ComposerBarState extends State<ComposerBar> {
             glowActive: phase > 0.02,
           ),
           const SizedBox(width: 5.5),
-          Text(
-            opt.currentLabel,
-            style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: Text(
+                opt.currentLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11.5,
+                ),
+              ),
+            ),
           ),
           if (widget.isFastModeEnabled) ...[
             const SizedBox(width: 4),
@@ -2269,12 +2579,19 @@ final class _ComposerBarState extends State<ComposerBar> {
             glowIntensity: isPlan ? 1.0 : (isElevated ? 0.92 : 0.65),
           ),
           const SizedBox(width: 5),
-          Text(
-            widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
-            style: PolyglotTypography.uiLabel(
-              fg,
-              size: 11.5,
-              weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 165),
+              child: Text(
+                widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 11.5,
+                  weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
             ),
           ),
           if (interactive) ...[
@@ -2351,16 +2668,18 @@ final class _ComposerBarState extends State<ComposerBar> {
             color: hasFolder ? colors.textSecondary : colors.textMuted,
           ),
           const SizedBox(width: 5.5),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 145),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                hasFolder ? colors.textSecondary : colors.textMuted,
-                size: 11.5,
-                weight: FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 145),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  hasFolder ? colors.textSecondary : colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
               ),
             ),
           ),

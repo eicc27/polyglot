@@ -515,7 +515,8 @@ final class SessionController extends ChangeNotifier {
     }
     if (update is PlanUpdate ||
         update is SessionInfoUpdate ||
-        update is ToolCallPatchUpdate) {
+        update is ToolCallPatchUpdate ||
+        update is GoalUpdate) {
       _persistNow();
     }
   }
@@ -556,6 +557,8 @@ final class SessionController extends ChangeNotifier {
     String? invokedSkillLabel;
     String? compatNotice;
     GoalSnapshot? optimisticGoal;
+    var restoreCollabPlanAfterTurn = false;
+    String? restoreModeAfterTurn;
 
     final parsedSlash = SlashCommandCatalog.parseLeadingSlash(trimmed);
     if (parsedSlash != null) {
@@ -567,30 +570,73 @@ final class SessionController extends ChangeNotifier {
         final hasCollabPlan = _state.collaborationModeConfigOption != null;
         final modeOpt = _state.modeConfigOption;
         String? planModeValue;
+        String? nonPlanFallbackMode;
         if (modeOpt != null) {
           for (final choice in modeOpt.options) {
-            if (choice.value.toLowerCase().contains('plan')) {
+            final lower = choice.value.toLowerCase();
+            if (planModeValue == null && lower.contains('plan')) {
               planModeValue = choice.value;
-              break;
+            }
+            if (lower == 'default') {
+              nonPlanFallbackMode = choice.value;
             }
           }
+          nonPlanFallbackMode ??= modeOpt.options
+              .where((c) => !c.value.toLowerCase().contains('plan'))
+              .firstOrNull
+              ?.value;
         }
-        if (hasCollabPlan) {
-          await setCollaborationPlanMode(true);
-          if (args.isEmpty) {
-            // Bare `/plan` on Codex simply toggles Plan mode cleanly.
+        if (args.isEmpty) {
+          if (hasCollabPlan) {
+            // Bare `/plan` on Codex toggles Plan collaboration mode ON/OFF.
+            await setCollaborationPlanMode(!_state.isCollaborationPlanEnabled);
             return;
+          }
+          if (planModeValue != null) {
+            final currentMode = (_state.currentModeId ?? '').toLowerCase();
+            final isCurrentlyPlan =
+                currentMode == planModeValue.toLowerCase() ||
+                currentMode.contains('plan');
+            if (isCurrentlyPlan) {
+              if (nonPlanFallbackMode != null) {
+                await selectMode(nonPlanFallbackMode);
+              }
+            } else {
+              await selectMode(planModeValue);
+            }
+            return;
+          }
+          // Providers without a native plan mode (e.g. Grok/custom): no-op
+          // instead of sending literal `"/plan"` over the wire.
+          return;
+        }
+
+        if (hasCollabPlan) {
+          final wasInPlan = _state.isCollaborationPlanEnabled;
+          if (!wasInPlan) {
+            await setCollaborationPlanMode(true);
+            restoreCollabPlanAfterTurn = true;
           }
           // Codex rejects `/plan <args>`; send the task directly in Plan mode!
           wireText = args;
         } else if (planModeValue != null) {
-          await selectMode(planModeValue);
-          if (args.isEmpty) return;
+          final previousModeId = _state.currentModeId;
+          final wasInPlan =
+              previousModeId != null &&
+              (previousModeId.toLowerCase() == planModeValue.toLowerCase() ||
+                  previousModeId.toLowerCase().contains('plan'));
+          if (!wasInPlan) {
+            await selectMode(planModeValue);
+            restoreModeAfterTurn =
+                (previousModeId != null && previousModeId.isNotEmpty)
+                ? previousModeId
+                : nonPlanFallbackMode;
+          }
           final nativelyAdvertisesPlan = _state.availableCommands.any(
             (c) => c.name.toLowerCase() == 'plan',
           );
           wireText = nativelyAdvertisesPlan ? '/plan $args' : args;
-        } else if (args.isNotEmpty) {
+        } else {
           effectiveSystemPrefix = [
             if (effectiveSystemPrefix != null &&
                 effectiveSystemPrefix.trim().isNotEmpty)
@@ -621,8 +667,8 @@ final class SessionController extends ChangeNotifier {
         }
       }
       // 3. Centralized Cross-Provider Skills Hub (Tier 1 native vs Tier 3 compat)
-      else if (skillsRegistry != null) {
-        final skill = skillsRegistry.bySlug(parsedSlash.command);
+      else {
+        final skill = skillsRegistry?.bySlug(parsedSlash.command);
         if (skill != null) {
           final plan = SkillCompatibilityBridge.buildInvocation(
             skill: skill,
@@ -634,6 +680,16 @@ final class SessionController extends ChangeNotifier {
           displayText = plan.displayPrompt;
           invokedSkillLabel = skill.slug;
           compatNotice = plan.compatNotice;
+        } else {
+          final nativeCmd = SkillCompatibilityBridge.findNativeCommandName(
+            parsedSlash.command,
+            _state.availableCommands,
+          );
+          if (nativeCmd != null &&
+              nativeCmd.startsWith(r'$') &&
+              !parsedSlash.command.startsWith(r'$')) {
+            wireText = args.isEmpty ? '/$nativeCmd' : '/$nativeCmd $args';
+          }
         }
       }
     }
@@ -701,6 +757,14 @@ final class SessionController extends ChangeNotifier {
         errorDetail: classified.message,
       );
       _persistNow();
+    } finally {
+      if (!_disposed) {
+        if (restoreCollabPlanAfterTurn) {
+          await setCollaborationPlanMode(false);
+        } else if (restoreModeAfterTurn != null) {
+          await selectMode(restoreModeAfterTurn);
+        }
+      }
     }
   }
 
@@ -719,15 +783,53 @@ final class SessionController extends ChangeNotifier {
 
     if (conn != null && acpSessionId != null && _state.isConnected) {
       try {
-        final updated = await conn.client.controlGoal(
+        final res = await conn.client.controlGoal(
           sessionId: acpSessionId,
           action: norm,
           objective: objective,
           tokenBudget: tokenBudget,
         );
         if (_disposed) return;
-        if (updated != null) {
-          _applyReduceResult(SessionReducer.setActiveGoal(_state, updated));
+        if (res.accepted) {
+          if (res.snapshot != null) {
+            _applyReduceResult(
+              SessionReducer.setActiveGoal(_state, res.snapshot),
+            );
+          } else if (norm == 'clear' || norm == 'cancel' || norm == 'stop') {
+            _applyReduceResult(SessionReducer.setActiveGoal(_state, null));
+          } else if (norm == 'pause') {
+            _applyReduceResult(
+              SessionReducer.setActiveGoal(
+                _state,
+                (_state.activeGoal ??
+                        const GoalSnapshot(status: GoalStatus.paused))
+                    .copyWith(status: GoalStatus.paused),
+              ),
+            );
+          } else if (norm == 'resume') {
+            _applyReduceResult(
+              SessionReducer.setActiveGoal(
+                _state,
+                (_state.activeGoal ??
+                        const GoalSnapshot(status: GoalStatus.active))
+                    .copyWith(status: GoalStatus.active),
+              ),
+            );
+          } else if (norm == 'set' &&
+              objective != null &&
+              objective.trim().isNotEmpty) {
+            _applyReduceResult(
+              SessionReducer.setActiveGoal(
+                _state,
+                GoalSnapshot(
+                  status: GoalStatus.active,
+                  objective: objective.trim(),
+                  tokenBudget: tokenBudget,
+                ),
+              ),
+            );
+          }
+          _persistNow();
           return;
         }
       } catch (_) {
@@ -736,8 +838,13 @@ final class SessionController extends ChangeNotifier {
     }
 
     if (norm == 'clear') {
+      final wasBusy = _state.isBusy;
+      if (wasBusy) {
+        cancelTurn();
+      }
       _applyReduceResult(SessionReducer.setActiveGoal(_state, null));
-      if (!_state.isBusy &&
+      _persistNow();
+      if (!wasBusy &&
           _state.availableCommands.any(
             (c) => c.name.toLowerCase() == 'goal',
           ) &&
@@ -748,6 +855,10 @@ final class SessionController extends ChangeNotifier {
     }
 
     if (norm == 'pause') {
+      final wasBusy = _state.isBusy;
+      if (wasBusy) {
+        cancelTurn();
+      }
       _applyReduceResult(
         SessionReducer.setActiveGoal(
           _state,
@@ -755,7 +866,8 @@ final class SessionController extends ChangeNotifier {
               .copyWith(status: GoalStatus.paused),
         ),
       );
-      if (!_state.isBusy &&
+      _persistNow();
+      if (!wasBusy &&
           _profile.providerKind != AgentProviderKind.antigravity) {
         unawaited(sendPrompt('/goal pause'));
       }
@@ -770,6 +882,7 @@ final class SessionController extends ChangeNotifier {
               .copyWith(status: GoalStatus.active),
         ),
       );
+      _persistNow();
       if (!_state.isBusy) {
         final goalPrompt =
             _profile.providerKind == AgentProviderKind.antigravity

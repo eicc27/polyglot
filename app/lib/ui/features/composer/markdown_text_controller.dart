@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -29,30 +31,151 @@ final class MarkdownTextEditingController extends TextEditingController {
       return TextSpan(style: baseStyle, text: '');
     }
 
-    // While an IME composing region is active, preserve Flutter's exact
-    // composing underline so CJK/dead-key input never glitches.
+    final spans = _styleText(context, raw, baseStyle);
+
+    // While an IME composing region is active, preserve Flutter's composing
+    // underline by slicing and merging decoration onto the styled spans so
+    // fenced code blocks, headings, bold spans, and mid-line `/commands` stay
+    // intact with exact 1:1 UTF-16 character offsets.
     final composing = value.composing;
     if (withComposing &&
         composing.isValid &&
         !composing.isCollapsed &&
+        composing.isNormalized &&
+        composing.start >= 0 &&
         composing.end <= raw.length) {
       return TextSpan(
         style: baseStyle,
-        children: [
-          ..._styleText(context, raw.substring(0, composing.start), baseStyle),
-          TextSpan(
-            text: raw.substring(composing.start, composing.end),
-            style: baseStyle.copyWith(decoration: TextDecoration.underline),
-          ),
-          ..._styleText(context, raw.substring(composing.end), baseStyle),
-        ],
+        children: _applyComposingUnderline(
+          spans,
+          baseStyle: baseStyle,
+          composingStart: composing.start,
+          composingEnd: composing.end,
+        ),
       );
     }
 
-    return TextSpan(
-      style: baseStyle,
-      children: _styleText(context, raw, baseStyle),
-    );
+    return TextSpan(style: baseStyle, children: spans);
+  }
+
+  static List<InlineSpan> _applyComposingUnderline(
+    List<InlineSpan> spans, {
+    required TextStyle baseStyle,
+    required int composingStart,
+    required int composingEnd,
+  }) {
+    var offset = 0;
+
+    List<InlineSpan> walk(List<InlineSpan> input, TextStyle inheritedStyle) {
+      final result = <InlineSpan>[];
+      for (final span in input) {
+        if (span is! TextSpan) {
+          offset += 1;
+          result.add(span);
+          continue;
+        }
+        final effectiveStyle = span.style ?? inheritedStyle;
+        final text = span.text;
+        final children = span.children;
+        final hasChildren = children != null && children.isNotEmpty;
+
+        if (!hasChildren) {
+          if (text == null || text.isEmpty) {
+            result.add(span);
+            continue;
+          }
+          final segStart = offset;
+          final segEnd = offset + text.length;
+          offset = segEnd;
+          final overlapStart = math.max(segStart, composingStart);
+          final overlapEnd = math.min(segEnd, composingEnd);
+          if (overlapStart >= overlapEnd) {
+            result.add(span);
+            continue;
+          }
+          if (overlapStart > segStart) {
+            result.add(
+              TextSpan(
+                text: text.substring(0, overlapStart - segStart),
+                style: span.style,
+              ),
+            );
+          }
+          result.add(
+            TextSpan(
+              text: text.substring(
+                overlapStart - segStart,
+                overlapEnd - segStart,
+              ),
+              style: _withComposingUnderline(effectiveStyle),
+            ),
+          );
+          if (overlapEnd < segEnd) {
+            result.add(
+              TextSpan(
+                text: text.substring(overlapEnd - segStart),
+                style: span.style,
+              ),
+            );
+          }
+          continue;
+        }
+
+        final nestedChildren = <InlineSpan>[];
+        if (text != null && text.isNotEmpty) {
+          final segStart = offset;
+          final segEnd = offset + text.length;
+          offset = segEnd;
+          final overlapStart = math.max(segStart, composingStart);
+          final overlapEnd = math.min(segEnd, composingEnd);
+          if (overlapStart >= overlapEnd) {
+            nestedChildren.add(TextSpan(text: text, style: effectiveStyle));
+          } else {
+            if (overlapStart > segStart) {
+              nestedChildren.add(
+                TextSpan(
+                  text: text.substring(0, overlapStart - segStart),
+                  style: effectiveStyle,
+                ),
+              );
+            }
+            nestedChildren.add(
+              TextSpan(
+                text: text.substring(
+                  overlapStart - segStart,
+                  overlapEnd - segStart,
+                ),
+                style: _withComposingUnderline(effectiveStyle),
+              ),
+            );
+            if (overlapEnd < segEnd) {
+              nestedChildren.add(
+                TextSpan(
+                  text: text.substring(overlapEnd - segStart),
+                  style: effectiveStyle,
+                ),
+              );
+            }
+          }
+        }
+        nestedChildren.addAll(walk(children, effectiveStyle));
+        result.add(TextSpan(style: span.style, children: nestedChildren));
+      }
+      return result;
+    }
+
+    return walk(spans, baseStyle);
+  }
+
+  static TextStyle _withComposingUnderline(TextStyle style) {
+    final existing = style.decoration;
+    final decoration = existing == null || existing == TextDecoration.none
+        ? TextDecoration.underline
+        : TextDecoration.combine(<TextDecoration>[
+            existing,
+            TextDecoration.underline,
+          ]);
+    return style.copyWith(decoration: decoration);
   }
 
   static List<InlineSpan> _styleText(
@@ -250,13 +373,167 @@ final class MarkdownTextEditingController extends TextEditingController {
 
   static final RegExp _inlineTokenPattern = RegExp(
     r'(`[^`\n]+`)' // 1: inline code
-    r'|(\$\$[^$\n]+\$\$|\$[^$\s][^$\n]*?\$)' // 2: LaTeX math
-    r'|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)' // 3: bold
-    r'|(\*[^*\s][^*\n]*?\*|_[^_\s][^_\n]*?_)' // 4: italic
-    r'|(~~[^~\n]+?~~)' // 5: strikethrough
+    r'|((?<!\\)\$\$[^\s$](?:[^$\n]*?[^\s$])?\$\$|(?<!\\)(?<!\$)\$[^\s$](?:[^$\n]*?[^\s$])?\$(?![\w$]))' // 2: LaTeX math
+    r'|(\*\*(?=[^\s*])[^*\n]*?[^\s*]\*\*|(?<![\w.])__(?=[^\s_])[^_\n]*?[^\s_]__(?![\w(]))' // 3: bold
+    r'|(\*(?=[^\s*])[^*\n]*?[^\s*]\*|(?<![\w])_(?=[^\s_])[^_\n]*?[^\s_]_(?![\w]))' // 4: italic
+    r'|(~~(?=[^\s~])[^~\n]*?[^\s~]~~)' // 5: strikethrough
     r'|(\[[^\]\n]+\]\([^)\n]+\))' // 6: markdown link
     r'|((?:^|(?<=\s))@[^\s@]+)', // 7: @workspace mention
   );
+
+  static final RegExp _mathOperatorPattern = RegExp(r'[\\^_=+\-*/<>|{}()\[\]]');
+  static final RegExp _currencyNumberPrefixPattern = RegExp(
+    r'^\d[\d,.]*(?:\s|$)',
+  );
+  static final RegExp _monomialPattern = RegExp(r'^\d+(?:\.\d+)?[a-zA-Z]$');
+
+  /// Standard Python/JS/C++ dunder names that must never be styled as `__bold__`
+  /// or trigger Markdown preview detection when typed bare in coding prompts.
+  static const Set<String> _dunderIdentifiers = <String>{
+    'init',
+    'new',
+    'del',
+    'repr',
+    'str',
+    'bytes',
+    'format',
+    'hash',
+    'bool',
+    'call',
+    'len',
+    'length_hint',
+    'iter',
+    'next',
+    'reversed',
+    'contains',
+    'enter',
+    'exit',
+    'aenter',
+    'aexit',
+    'aiter',
+    'anext',
+    'await',
+    'getitem',
+    'setitem',
+    'delitem',
+    'missing',
+    'getattr',
+    'getattribute',
+    'setattr',
+    'delattr',
+    'dir',
+    'get',
+    'set',
+    'delete',
+    'slots',
+    'dict',
+    'class',
+    'bases',
+    'mro',
+    'subclasses',
+    'name',
+    'main',
+    'doc',
+    'file',
+    'package',
+    'spec',
+    'path',
+    'all',
+    'module',
+    'qualname',
+    'annotations',
+    'defaults',
+    'code',
+    'globals',
+    'closure',
+    'version',
+    'author',
+    'future',
+    'debug',
+    'builtins',
+    'import',
+    'loader',
+    'cached',
+    'post_init',
+    'init_subclass',
+    'set_name',
+    'class_getitem',
+    'eq',
+    'ne',
+    'lt',
+    'le',
+    'gt',
+    'ge',
+    'add',
+    'sub',
+    'mul',
+    'truediv',
+    'floordiv',
+    'mod',
+    'pow',
+    'and',
+    'or',
+    'xor',
+    'copy',
+    'deepcopy',
+    'reduce',
+    'getstate',
+    'setstate',
+    'proto',
+    'line',
+    'func',
+    'date',
+    'time',
+    'cplusplus',
+    'stdc',
+  };
+
+  static bool _isDigit(int codeUnit) => codeUnit >= 0x30 && codeUnit <= 0x39;
+
+  static bool _isWordChar(int codeUnit) =>
+      (codeUnit >= 0x30 && codeUnit <= 0x39) ||
+      (codeUnit >= 0x41 && codeUnit <= 0x5A) ||
+      (codeUnit >= 0x61 && codeUnit <= 0x7A) ||
+      codeUnit == 0x5F;
+
+  static bool _isDunderIdentifier(String inner) =>
+      _dunderIdentifiers.contains(inner.toLowerCase());
+
+  static bool _isLikelyLatexMath(String text, Match m) {
+    final raw = m.group(0)!;
+    if (raw.startsWith(r'$$') && raw.endsWith(r'$$') && raw.length > 4) {
+      return true;
+    }
+    if (raw.length < 3 || !raw.startsWith(r'$') || !raw.endsWith(r'$')) {
+      return false;
+    }
+    if (m.end < text.length && _isWordChar(text.codeUnitAt(m.end))) {
+      return false;
+    }
+    final inner = raw.substring(1, raw.length - 1);
+    if (inner.isEmpty ||
+        inner.startsWith(' ') ||
+        inner.startsWith('\t') ||
+        inner.endsWith(' ') ||
+        inner.endsWith('\t')) {
+      return false;
+    }
+    final hasMathOperator = _mathOperatorPattern.hasMatch(inner);
+    if (m.start > 0 &&
+        _isDigit(text.codeUnitAt(m.start - 1)) &&
+        !hasMathOperator) {
+      return false;
+    }
+    if (_isDigit(inner.codeUnitAt(0))) {
+      if (_currencyNumberPrefixPattern.hasMatch(inner) && !hasMathOperator) {
+        return false;
+      }
+      if (!hasMathOperator && !_monomialPattern.hasMatch(inner)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static List<InlineSpan> _styleInlines(
     String text, {
@@ -287,19 +564,29 @@ final class MarkdownTextEditingController extends TextEditingController {
         spans.add(TextSpan(text: '`', style: markerStyle));
       } else if (m.group(2) != null) {
         // $math$ / $$math$$
-        spans.add(TextSpan(text: m.group(2)!, style: mathStyle));
+        final raw = m.group(2)!;
+        if (_isLikelyLatexMath(text, m)) {
+          spans.add(TextSpan(text: raw, style: mathStyle));
+        } else {
+          spans.add(TextSpan(text: raw, style: baseStyle));
+        }
       } else if (m.group(3) != null) {
         // **bold** / __bold__
         final raw = m.group(3)!;
         final delim = raw.substring(0, 2);
-        spans.add(TextSpan(text: delim, style: markerStyle));
-        spans.add(
-          TextSpan(
-            text: raw.substring(2, raw.length - 2),
-            style: baseStyle.copyWith(fontWeight: FontWeight.w600),
-          ),
-        );
-        spans.add(TextSpan(text: delim, style: markerStyle));
+        final inner = raw.substring(2, raw.length - 2);
+        if (delim == '__' && _isDunderIdentifier(inner)) {
+          spans.add(TextSpan(text: raw, style: baseStyle));
+        } else {
+          spans.add(TextSpan(text: delim, style: markerStyle));
+          spans.add(
+            TextSpan(
+              text: inner,
+              style: baseStyle.copyWith(fontWeight: FontWeight.w600),
+            ),
+          );
+          spans.add(TextSpan(text: delim, style: markerStyle));
+        }
       } else if (m.group(4) != null) {
         // *italic* / _italic_
         final raw = m.group(4)!;
@@ -365,14 +652,35 @@ final class MarkdownTextEditingController extends TextEditingController {
 
 /// Reusable desktop Markdown editing actions for any [TextEditingController].
 abstract final class MarkdownInputActions {
+  static final RegExp _markdownSyntaxPattern = RegExp(
+    r'(^#{1,6}\s|\*\*(?=[^\s*])[^*\n]*?[^\s*]\*\*|`[^`\n]+`|^\s*(?:```|~~~)|^\s*>\s|^\s*[-*+]\s|^\s*\d+\.\s|~~(?=[^\s~])[^~\n]*?[^\s~]~~|\[[^\]\n]+\]\([^)\n]+\)|(?<![\w])_(?=[^\s_])[^_\n]*?[^\s_]_(?![\w]))',
+    multiLine: true,
+  );
+
+  static final RegExp _underscoreBoldSyntaxPattern = RegExp(
+    r'(?<![\w.])__(?=[^\s_])([^_\n]*?[^\s_])__(?![\w(])',
+  );
+
+  static final RegExp _latexMathSyntaxPattern = RegExp(
+    r'(?<!\\)\$\$[^\s$](?:[^$\n]*?[^\s$])?\$\$|(?<!\\)(?<!\$)\$[^\s$](?:[^$\n]*?[^\s$])?\$(?![\w$])',
+  );
+
   /// Returns true when [text] contains non-trivial Markdown constructs so the
   /// composer can surface its subtle `Preview` toggle automatically.
   static bool containsMarkdownSyntax(String text) {
     if (text.trim().isEmpty) return false;
-    return RegExp(
-      r'(^#{1,6}\s|\*\*|__|`|```|^>\s|^[-*+]\s|^\d+\.\s|\$[^$\n]+\$|\[[^\]]+\]\([^)]+\))',
-      multiLine: true,
-    ).hasMatch(text);
+    if (_markdownSyntaxPattern.hasMatch(text)) return true;
+    for (final m in _underscoreBoldSyntaxPattern.allMatches(text)) {
+      if (!MarkdownTextEditingController._isDunderIdentifier(m.group(1)!)) {
+        return true;
+      }
+    }
+    for (final m in _latexMathSyntaxPattern.allMatches(text)) {
+      if (MarkdownTextEditingController._isLikelyLatexMath(text, m)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Wraps the current selection with [prefix] and [suffix] (or toggles them
@@ -388,7 +696,7 @@ abstract final class MarkdownInputActions {
     final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
     final selected = text.substring(start, end);
 
-    // Toggle off if already enclosed by prefix/suffix
+    // Toggle off if already enclosed by prefix/suffix outside the selection.
     if (start >= prefix.length &&
         end + suffix.length <= text.length &&
         text.substring(start - prefix.length, start) == prefix &&
@@ -405,6 +713,39 @@ abstract final class MarkdownInputActions {
         ),
       );
       return;
+    }
+
+    // Toggle off if the selection itself includes the surrounding prefix/suffix
+    // (e.g. selecting `**bold**` 0..8 unwraps to `bold`).
+    if (selected.length >= prefix.length + suffix.length &&
+        selected.startsWith(prefix) &&
+        selected.endsWith(suffix)) {
+      final unwrapped = selected.substring(
+        prefix.length,
+        selected.length - suffix.length,
+      );
+      final isBoldSelectedForItalic =
+          prefix == '*' &&
+          suffix == '*' &&
+          selected.startsWith('**') &&
+          selected.endsWith('**') &&
+          !selected.startsWith('***');
+      final spansMultipleDelimiters =
+          prefix == suffix &&
+          prefix.length >= 2 &&
+          unwrapped.contains(prefix);
+      if (!isBoldSelectedForItalic && !spansMultipleDelimiters) {
+        final updated =
+            text.substring(0, start) + unwrapped + text.substring(end);
+        controller.value = TextEditingValue(
+          text: updated,
+          selection: TextSelection(
+            baseOffset: start,
+            extentOffset: start + unwrapped.length,
+          ),
+        );
+        return;
+      }
     }
 
     final updated =
@@ -462,15 +803,18 @@ abstract final class MarkdownInputActions {
     final sel = controller.selection;
     if (!sel.isValid || !sel.isCollapsed) return false;
     final cursor = sel.baseOffset.clamp(0, text.length);
-    final lineStart = text.lastIndexOf('\n', cursor == 0 ? 0 : cursor - 1);
-    final startIdx = (cursor > 0 && lineStart >= 0) ? lineStart + 1 : 0;
-    final currentLine = text.substring(startIdx, cursor);
+    final lineStart = cursor > 0 ? text.lastIndexOf('\n', cursor - 1) : -1;
+    final startIdx = lineStart >= 0 ? lineStart + 1 : 0;
+    final nextNewline = text.indexOf('\n', cursor);
+    final lineEnd = nextNewline >= 0 ? nextNewline : text.length;
+    final beforeCursor = text.substring(startIdx, cursor);
+    final fullLine = text.substring(startIdx, lineEnd);
 
     // Match unordered bullet (`- `, `* `, `+ `), task (`- [ ] `), quote (`> `),
-    // or numbered list (`1. `).
+    // or numbered list (`1. `) before the cursor.
     final match = RegExp(
-      r'^(\s*)(?:([-*+])\s+(\[[ xX]\]\s+)?|(\d+)\.\s+|(>\s?))(.*)$',
-    ).firstMatch(currentLine);
+      r'^(\s*)(?:([-*+])\s+(\[[ xX]\]\s+)?|(\d+)\.\s+|(>\s?))',
+    ).firstMatch(beforeCursor);
     if (match == null) return false;
 
     final indent = match.group(1) ?? '';
@@ -478,11 +822,13 @@ abstract final class MarkdownInputActions {
     final checkbox = match.group(3);
     final numStr = match.group(4);
     final quote = match.group(5);
-    final body = match.group(6) ?? '';
+    final fullBody = fullLine.substring(match.end);
 
-    // Pressing Shift+Enter on an empty list item exits the list cleanly.
-    if (body.trim().isEmpty) {
-      final updated = text.substring(0, startIdx) + text.substring(cursor);
+    // Pressing Shift+Enter on an empty list item exits the list cleanly, but
+    // only when the entire current line (including text after the cursor) has
+    // no content.
+    if (fullBody.trim().isEmpty) {
+      final updated = text.substring(0, startIdx) + text.substring(lineEnd);
       controller.value = TextEditingValue(
         text: updated,
         selection: TextSelection.collapsed(offset: startIdx),

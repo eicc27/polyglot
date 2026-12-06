@@ -12,6 +12,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import 'default_preview_plugins.dart';
+import 'plugins/code_diff_preview_plugin.dart';
 import 'preview_plugin.dart';
 
 /// Host container for Polyglot's **Preview Plugin Hub** inside the Right
@@ -45,6 +46,7 @@ final class FilePreviewPane extends StatefulWidget {
 
 final class _FilePreviewPaneState extends State<FilePreviewPane> {
   FilePreviewPayload? _payload;
+  String? _loadedPath;
   bool _loading = false;
   String? _selectedPluginId;
   bool _dirty = false;
@@ -57,7 +59,8 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
   @override
   void initState() {
     super.initState();
-    _loadCurrent();
+    _selectedPluginId = widget.request?.preferredPluginId;
+    unawaited(_loadCurrent(fromInit: true));
   }
 
   @override
@@ -65,29 +68,67 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     super.didUpdateWidget(oldWidget);
     final a = oldWidget.request;
     final b = widget.request;
-    if (a?.path != b?.path ||
+    final pathChanged = a?.path != b?.path;
+    final payloadInputChanged =
+        pathChanged ||
         a?.inlineText != b?.inlineText ||
         a?.diffOldText != b?.diffOldText ||
-        a?.preferredPluginId != b?.preferredPluginId) {
+        a?.inlineBytes != b?.inlineBytes ||
+        a?.mimeType != b?.mimeType;
+    if (payloadInputChanged || a?.preferredPluginId != b?.preferredPluginId) {
       _selectedPluginId = b?.preferredPluginId;
-      _dirty = false;
-      _loadCurrent();
+      if (pathChanged) {
+        _payload = null;
+        _loadedPath = null;
+        _dirty = false;
+      } else if (payloadInputChanged) {
+        _dirty = false;
+      }
+      if (payloadInputChanged) {
+        unawaited(_loadCurrent());
+      }
+    } else if (b?.startLine != null &&
+        b!.startLine! > 0 &&
+        (a?.startLine != b.startLine || a?.endLine != b.endLine) &&
+        b.preferredPluginId == null) {
+      _selectedPluginId = null;
     }
   }
 
-  Future<void> _loadCurrent() async {
+  Future<void> _loadCurrent({bool fromInit = false}) async {
     final req = widget.request;
     if (req == null) {
-      if (mounted) {
+      if (fromInit) {
+        _payload = null;
+        _loadedPath = null;
+        _loading = false;
+        _dirty = false;
+      } else if (mounted) {
         setState(() {
           _payload = null;
+          _loadedPath = null;
           _loading = false;
+          _dirty = false;
         });
       }
       return;
     }
     final epoch = ++_loadEpoch;
-    setState(() => _loading = true);
+    if (fromInit) {
+      _loading = true;
+      if (_loadedPath != req.path) {
+        _payload = null;
+        _loadedPath = null;
+      }
+    } else {
+      setState(() {
+        _loading = true;
+        if (_loadedPath != req.path) {
+          _payload = null;
+          _loadedPath = null;
+        }
+      });
+    }
     final payload = await FilePreviewLoader.load(
       req.path,
       workspacePath: req.workspacePath,
@@ -99,6 +140,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     if (!mounted || epoch != _loadEpoch) return;
     setState(() {
       _payload = payload;
+      _loadedPath = req.path;
       _loading = false;
     });
   }
@@ -149,7 +191,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       );
     }
 
-    if (_loading && _payload == null) {
+    if (_loading && (_payload == null || _loadedPath != req.path)) {
       return Center(
         child: SizedBox(
           width: 18,
@@ -162,7 +204,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       );
     }
 
-    final payload = _payload;
+    final payload = _loadedPath == req.path ? _payload : null;
     if (payload == null) return const SizedBox.shrink();
 
     final desc = payload.descriptor;
@@ -170,7 +212,9 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
         _selectedPluginId ??
         req.preferredPluginId ??
         (desc.isMarkdown
-            ? widget.settings?.defaultMarkdownPreviewPluginId
+            ? (req.startLine != null && req.startLine! > 0
+                  ? CodeDiffPreviewPlugin.pluginId
+                  : widget.settings?.defaultMarkdownPreviewPluginId)
             : null);
     final matchedPlugins = _registry.resolvePlugins(
       desc,
@@ -179,6 +223,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     final activePlugin = matchedPlugins.isNotEmpty
         ? matchedPlugins.first
         : null;
+    final showDirtyDot = _dirty && (activePlugin?.supportsEdit ?? false);
 
     final relDir = _relativeDirLabel(req.path, req.workspacePath);
     final lineRangeLabel = req.lineRangeLabel;
@@ -211,7 +256,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                             ),
                           ),
                         ),
-                        if (_dirty) ...[
+                        if (showDirtyDot) ...[
                           const SizedBox(width: 6),
                           StatusDot(color: colors.accentPrimary, size: 6),
                         ],
@@ -241,104 +286,178 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                 ],
               ),
               const SizedBox(height: 6),
-              Row(
-                children: [
-                  if (relDir != null)
-                    Expanded(
-                      child: Text(
-                        relDir,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.mono(
-                          colors.textMuted,
-                          size: 10.5,
-                        ),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  if (matchedPlugins.length > 1) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.all(2),
-                      decoration: BoxDecoration(
-                        color: colors.bgCanvas,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: colors.borderSubtle.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final plugin in matchedPlugins)
-                            _PluginTabChip(
-                              label: plugin.displayName,
-                              selected: plugin.id == activePlugin?.id,
-                              onTap: () =>
-                                  setState(() => _selectedPluginId = plugin.id),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 360;
+                  final Widget? pluginSwitcher = matchedPlugins.length > 1
+                      ? Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: colors.bgCanvas,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: colors.borderSubtle.withValues(alpha: 0.7),
                             ),
-                        ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final plugin in matchedPlugins)
+                                _PluginTabChip(
+                                  label: plugin.displayName,
+                                  selected: plugin.id == activePlugin?.id,
+                                  onTap: () {
+                                    if (plugin.id == activePlugin?.id) return;
+                                    setState(() {
+                                      _selectedPluginId = plugin.id;
+                                      _dirty = false;
+                                    });
+                                  },
+                                ),
+                            ],
+                          ),
+                        )
+                      : null;
+
+                  final actionsRow = Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PolyglotIconButton(
+                        icon: _copied
+                            ? PolyglotIcons.check
+                            : PolyglotIcons.copy,
+                        tooltip: _copied ? 'Copied' : 'Copy contents',
+                        size: 13,
+                        padding: const EdgeInsets.all(4),
+                        color: _copied ? colors.statusOk : null,
+                        onPressed: _copyContent,
                       ),
-                    ),
-                  ],
-                  const SizedBox(width: 6),
-                  PolyglotIconButton(
-                    icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                    tooltip: _copied ? 'Copied' : 'Copy contents',
-                    size: 13,
-                    padding: const EdgeInsets.all(4),
-                    color: _copied ? colors.statusOk : null,
-                    onPressed: _copyContent,
-                  ),
-                  PolyglotChip(
-                    onTap: () => unawaited(
-                      DesktopWindow.openInExternalEditor(
-                        req.path,
-                        workspacePath: req.workspacePath,
-                        line: req.startLine,
-                        settings: widget.settings,
-                      ),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    borderRadius: 5,
-                    backgroundColor: colors.bgHover,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          PolyglotIcons.openInNew,
-                          size: 11,
-                          color: colors.textSecondary,
+                      if (compact)
+                        PolyglotIconButton(
+                          icon: PolyglotIcons.openInNew,
+                          tooltip: 'Open in $editorLabel',
+                          size: 13,
+                          padding: const EdgeInsets.all(4),
+                          onPressed: () => unawaited(
+                            DesktopWindow.openInExternalEditor(
+                              req.path,
+                              workspacePath: req.workspacePath,
+                              line: req.startLine,
+                              settings: widget.settings,
+                            ),
+                          ),
+                        )
+                      else
+                        PolyglotChip(
+                          onTap: () => unawaited(
+                            DesktopWindow.openInExternalEditor(
+                              req.path,
+                              workspacePath: req.workspacePath,
+                              line: req.startLine,
+                              settings: widget.settings,
+                            ),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          borderRadius: 5,
+                          backgroundColor: colors.bgHover,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                PolyglotIcons.openInNew,
+                                size: 11,
+                                color: colors.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                editorLabel,
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textSecondary,
+                                  size: 10.5,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          editorLabel,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textSecondary,
-                            size: 10.5,
+                      const SizedBox(width: 2),
+                      PolyglotIconButton(
+                        icon: PolyglotIcons.folderOpen,
+                        tooltip: 'Reveal in folder',
+                        size: 13,
+                        padding: const EdgeInsets.all(4),
+                        onPressed: () => unawaited(
+                          DesktopWindow.revealInFileManager(
+                            req.path,
+                            workspacePath: req.workspacePath,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (relDir != null) ...[
+                          Text(
+                            relDir,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 10.5,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                        ],
+                        SizedBox(
+                          width: constraints.maxWidth,
+                          child: Wrap(
+                            alignment: pluginSwitcher != null
+                                ? WrapAlignment.spaceBetween
+                                : WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              ?pluginSwitcher,
+                              actionsRow,
+                            ],
                           ),
                         ),
                       ],
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.folderOpen,
-                    tooltip: 'Reveal in folder',
-                    size: 13,
-                    padding: const EdgeInsets.all(4),
-                    onPressed: () => unawaited(
-                      DesktopWindow.revealInFileManager(
-                        req.path,
-                        workspacePath: req.workspacePath,
-                      ),
-                    ),
-                  ),
-                ],
+                    );
+                  }
+
+                  return Row(
+                    children: [
+                      if (relDir != null)
+                        Expanded(
+                          child: Text(
+                            relDir,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 10.5,
+                            ),
+                          ),
+                        )
+                      else
+                        const Spacer(),
+                      if (pluginSwitcher != null) ...[
+                        const SizedBox(width: 6),
+                        pluginSwitcher,
+                      ],
+                      const SizedBox(width: 6),
+                      actionsRow,
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -406,16 +525,26 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           color: colors.bgSubtle,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                _leftStatusText(payload),
-                style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+              Flexible(
+                child: Text(
+                  _leftStatusText(payload),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+                ),
               ),
-              const Spacer(),
-              Text(
-                '${payload.formattedSize}'
-                '${activePlugin != null ? ' · ${activePlugin.displayName}' : ''}',
-                style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '${payload.formattedSize}'
+                  '${activePlugin != null ? ' · ${activePlugin.displayName}' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+                ),
               ),
             ],
           ),
@@ -429,6 +558,9 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     final kind = ext.isNotEmpty ? ext : payload.descriptor.mimeType;
     if (payload.lineCount > 0) {
       return '$kind · UTF-8 · ${payload.lineCount} lines';
+    }
+    if (ext.isEmpty) {
+      return payload.descriptor.mimeType;
     }
     return '$kind · ${payload.descriptor.mimeType}';
   }

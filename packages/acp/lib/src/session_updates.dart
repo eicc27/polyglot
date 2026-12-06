@@ -6,11 +6,10 @@ final class SessionUpdateEvent {
   const SessionUpdateEvent({required this.sessionId, required this.update});
 
   factory SessionUpdateEvent.fromJson(Map<String, Object?> params) {
-    final sessionId = requireString(
-      params,
-      'sessionId',
-      context: 'session/update',
-    );
+    final sessionId =
+        optionalString(params, 'sessionId') ??
+        optionalString(params, 'session_id') ??
+        requireString(params, 'sessionId', context: 'session/update');
     final updateMap = requireJsonMap(
       params['update'],
       context: 'session/update.update',
@@ -195,25 +194,35 @@ final class AvailableCommand {
     required this.name,
     required this.description,
     this.inputHint,
+    this.meta,
   });
 
   factory AvailableCommand.fromJson(Map<String, Object?> json) {
     final inputMap = optionalJsonMap(json['input'], context: 'command.input');
+    final rawMeta = json['_meta'];
+    final meta = rawMeta is Map<Object?, Object?>
+        ? Map<String, Object?>.unmodifiable(
+            requireJsonMap(rawMeta, context: 'AvailableCommand._meta'),
+          )
+        : null;
     return AvailableCommand(
       name: requireString(json, 'name', context: 'AvailableCommand'),
       description: optionalString(json, 'description') ?? '',
       inputHint: inputMap != null ? optionalString(inputMap, 'hint') : null,
+      meta: meta,
     );
   }
 
   final String name;
   final String description;
   final String? inputHint;
+  final Map<String, Object?>? meta;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'name': name,
     'description': description,
     if (inputHint != null) 'input': <String, Object?>{'hint': inputHint},
+    if (meta != null && meta!.isNotEmpty) '_meta': meta,
   };
 }
 
@@ -286,12 +295,11 @@ sealed class SessionUpdate {
           ),
         ),
       ),
-      'session_info_update' => SessionInfoUpdate(
-        title: optionalString(json, 'title'),
-        updatedAt: optionalString(json, 'updatedAt'),
-      ),
+      'session_info_update' => _parseSessionInfoUpdate(json),
       'usage_update' => _parseUsageUpdate(json),
-      'goal_update' || 'goal' => GoalUpdate(goal: GoalSnapshot.fromJson(json)),
+      'goal_update' || 'goal_updated' || 'goal' => GoalUpdate(
+        goal: GoalSnapshot.fromJson(json),
+      ),
       _ => UnknownSessionUpdate(
         kind: kind,
         raw: Map<String, Object?>.unmodifiable(json),
@@ -329,42 +337,125 @@ sealed class SessionUpdate {
         rawOutput: json['rawOutput'],
       );
 
-  static ToolCallPatchUpdate _parseToolCallPatch(Map<String, Object?> json) =>
-      ToolCallPatchUpdate(
-        toolCallId: requireString(
-          json,
-          'toolCallId',
-          context: 'tool_call_update',
-        ),
-        name: optionalString(json, 'name'),
-        title: optionalString(json, 'title'),
-        kind: optionalString(json, 'kind'),
-        status: ToolCallStatus.tryFromWire(optionalString(json, 'status')),
-        locations: json.containsKey('locations')
-            ? optionalList(
-                json,
-                'locations',
-                (raw) => ToolCallLocation.fromJson(
-                  requireJsonMap(raw, context: 'ToolCallLocation'),
-                ),
-              )
-            : null,
-        content: json.containsKey('content')
-            ? optionalList(
-                json,
-                'content',
-                (raw) => ToolCallContent.fromJson(
-                  requireJsonMap(raw, context: 'ToolCallContent'),
-                ),
-              )
-            : null,
-        rawInput: json.containsKey('rawInput')
-            ? json['rawInput']
-            : (json.containsKey('args') ? json['args'] : null),
-        hasRawInput: json.containsKey('rawInput') || json.containsKey('args'),
-        rawOutput: json.containsKey('rawOutput') ? json['rawOutput'] : null,
-        hasRawOutput: json.containsKey('rawOutput'),
-      );
+  static ToolCallPatchUpdate _parseToolCallPatch(Map<String, Object?> json) {
+    String? terminalOutputDelta;
+    String? terminalMetaId;
+    int? terminalExitCode;
+
+    final rawMeta = json['_meta'];
+    if (rawMeta is Map<Object?, Object?>) {
+      final meta = requireJsonMap(rawMeta, context: 'tool_call_update._meta');
+      terminalMetaId =
+          optionalString(meta, 'terminal_id') ??
+          optionalString(meta, 'terminalId');
+
+      final rawDelta = meta['terminal_output_delta'] ?? meta['terminal_output'];
+      if (rawDelta is String) {
+        terminalOutputDelta = rawDelta;
+      } else if (rawDelta is Map<Object?, Object?>) {
+        final deltaMap = requireJsonMap(
+          rawDelta,
+          context: 'tool_call_update._meta.terminal_output',
+        );
+        terminalOutputDelta =
+            optionalString(deltaMap, 'data') ??
+            optionalString(deltaMap, 'output') ??
+            optionalString(deltaMap, 'text');
+        terminalMetaId ??=
+            optionalString(deltaMap, 'terminal_id') ??
+            optionalString(deltaMap, 'terminalId');
+      }
+
+      final rawExit = meta['terminal_exit'];
+      if (rawExit is num) {
+        terminalExitCode = rawExit.toInt();
+      } else if (rawExit is Map<Object?, Object?>) {
+        final exitMap = requireJsonMap(
+          rawExit,
+          context: 'tool_call_update._meta.terminal_exit',
+        );
+        terminalExitCode =
+            optionalInt(exitMap, 'exit_code') ??
+            optionalInt(exitMap, 'exitCode');
+        terminalMetaId ??=
+            optionalString(exitMap, 'terminal_id') ??
+            optionalString(exitMap, 'terminalId');
+      }
+    }
+
+    return ToolCallPatchUpdate(
+      toolCallId: requireString(
+        json,
+        'toolCallId',
+        context: 'tool_call_update',
+      ),
+      name: optionalString(json, 'name'),
+      title: optionalString(json, 'title'),
+      kind: optionalString(json, 'kind'),
+      status: ToolCallStatus.tryFromWire(optionalString(json, 'status')),
+      locations: json.containsKey('locations')
+          ? optionalList(
+              json,
+              'locations',
+              (raw) => ToolCallLocation.fromJson(
+                requireJsonMap(raw, context: 'ToolCallLocation'),
+              ),
+            )
+          : null,
+      content: json.containsKey('content')
+          ? optionalList(
+              json,
+              'content',
+              (raw) => ToolCallContent.fromJson(
+                requireJsonMap(raw, context: 'ToolCallContent'),
+              ),
+            )
+          : null,
+      rawInput: json.containsKey('rawInput')
+          ? json['rawInput']
+          : (json.containsKey('args') ? json['args'] : null),
+      hasRawInput: json.containsKey('rawInput') || json.containsKey('args'),
+      rawOutput: json.containsKey('rawOutput') ? json['rawOutput'] : null,
+      hasRawOutput: json.containsKey('rawOutput'),
+      terminalOutputDelta: terminalOutputDelta,
+      terminalMetaId: terminalMetaId,
+      terminalExitCode: terminalExitCode,
+    );
+  }
+
+  static SessionInfoUpdate _parseSessionInfoUpdate(Map<String, Object?> json) {
+    final rawMeta = json['_meta'];
+    final meta = rawMeta is Map<Object?, Object?>
+        ? Map<String, Object?>.unmodifiable(
+            requireJsonMap(rawMeta, context: 'session_info_update._meta'),
+          )
+        : null;
+    GoalSnapshot? goal;
+    var hasGoalMeta = false;
+    final rawJetbrains = meta?['jetbrains'];
+    if (rawJetbrains is Map<Object?, Object?>) {
+      final rawAir = rawJetbrains['air'];
+      if (rawAir is Map<Object?, Object?> && rawAir.containsKey('goal')) {
+        hasGoalMeta = true;
+        final rawGoal = rawAir['goal'];
+        if (rawGoal is Map<Object?, Object?>) {
+          goal = GoalSnapshot.fromJson(
+            requireJsonMap(
+              rawGoal,
+              context: 'session_info_update._meta.jetbrains.air.goal',
+            ),
+          );
+        }
+      }
+    }
+    return SessionInfoUpdate(
+      title: optionalString(json, 'title'),
+      updatedAt: optionalString(json, 'updatedAt'),
+      goal: goal,
+      hasGoalMeta: hasGoalMeta,
+      meta: meta,
+    );
+  }
 
   static UsageUpdate _parseUsageUpdate(Map<String, Object?> json) {
     final costMap = optionalJsonMap(json['cost'], context: 'usage_update.cost');
@@ -442,6 +533,9 @@ final class ToolCallPatchUpdate extends SessionUpdate {
     this.hasRawInput = false,
     this.rawOutput,
     this.hasRawOutput = false,
+    this.terminalOutputDelta,
+    this.terminalMetaId,
+    this.terminalExitCode,
   });
 
   final String toolCallId;
@@ -455,6 +549,9 @@ final class ToolCallPatchUpdate extends SessionUpdate {
   final bool hasRawInput;
   final Object? rawOutput;
   final bool hasRawOutput;
+  final String? terminalOutputDelta;
+  final String? terminalMetaId;
+  final int? terminalExitCode;
 }
 
 /// Updated execution plan (`plan`).
@@ -481,12 +578,22 @@ final class ConfigOptionUpdate extends SessionUpdate {
   final List<ConfigOption> configOptions;
 }
 
-/// Session metadata updated (`session_info_update`, e.g., auto-generated title).
+/// Session metadata updated (`session_info_update`, e.g., auto-generated title
+/// or AIR `_meta.jetbrains.air.goal` state).
 final class SessionInfoUpdate extends SessionUpdate {
-  const SessionInfoUpdate({this.title, this.updatedAt});
+  const SessionInfoUpdate({
+    this.title,
+    this.updatedAt,
+    this.goal,
+    this.hasGoalMeta = false,
+    this.meta,
+  });
 
   final String? title;
   final String? updatedAt;
+  final GoalSnapshot? goal;
+  final bool hasGoalMeta;
+  final Map<String, Object?>? meta;
 }
 
 /// Context window usage update (`usage_update`).
@@ -517,15 +624,31 @@ enum GoalStatus {
   const GoalStatus(this.wireValue);
   final String wireValue;
 
-  static GoalStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'active' || 'running' || 'in_progress' => GoalStatus.active,
-    'paused' => GoalStatus.paused,
-    'blocked' || 'needs_input' => GoalStatus.blocked,
-    'complete' || 'completed' || 'done' => GoalStatus.complete,
-    'limited' || 'budget_exceeded' || 'cancelled' || 'canceled' =>
-      GoalStatus.limited,
-    _ => GoalStatus.idle,
-  };
+  static GoalStatus fromWire(String? raw) {
+    final norm = raw?.trim().toLowerCase();
+    if (norm == null || norm.isEmpty) return GoalStatus.idle;
+    if (norm.contains('paused')) return GoalStatus.paused;
+    return switch (norm) {
+      'active' || 'running' || 'in_progress' => GoalStatus.active,
+      'blocked' || 'needs_input' => GoalStatus.blocked,
+      'complete' || 'completed' || 'done' => GoalStatus.complete,
+      'limited' || 'budget_exceeded' || 'cancelled' || 'canceled' =>
+        GoalStatus.limited,
+      _ => GoalStatus.idle,
+    };
+  }
+}
+
+/// Typed outcome returned by `AcpClient.controlGoal` so empty `{}` acknowledgements
+/// (e.g. `codex-acp` `_session/goal`) are distinguished from unsupported RPCs.
+final class GoalControlResult {
+  const GoalControlResult({required this.accepted, this.snapshot});
+
+  /// Whether the agent accepted the `_session/goal` control RPC.
+  final bool accepted;
+
+  /// Optional goal snapshot included in the RPC result, if returned by the server.
+  final GoalSnapshot? snapshot;
 }
 
 /// Immutable snapshot of an active or completed autonomous goal on a session.
@@ -541,7 +664,16 @@ final class GoalSnapshot {
   });
 
   factory GoalSnapshot.fromJson(Map<String, Object?> raw) {
-    final map = optionalJsonMap(raw['goal'], context: 'goal') ?? raw;
+    final rawGoal = raw['goal'];
+    final map = rawGoal is Map<Object?, Object?>
+        ? requireJsonMap(rawGoal, context: 'goal')
+        : raw;
+    final elapsedMs =
+        optionalInt(map, 'elapsed_ms') ?? optionalInt(map, 'elapsedMs');
+    final timeUsedSeconds =
+        optionalInt(map, 'timeUsedSeconds') ??
+        optionalInt(map, 'time_used_seconds') ??
+        (elapsedMs != null ? (elapsedMs / 1000).round() : null);
     return GoalSnapshot(
       status: GoalStatus.fromWire(
         optionalString(map, 'status') ?? optionalString(map, 'state'),
@@ -557,10 +689,12 @@ final class GoalSnapshot {
       timeBudgetSeconds:
           optionalInt(map, 'timeBudgetSeconds') ??
           optionalInt(map, 'time_budget_seconds'),
-      timeUsedSeconds:
-          optionalInt(map, 'timeUsedSeconds') ??
-          optionalInt(map, 'time_used_seconds'),
-      reason: optionalString(map, 'reason') ?? optionalString(map, 'message'),
+      timeUsedSeconds: timeUsedSeconds,
+      reason:
+          optionalString(map, 'reason') ??
+          optionalString(map, 'pause_message') ??
+          optionalString(map, 'pauseMessage') ??
+          optionalString(map, 'message'),
     );
   }
 

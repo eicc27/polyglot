@@ -50,11 +50,23 @@ final class SidebarPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return ClipRect(
-      child: AnimatedContainer(
-        duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
-        curve: PolyglotMotion.easeOut,
-        width: isOpen ? width : 0,
+    return AnimatedContainer(
+      duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
+      curve: PolyglotMotion.easeOut,
+      width: isOpen ? width : 0,
+      decoration: BoxDecoration(
+        boxShadow: elevatedOverlay && isOpen
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  offset: const Offset(6, 0),
+                  blurRadius: 24,
+                  spreadRadius: -4,
+                ),
+              ]
+            : null,
+      ),
+      child: ClipRect(
         child: OverflowBox(
           alignment: Alignment.topRight,
           minWidth: width,
@@ -76,16 +88,6 @@ final class SidebarPanel extends StatelessWidget {
                         color: colors.borderSubtle.withValues(alpha: 0.45),
                       ),
                     ),
-                    boxShadow: elevatedOverlay
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.28),
-                              offset: const Offset(6, 0),
-                              blurRadius: 24,
-                              spreadRadius: -4,
-                            ),
-                          ]
-                        : null,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -107,11 +107,24 @@ abstract final class SessionReducer {
   static SessionReduceResult setActiveGoal(
     SessionSnapshot state,
     GoalSnapshot? goal,
-  ) => SessionReduceResult(
-    goal == null || goal.status == GoalStatus.idle
-        ? state.copyWith(clearActiveGoal: true)
-        : state.copyWith(activeGoal: goal),
-  );
+  ) {
+    if (goal == null || goal.status == GoalStatus.idle) {
+      return SessionReduceResult(state.copyWith(clearActiveGoal: true));
+    }
+    final prev = state.activeGoal;
+    final merged = prev == null
+        ? goal
+        : GoalSnapshot(
+            status: goal.status,
+            objective: goal.objective ?? prev.objective,
+            tokenBudget: goal.tokenBudget ?? prev.tokenBudget,
+            tokensUsed: goal.tokensUsed ?? prev.tokensUsed,
+            timeBudgetSeconds: goal.timeBudgetSeconds ?? prev.timeBudgetSeconds,
+            timeUsedSeconds: goal.timeUsedSeconds ?? prev.timeUsedSeconds,
+            reason: goal.reason,
+          );
+    return SessionReduceResult(state.copyWith(activeGoal: merged));
+  }
 
   /// Switches the active provider mid-thread (in-thread cross-provider relay)
   /// and manages the pending trailing [ProviderHandoffEntry] divider:
@@ -242,6 +255,7 @@ abstract final class SessionReducer {
         participatingAgentIds: List<String>.unmodifiable(nextParticipants),
         activeTierLabel: tierLabel,
         updatedAt: now,
+        clearActiveGoal: true,
         clearPendingPermission: true,
         clearPendingQuestion: true,
         clearError: true,
@@ -334,11 +348,7 @@ abstract final class SessionReducer {
         configOptions: List<ConfigOption>.unmodifiable(cfgUpdate.configOptions),
       ),
     ),
-    final SessionInfoUpdate info => SessionReduceResult(
-      info.title != null && info.title!.trim().isNotEmpty
-          ? state.copyWith(title: info.title!.trim())
-          : state,
-    ),
+    final SessionInfoUpdate info => _applySessionInfoUpdate(state, info),
     final UsageUpdate usageUpdate => SessionReduceResult(
       state.copyWith(
         usage: state.usage.copyWith(
@@ -876,20 +886,28 @@ abstract final class SessionReducer {
 
     if (existingIdx >= 0) {
       final existing = entries[existingIdx] as ToolCallEntry;
+      final mergedContent = patch.content != null
+          ? _mergeToolContent(existing.content, patch.content!)
+          : existing.content;
+      final finalContent = _applyTerminalMeta(mergedContent, patch);
       entries[existingIdx] = existing.copyWith(
         title: patch.title,
         kind: patch.kind,
         status: patch.status,
         locations: patch.locations,
-        content: patch.content != null
-            ? _mergeToolContent(existing.content, patch.content!)
-            : null,
+        content: identical(finalContent, existing.content)
+            ? null
+            : finalContent,
         rawInput: patch.rawInput,
         updateRawInput: patch.hasRawInput,
         rawOutput: patch.rawOutput,
         updateRawOutput: patch.hasRawOutput,
       );
     } else {
+      final initialContent = _applyTerminalMeta(
+        patch.content ?? const [],
+        patch,
+      );
       entries.add(
         ToolCallEntry(
           id: nextEntryId(),
@@ -899,7 +917,7 @@ abstract final class SessionReducer {
           kind: patch.kind,
           status: patch.status ?? ToolCallStatus.inProgress,
           locations: patch.locations ?? const [],
-          content: patch.content ?? const [],
+          content: initialContent,
           rawInput: patch.rawInput,
           rawOutput: patch.rawOutput,
           agentId: state.agentProfileId,
@@ -948,24 +966,106 @@ abstract final class SessionReducer {
     );
   }
 
-  /// Preserves previously captured [ToolCallDiffContent] items when a later
-  /// status/output patch omits diffs.
+  static SessionReduceResult _applySessionInfoUpdate(
+    SessionSnapshot state,
+    SessionInfoUpdate info,
+  ) {
+    var next = state;
+    final cleanTitle = info.title?.trim();
+    if (cleanTitle != null && cleanTitle.isNotEmpty) {
+      next = next.copyWith(title: cleanTitle);
+    }
+    if (info.hasGoalMeta) {
+      next = setActiveGoal(next, info.goal).state;
+    }
+    return SessionReduceResult(next);
+  }
+
+  /// Preserves previously captured [ToolCallDiffContent] items and accumulated
+  /// [ToolCallTerminalContent] output/exitCode when a later patch omits them.
   static List<ToolCallContent> _mergeToolContent(
     List<ToolCallContent> existing,
     List<ToolCallContent> incoming,
   ) {
     if (incoming.isEmpty) return existing;
-    final incomingHasDiff = incoming.any((c) => c is ToolCallDiffContent);
+    final existingTerminals = <String, ToolCallTerminalContent>{
+      for (final t in existing.whereType<ToolCallTerminalContent>())
+        t.terminalId: t,
+    };
+    final mergedIncoming = incoming
+        .map((item) {
+          if (item is ToolCallTerminalContent) {
+            final prev = existingTerminals[item.terminalId];
+            if (prev != null) {
+              return ToolCallTerminalContent(
+                terminalId: item.terminalId,
+                command: item.command ?? prev.command,
+                output: item.output ?? prev.output,
+                exitCode: item.exitCode ?? prev.exitCode,
+              );
+            }
+          }
+          return item;
+        })
+        .toList(growable: false);
+
+    final incomingHasDiff = mergedIncoming.any((c) => c is ToolCallDiffContent);
     if (incomingHasDiff) {
-      return List<ToolCallContent>.unmodifiable(incoming);
+      return List<ToolCallContent>.unmodifiable(mergedIncoming);
     }
     final preservedDiffs = existing
         .whereType<ToolCallDiffContent>()
         .toList(growable: false);
     if (preservedDiffs.isEmpty) {
-      return List<ToolCallContent>.unmodifiable(incoming);
+      return List<ToolCallContent>.unmodifiable(mergedIncoming);
     }
-    return List<ToolCallContent>.unmodifiable([...preservedDiffs, ...incoming]);
+    return List<ToolCallContent>.unmodifiable([
+      ...preservedDiffs,
+      ...mergedIncoming,
+    ]);
+  }
+
+  /// Applies Codex `_meta.terminal_output_delta` / `_meta.terminal_output` /
+  /// `_meta.terminal_exit` patches onto the matching [ToolCallTerminalContent],
+  /// creating one if the tool call has not yet attached a terminal block.
+  static List<ToolCallContent> _applyTerminalMeta(
+    List<ToolCallContent> content,
+    ToolCallPatchUpdate patch,
+  ) {
+    final delta = patch.terminalOutputDelta;
+    final exitCode = patch.terminalExitCode;
+    if ((delta == null || delta.isEmpty) && exitCode == null) {
+      return content;
+    }
+    final targetId = patch.terminalMetaId ?? patch.toolCallId;
+    final next = List<ToolCallContent>.of(content);
+    var matchIdx = next.indexWhere(
+      (c) => c is ToolCallTerminalContent && c.terminalId == targetId,
+    );
+    if (matchIdx < 0 && patch.terminalMetaId == null) {
+      matchIdx = next.indexWhere((c) => c is ToolCallTerminalContent);
+    }
+    if (matchIdx >= 0) {
+      final prev = next[matchIdx] as ToolCallTerminalContent;
+      final nextOutput = (delta != null && delta.isNotEmpty)
+          ? '${prev.output ?? ''}$delta'
+          : prev.output;
+      next[matchIdx] = ToolCallTerminalContent(
+        terminalId: prev.terminalId,
+        command: prev.command,
+        output: nextOutput,
+        exitCode: exitCode ?? prev.exitCode,
+      );
+    } else {
+      next.add(
+        ToolCallTerminalContent(
+          terminalId: targetId,
+          output: (delta != null && delta.isNotEmpty) ? delta : null,
+          exitCode: exitCode,
+        ),
+      );
+    }
+    return List<ToolCallContent>.unmodifiable(next);
   }
 
   static List<TranscriptEntry> _finalizeStreamingTail(

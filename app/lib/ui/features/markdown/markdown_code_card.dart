@@ -26,6 +26,12 @@ final class MarkdownCodeCard extends StatefulWidget {
 
 final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
   bool _copied = false;
+  String? _cachedCode;
+  String? _cachedLanguage;
+  bool? _cachedIsDark;
+  int? _cachedAccentArgb;
+  int? _cachedTextPrimaryArgb;
+  TextSpan? _cachedSpan;
 
   Future<void> _copyCode() async {
     await Clipboard.setData(ClipboardData(text: widget.code));
@@ -35,10 +41,18 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
     if (mounted) setState(() => _copied = false);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final isDark = context.isDark;
+  TextSpan _highlightedSpan(PolyglotColors colors, bool isDark) {
+    final accentArgb = colors.accentPrimary.toARGB32();
+    final textPrimaryArgb = colors.textPrimary.toARGB32();
+    final existing = _cachedSpan;
+    if (existing != null &&
+        _cachedCode == widget.code &&
+        _cachedLanguage == widget.language &&
+        _cachedIsDark == isDark &&
+        _cachedAccentArgb == accentArgb &&
+        _cachedTextPrimaryArgb == textPrimaryArgb) {
+      return existing;
+    }
     final baseStyle = PolyglotTypography.mono(
       colors.textPrimary,
       size: 12.5,
@@ -51,6 +65,19 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
       isDark: isDark,
       languageHint: widget.language,
     );
+    _cachedCode = widget.code;
+    _cachedLanguage = widget.language;
+    _cachedIsDark = isDark;
+    _cachedAccentArgb = accentArgb;
+    _cachedTextPrimaryArgb = textPrimaryArgb;
+    return _cachedSpan = highlighted;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final highlighted = _highlightedSpan(colors, isDark);
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -67,14 +94,18 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
             padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
             child: Row(
               children: [
-                Text(
-                  widget.language.isNotEmpty ? widget.language : 'code',
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 11,
+                Expanded(
+                  child: Text(
+                    widget.language.isNotEmpty ? widget.language : 'code',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 11,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 for (final action in widget.trailingActions) ...[
                   action,
                   const SizedBox(width: 6),

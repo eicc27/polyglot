@@ -31,8 +31,18 @@ final class MarkdownMermaidCard extends StatefulWidget {
 }
 
 final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
+  static final MermaidTheme _darkMermaidTheme = MermaidTheme.darkTheme.copyWith(
+    fontFamily: 'Inter',
+    fontSize: 12.5,
+  );
+  static final MermaidTheme _lightMermaidTheme = MermaidTheme.defaultTheme
+      .copyWith(fontFamily: 'Inter', fontSize: 12.5);
+
   bool _showSource = false;
   bool _copied = false;
+  RenderScene? _lastGoodScene;
+  MermaidTheme? _lastGoodTheme;
+  String? _lastValidSource;
 
   Future<void> _copySource() async {
     await Clipboard.setData(ClipboardData(text: widget.source));
@@ -41,6 +51,21 @@ final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
     await Future<void>.delayed(const Duration(milliseconds: 1400));
     if (mounted) setState(() => _copied = false);
   }
+
+  Widget _streamingPlaceholder(PolyglotColors colors) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 640),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(PolyglotIcons.spark, size: 13, color: colors.textMuted),
+        const SizedBox(width: 7),
+        Text(
+          'Streaming Mermaid diagram…',
+          style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -64,9 +89,9 @@ final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
       );
     }
 
-    final mermaidTheme =
-        (context.isDark ? MermaidTheme.darkTheme : MermaidTheme.defaultTheme)
-            .copyWith(fontFamily: 'Inter', fontSize: 12.5);
+    final mermaidTheme = context.isDark
+        ? _darkMermaidTheme
+        : _lightMermaidTheme;
 
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
@@ -83,14 +108,18 @@ final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
             padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
             child: Row(
               children: [
-                Text(
-                  'MERMAID DIAGRAM',
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 10.5,
+                Expanded(
+                  child: Text(
+                    'MERMAID DIAGRAM',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 10.5,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 PolyglotChip(
                   onTap: () => setState(() => _showSource = true),
                   padding: const EdgeInsets.symmetric(
@@ -146,33 +175,69 @@ final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
               child: MermaidDiagram(
                 source: widget.source,
                 theme: mermaidTheme,
-                keepLastGoodSceneOnError: true,
-                errorBuilder: (ctx, error) => ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.isStreaming
-                            ? 'Rendering Mermaid diagram…'
-                            : 'Diagram syntax preview unavailable — switch to Source to inspect.',
-                        style: PolyglotTypography.uiLabel(
-                          colors.textMuted,
-                          size: 11.5,
+                keepLastGoodSceneOnError: false,
+                onSceneChanged: (scene) {
+                  _lastGoodScene = scene;
+                  _lastGoodTheme = mermaidTheme;
+                  _lastValidSource = widget.source;
+                },
+                errorBuilder: (ctx, error) {
+                  if (widget.isStreaming) {
+                    final cachedScene = _lastGoodScene;
+                    if (cachedScene != null && _lastGoodTheme == mermaidTheme) {
+                      return SizedBox(
+                        width: cachedScene.size.width,
+                        height: cachedScene.size.height,
+                        child: CustomPaint(
+                          painter: ScenePainter(cachedScene),
+                          size: Size(
+                            cachedScene.size.width,
+                            cachedScene.size.height,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        widget.source,
-                        style: PolyglotTypography.mono(
-                          colors.textSecondary,
-                          size: 11.5,
+                      );
+                    }
+                    final lastValid = _lastValidSource;
+                    if (lastValid != null) {
+                      return MermaidDiagram(
+                        key: const ValueKey<String>('mermaid-last-valid'),
+                        source: lastValid,
+                        theme: mermaidTheme,
+                        keepLastGoodSceneOnError: false,
+                        onSceneChanged: (scene) {
+                          _lastGoodScene = scene;
+                          _lastGoodTheme = mermaidTheme;
+                        },
+                        errorBuilder: (ctx, _) => _streamingPlaceholder(colors),
+                      );
+                    }
+                    return _streamingPlaceholder(colors);
+                  }
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Diagram syntax preview unavailable — switch to Source to inspect.',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11.5,
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.source,
+                          style: PolyglotTypography.mono(
+                            colors.textSecondary,
+                            size: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
           ),

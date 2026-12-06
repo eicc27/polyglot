@@ -123,7 +123,7 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
 
   void _zoomBy(double factor) {
     final cur = _photoController.scale ?? 1.0;
-    _photoController.scale = (cur * factor).clamp(0.15, 12.0);
+    _photoController.scale = (cur * factor).clamp(0.01, 256.0);
   }
 
   void _resetFit() {
@@ -134,6 +134,53 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
   void _rotate() {
     setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
     _photoController.rotation = _quarterTurns * (math.pi / 2);
+  }
+
+  Widget _buildErrorFallback(
+    PolyglotColors colors, {
+    String message = 'Unable to decode image.',
+  }) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.broken_image_outlined,
+            size: 26,
+            color: colors.textMuted,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: PolyglotTypography.uiLabel(colors.textMuted, size: 12.5),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget? _svgWidgetFor(
+    LightboxImageItem item,
+    PolyglotColors colors, {
+    required Widget fallback,
+  }) {
+    if (item.bytes != null && item.bytes!.isNotEmpty) {
+      return SvgPicture.memory(
+        item.bytes!,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
+    if (item.path != null && File(item.path!).existsSync()) {
+      return SvgPicture.file(
+        File(item.path!),
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
+    return null;
   }
 
   ImageProvider? _providerFor(LightboxImageItem item) {
@@ -154,6 +201,16 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
     final hasMultiple = widget.items.length > 1;
     final current = _current;
     final provider = current.isSvg ? null : _providerFor(current);
+    final svgWidget = current.isSvg
+        ? _svgWidgetFor(
+            current,
+            colors,
+            fallback: _buildErrorFallback(
+              colors,
+              message: 'Unable to render SVG.',
+            ),
+          )
+        : null;
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -166,8 +223,15 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
           if (_index < widget.items.length - 1) _selectIndex(_index + 1);
         },
         const SingleActivator(LogicalKeyboardKey.equal): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.equal, shift: true): () =>
+            _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd): () =>
+            _zoomBy(1.25),
         const SingleActivator(LogicalKeyboardKey.minus): () => _zoomBy(0.8),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract): () =>
+            _zoomBy(0.8),
         const SingleActivator(LogicalKeyboardKey.digit0): _resetFit,
+        const SingleActivator(LogicalKeyboardKey.numpad0): _resetFit,
       },
       child: Focus(
         autofocus: true,
@@ -251,7 +315,7 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                         if (current.path != null) ...[
                           const SizedBox(width: 6),
                           _LightboxBtn(
-                            label: widget.settings?.externalEditorLabel ?? 'Open',
+                            label: 'Open',
                             onTap: () => unawaited(
                               DesktopWindow.openInDefaultApp(
                                 current.path!,
@@ -293,17 +357,22 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          if (current.isSvg &&
-                              current.path != null &&
-                              File(current.path!).existsSync())
-                            Center(
-                              child: InteractiveViewer(
-                                minScale: 0.4,
-                                maxScale: 10.0,
-                                child: SvgPicture.file(
-                                  File(current.path!),
-                                  fit: BoxFit.contain,
-                                ),
+                          if (current.isSvg && svgWidget != null)
+                            PhotoView.customChild(
+                              key: ValueKey<String>(
+                                'lb-svg:$_index:${current.displayName}',
+                              ),
+                              controller: _photoController,
+                              backgroundDecoration: const BoxDecoration(
+                                color: Colors.transparent,
+                              ),
+                              minScale: PhotoViewComputedScale.contained * 0.5,
+                              maxScale: PhotoViewComputedScale.covered * 4.0,
+                              initialScale: PhotoViewComputedScale.contained,
+                              enableRotation: true,
+                              child: Padding(
+                                padding: const EdgeInsets.all(28),
+                                child: svgWidget,
                               ),
                             )
                           else if (provider != null)
@@ -316,19 +385,17 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                               backgroundDecoration: const BoxDecoration(
                                 color: Colors.transparent,
                               ),
-                              minScale: const PhotoViewScale.value(0.25),
-                              maxScale: const PhotoViewScale.value(8.0),
+                              minScale: PhotoViewComputedScale.contained * 0.5,
+                              maxScale: PhotoViewComputedScale.covered * 4.0,
+                              initialScale: PhotoViewComputedScale.contained,
                               enableRotation: true,
+                              errorBuilder: (_, _, _) =>
+                                  _buildErrorFallback(colors),
                             )
                           else
-                            Center(
-                              child: Text(
-                                'Image preview unavailable.',
-                                style: PolyglotTypography.uiLabel(
-                                  colors.textMuted,
-                                  size: 12.5,
-                                ),
-                              ),
+                            _buildErrorFallback(
+                              colors,
+                              message: 'Image preview unavailable.',
                             ),
                           if (hasMultiple && _index > 0)
                             Positioned(
@@ -391,6 +458,25 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                                 final selected = i == _index;
                                 final thumbProvider =
                                     item.isSvg ? null : _providerFor(item);
+                                final extFallback = Center(
+                                  child: Text(
+                                    p
+                                        .extension(item.displayName)
+                                        .replaceFirst('.', '')
+                                        .toUpperCase(),
+                                    style: PolyglotTypography.monoBadge(
+                                      colors.textMuted,
+                                      size: 9.5,
+                                    ),
+                                  ),
+                                );
+                                final svgThumb = item.isSvg
+                                    ? _svgWidgetFor(
+                                        item,
+                                        colors,
+                                        fallback: extFallback,
+                                      )
+                                    : null;
                                 return MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   child: GestureDetector(
@@ -408,24 +494,24 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                                         ),
                                       ),
                                       clipBehavior: Clip.antiAlias,
-                                      child: thumbProvider != null
+                                      child: svgThumb != null
+                                          ? Padding(
+                                              padding: const EdgeInsets.all(4),
+                                              child: svgThumb,
+                                            )
+                                          : thumbProvider != null
                                           ? Image(
                                               image: thumbProvider,
                                               fit: BoxFit.cover,
-                                            )
-                                          : Center(
-                                              child: Text(
-                                                p
-                                                    .extension(item.displayName)
-                                                    .replaceFirst('.', '')
-                                                    .toUpperCase(),
-                                                style:
-                                                    PolyglotTypography.monoBadge(
-                                                      colors.textMuted,
-                                                      size: 9.5,
-                                                    ),
+                                              errorBuilder: (_, _, _) => Center(
+                                                child: Icon(
+                                                  Icons.broken_image_outlined,
+                                                  size: 16,
+                                                  color: colors.textMuted,
+                                                ),
                                               ),
-                                            ),
+                                            )
+                                          : extFallback,
                                     ),
                                   ),
                                 );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:re_editor/re_editor.dart';
@@ -53,9 +54,7 @@ final class CodeDiffPreviewPlugin extends FilePreviewPlugin {
   @override
   Widget buildView(BuildContext context, PreviewPluginContext pluginContext) =>
       _CodeDiffPreviewView(
-        key: ValueKey<String>(
-          'code-diff:${pluginContext.request.path}:${pluginContext.request.startLine}',
-        ),
+        key: ValueKey<String>('code-diff:${pluginContext.request.path}'),
         pluginContext: pluginContext,
       );
 }
@@ -75,21 +74,31 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
   late CodeScrollController _scrollController;
   late String _savedText;
   late bool _diffMode;
+  bool _hadCrLf = false;
   bool _wordWrap = false;
   bool _readOnly = false;
   bool _dirty = false;
   bool _saving = false;
+  bool _statusIsError = false;
+  bool _suppressTextListener = false;
+  double _savedVerticalOffset = 0;
+  double _savedHorizontalOffset = 0;
   String? _statusMessage;
+
+  static String _normalizeLf(String text) =>
+      text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
 
   @override
   void initState() {
     super.initState();
-    _savedText = widget.pluginContext.payload.text ?? '';
+    final raw = widget.pluginContext.payload.text ?? '';
+    _hadCrLf = raw.contains('\r\n');
     _diffMode =
         widget.pluginContext.showDiffMode &&
         widget.pluginContext.payload.diffBaselineText != null;
     _readOnly = widget.pluginContext.payload.truncated;
-    _codeController = CodeLineEditingController.fromText(_savedText);
+    _codeController = CodeLineEditingController.fromText(raw);
+    _savedText = _codeController.text;
     _findController = CodeFindController(_codeController);
     _scrollController = CodeScrollController(
       verticalScroller: ScrollController(),
@@ -109,28 +118,68 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
   @override
   void didUpdateWidget(covariant _CodeDiffPreviewView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final pathChanged =
+        oldWidget.pluginContext.request.path !=
+        widget.pluginContext.request.path;
     if (oldWidget.pluginContext.showDiffMode !=
             widget.pluginContext.showDiffMode &&
         widget.pluginContext.payload.diffBaselineText != null) {
-      _diffMode = widget.pluginContext.showDiffMode;
+      final nextDiff = widget.pluginContext.showDiffMode;
+      if (nextDiff != _diffMode) {
+        if (nextDiff) {
+          _captureScrollOffsets();
+        }
+        _diffMode = nextDiff;
+        if (!nextDiff) {
+          _restoreScrollOffsets();
+        }
+      }
     }
-    final newText = widget.pluginContext.payload.text ?? '';
-    if (oldWidget.pluginContext.request.path !=
-            widget.pluginContext.request.path ||
-        (!_dirty && newText != _savedText)) {
-      _savedText = newText;
-      _codeController.text = newText;
+    final rawNewText = widget.pluginContext.payload.text ?? '';
+    final normalizedNewText = _normalizeLf(rawNewText);
+    if (pathChanged || (!_dirty && normalizedNewText != _savedText)) {
+      _hadCrLf = rawNewText.contains('\r\n');
+      _readOnly = widget.pluginContext.payload.truncated;
+      _savedText = normalizedNewText;
       _dirty = false;
+      _statusMessage = null;
+      _statusIsError = false;
+      if (pathChanged) {
+        _savedVerticalOffset = 0;
+        _savedHorizontalOffset = 0;
+      }
+
+      void applyControllerText() {
+        if (!mounted) return;
+        _suppressTextListener = true;
+        try {
+          _codeController.text = rawNewText;
+          _savedText = _codeController.text;
+        } finally {
+          _suppressTextListener = false;
+        }
+      }
+
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => applyControllerText(),
+        );
+      } else {
+        applyControllerText();
+      }
     }
-    if (oldWidget.pluginContext.request.startLine !=
-            widget.pluginContext.request.startLine &&
-        widget.pluginContext.request.startLine != null) {
+    final lineTargetChanged =
+        oldWidget.pluginContext.request.startLine !=
+            widget.pluginContext.request.startLine ||
+        oldWidget.pluginContext.request.endLine !=
+            widget.pluginContext.request.endLine;
+    final nextStartLine = widget.pluginContext.request.startLine;
+    if (lineTargetChanged && nextStartLine != null && nextStartLine > 0) {
+      final nextEndLine = widget.pluginContext.request.endLine;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          _jumpToTargetLine(
-            widget.pluginContext.request.startLine!,
-            widget.pluginContext.request.endLine,
-          );
+          _jumpToTargetLine(nextStartLine, nextEndLine);
         }
       });
     }
@@ -141,18 +190,82 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
     _codeController.removeListener(_onTextChanged);
     _findController.dispose();
     _codeController.dispose();
+    _scrollController.verticalScroller.dispose();
+    _scrollController.horizontalScroller.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _captureScrollOffsets() {
+    if (_scrollController.verticalScroller.hasClients) {
+      _savedVerticalOffset = _scrollController.verticalScroller.offset;
+    }
+    if (_scrollController.horizontalScroller.hasClients) {
+      _savedHorizontalOffset = _scrollController.horizontalScroller.offset;
+    }
+  }
+
+  void _restoreScrollOffsets() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _diffMode) return;
+      final v = _scrollController.verticalScroller;
+      if (v.hasClients && _savedVerticalOffset > 0) {
+        v.jumpTo(
+          _savedVerticalOffset.clamp(
+            v.position.minScrollExtent,
+            v.position.maxScrollExtent,
+          ),
+        );
+      }
+      final h = _scrollController.horizontalScroller;
+      if (h.hasClients && _savedHorizontalOffset > 0) {
+        h.jumpTo(
+          _savedHorizontalOffset.clamp(
+            h.position.minScrollExtent,
+            h.position.maxScrollExtent,
+          ),
+        );
+      }
+    });
+  }
+
+  void _setDiffMode(bool next) {
+    if (_diffMode == next) return;
+    if (next) {
+      _captureScrollOffsets();
+    }
+    setState(() => _diffMode = next);
+    if (!next) {
+      _restoreScrollOffsets();
+    }
+  }
+
   void _onTextChanged() {
+    if (_suppressTextListener) return;
     final nextDirty = _codeController.text != _savedText;
-    if (nextDirty != _dirty) {
+    if (nextDirty == _dirty) return;
+
+    void apply() {
+      if (!mounted) return;
+      final currentDirty = _codeController.text != _savedText;
+      if (currentDirty == _dirty) return;
       setState(() {
-        _dirty = nextDirty;
-        if (nextDirty) _statusMessage = null;
+        _dirty = currentDirty;
+        if (currentDirty) {
+          _statusMessage = null;
+          _statusIsError = false;
+        } else if (widget.pluginContext.payload.diffBaselineText == null) {
+          _diffMode = false;
+        }
       });
-      widget.pluginContext.onDirtyChanged(nextDirty);
+      widget.pluginContext.onDirtyChanged(currentDirty);
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    } else {
+      apply();
     }
   }
 
@@ -175,32 +288,63 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
     if (_readOnly || !_dirty || _saving) return;
     setState(() => _saving = true);
     try {
-      final text = _codeController.text;
-      await FilePreviewLoader.saveText(widget.pluginContext.request.path, text);
+      final normalizedText = _codeController.text;
+      final diskText = _hadCrLf
+          ? _normalizeLf(normalizedText).replaceAll('\n', '\r\n')
+          : normalizedText;
+      await FilePreviewLoader.saveText(
+        widget.pluginContext.request.path,
+        diskText,
+        workspacePath: widget.pluginContext.request.workspacePath,
+      );
       if (!mounted) return;
+      final shouldExitDiff =
+          _diffMode && widget.pluginContext.payload.diffBaselineText == null;
       setState(() {
-        _savedText = text;
+        _savedText = normalizedText;
         _dirty = false;
         _saving = false;
         _statusMessage = 'Saved';
+        _statusIsError = false;
+        if (widget.pluginContext.payload.diffBaselineText == null) {
+          _diffMode = false;
+        }
       });
+      if (shouldExitDiff) {
+        _restoreScrollOffsets();
+      }
       widget.pluginContext.onDirtyChanged(false);
-      widget.pluginContext.onSaved(text);
+      widget.pluginContext.onSaved(diskText);
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _saving = false;
         _statusMessage = 'Save failed: $e';
+        _statusIsError = true;
       });
     }
   }
 
   void _revert() {
-    _codeController.text = _savedText;
+    _suppressTextListener = true;
+    try {
+      _codeController.text = _savedText;
+    } finally {
+      _suppressTextListener = false;
+    }
+    final shouldExitDiff =
+        _diffMode && widget.pluginContext.payload.diffBaselineText == null;
     setState(() {
       _dirty = false;
       _statusMessage = 'Reverted';
+      _statusIsError = false;
+      if (widget.pluginContext.payload.diffBaselineText == null) {
+        _diffMode = false;
+      }
     });
+    if (shouldExitDiff) {
+      _restoreScrollOffsets();
+    }
     widget.pluginContext.onDirtyChanged(false);
   }
 
@@ -209,11 +353,14 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
     final colors = context.colors;
     final isDark = context.isDark;
     final payload = widget.pluginContext.payload;
-    final hasBaseline =
-        payload.diffBaselineText != null || _dirty;
+    final hasBaseline = payload.diffBaselineText != null || _dirty;
+    final effectiveDiffMode = _diffMode && hasBaseline;
+    final rawBaseline = payload.diffBaselineText;
+    final normalizedBaseline =
+        rawBaseline == null ? null : _normalizeLf(rawBaseline);
     final diffOldText = _dirty
         ? _savedText
-        : (payload.diffBaselineText ?? _savedText);
+        : (normalizedBaseline ?? _savedText);
     final startLine = widget.pluginContext.request.startLine;
     final endLine = widget.pluginContext.request.endLine ?? startLine;
 
@@ -235,118 +382,162 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
           Container(
             padding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
             color: colors.bgSubtle.withValues(alpha: 0.65),
-            child: Row(
-              children: [
-                if (hasBaseline) ...[
-                  Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      color: colors.bgCanvas,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: colors.borderSubtle.withValues(alpha: 0.7),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final leftControls = Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    if (hasBaseline)
+                      Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          color: colors.bgCanvas,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: colors.borderSubtle.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _MiniSeg(
+                              label: 'Code',
+                              selected: !effectiveDiffMode,
+                              onTap: () => _setDiffMode(false),
+                            ),
+                            _MiniSeg(
+                              label: _dirty ? 'Unsaved diff' : 'Diff',
+                              selected: effectiveDiffMode,
+                              onTap: () => _setDiffMode(true),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _MiniSeg(
-                          label: 'Code',
-                          selected: !_diffMode,
-                          onTap: () => setState(() => _diffMode = false),
+                    if (!effectiveDiffMode)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          PolyglotIconButton(
+                            icon: PolyglotIcons.search,
+                            tooltip: 'Find in file (Ctrl+F)',
+                            size: 13,
+                            padding: const EdgeInsets.all(4),
+                            onPressed: _findController.findMode,
+                          ),
+                          PolyglotIconButton(
+                            icon: PolyglotIcons.wrapText,
+                            tooltip: _wordWrap
+                                ? 'Disable word wrap'
+                                : 'Enable word wrap',
+                            size: 13,
+                            padding: const EdgeInsets.all(4),
+                            color: _wordWrap ? colors.accentPrimary : null,
+                            onPressed: () =>
+                                setState(() => _wordWrap = !_wordWrap),
+                          ),
+                        ],
+                      ),
+                  ],
+                );
+
+                final rightControls = ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: constraints.maxWidth),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_statusMessage != null) ...[
+                        Flexible(
+                          child: Tooltip(
+                            message: _statusMessage!,
+                            child: Text(
+                              _statusMessage!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.monoBadge(
+                                _statusIsError
+                                    ? colors.statusDanger
+                                    : colors.statusOk,
+                                size: 10.5,
+                              ),
+                            ),
+                          ),
                         ),
-                        _MiniSeg(
-                          label: _dirty ? 'Unsaved diff' : 'Diff',
-                          selected: _diffMode,
-                          onTap: () => setState(() => _diffMode = true),
-                        ),
+                        const SizedBox(width: 8),
                       ],
-                    ),
+                      if (_dirty) ...[
+                        PolyglotChip(
+                          onTap: _revert,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          borderRadius: 5,
+                          backgroundColor: colors.bgHover,
+                          child: Text(
+                            'Revert',
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 10.5,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        PolyglotChip(
+                          onTap: _saving ? null : () => unawaited(_saveFile()),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          borderRadius: 5,
+                          backgroundColor: colors.accentPrimary,
+                          child: Text(
+                            _saving ? 'Saving…' : 'Save',
+                            style: PolyglotTypography.uiLabel(
+                              Colors.white,
+                              size: 10.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ] else if (payload.truncated)
+                        Flexible(
+                          child: Text(
+                            'Truncated >2 MB · Read-only',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                        )
+                      else
+                        Text(
+                          _readOnly ? 'Read-only' : 'Editable',
+                          style: PolyglotTypography.monoBadge(
+                            colors.textMuted,
+                            size: 10,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                ],
-                if (!_diffMode) ...[
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.search,
-                    tooltip: 'Find in file (Ctrl+F)',
-                    size: 13,
-                    padding: const EdgeInsets.all(4),
-                    onPressed: _findController.findMode,
+                );
+
+                return SizedBox(
+                  width: constraints.maxWidth,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [leftControls, rightControls],
                   ),
-                  PolyglotIconButton(
-                    icon: PolyglotIcons.wrapText,
-                    tooltip: _wordWrap ? 'Disable word wrap' : 'Enable word wrap',
-                    size: 13,
-                    padding: const EdgeInsets.all(4),
-                    color: _wordWrap ? colors.accentPrimary : null,
-                    onPressed: () => setState(() => _wordWrap = !_wordWrap),
-                  ),
-                ],
-                const Spacer(),
-                if (_statusMessage != null) ...[
-                  Text(
-                    _statusMessage!,
-                    style: PolyglotTypography.monoBadge(
-                      colors.statusOk,
-                      size: 10.5,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                if (_dirty) ...[
-                  PolyglotChip(
-                    onTap: _revert,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    borderRadius: 5,
-                    backgroundColor: colors.bgHover,
-                    child: Text(
-                      'Revert',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 10.5,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  PolyglotChip(
-                    onTap: _saving ? null : () => unawaited(_saveFile()),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    borderRadius: 5,
-                    backgroundColor: colors.accentPrimary,
-                    child: Text(
-                      _saving ? 'Saving…' : 'Save',
-                      style: PolyglotTypography.uiLabel(
-                        Colors.white,
-                        size: 10.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ] else if (payload.truncated)
-                  Text(
-                    'Truncated >2 MB · Read-only',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10,
-                      weight: FontWeight.w400,
-                    ),
-                  )
-                else
-                  Text(
-                    _readOnly ? 'Read-only' : 'Editable',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10,
-                      weight: FontWeight.w400,
-                    ),
-                  ),
-              ],
+                );
+              },
             ),
           ),
           Divider(
@@ -355,7 +546,7 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
             color: colors.borderSubtle.withValues(alpha: 0.35),
           ),
           Expanded(
-            child: _diffMode
+            child: effectiveDiffMode
                 ? PolyglotDiffView(
                     displayPath: payload.descriptor.displayName,
                     oldText: diffOldText,
@@ -504,8 +695,8 @@ final class _PolyglotRangeGutterRenderObject extends RenderBox {
     required this._focusedTextStyle,
     required this._railColor,
     required this._rangeTintColor,
-    this.startLine,
-    this.endLine,
+    this._startLine,
+    this._endLine,
   }) : _controller = controller,
        _allLineCount = controller.lineCount,
        _textPainter = TextPainter(textDirection: TextDirection.ltr);
@@ -521,10 +712,24 @@ final class _PolyglotRangeGutterRenderObject extends RenderBox {
   TextStyle _focusedTextStyle;
   Color _railColor;
   Color _rangeTintColor;
-  int? startLine;
-  int? endLine;
+  int? _startLine;
+  int? _endLine;
   int _allLineCount;
   final TextPainter _textPainter;
+
+  int? get startLine => _startLine;
+  set startLine(int? value) {
+    if (_startLine == value) return;
+    _startLine = value;
+    markNeedsPaint();
+  }
+
+  int? get endLine => _endLine;
+  set endLine(int? value) {
+    if (_endLine == value) return;
+    _endLine = value;
+    markNeedsPaint();
+  }
 
   set controller(CodeLineEditingController value) {
     if (_controller == value) return;
@@ -627,9 +832,9 @@ final class _PolyglotRangeGutterRenderObject extends RenderBox {
   }
 
   bool _isInTargetRange(int oneBasedLine) {
-    final s = startLine;
+    final s = _startLine;
     if (s == null) return false;
-    final e = endLine ?? s;
+    final e = _endLine ?? s;
     return oneBasedLine >= s && oneBasedLine <= e;
   }
 
@@ -728,64 +933,99 @@ final class _PolyglotFindBar extends StatelessWidget
         ? value.result!.index + 1
         : 0;
 
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: colors.bgSubtle,
-        border: Border(bottom: BorderSide(color: colors.borderSubtle)),
-      ),
-      child: Row(
-        children: [
-          Icon(PolyglotIcons.search, size: 13, color: colors.textMuted),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: controller.findInputController,
-              focusNode: controller.findInputFocusNode,
-              style: PolyglotTypography.mono(colors.textPrimary, size: 11.5),
-              decoration: InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: 'Find in file…',
-                hintStyle: PolyglotTypography.mono(
-                  colors.textMuted,
-                  size: 11.5,
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): controller.close,
+        const SingleActivator(LogicalKeyboardKey.enter, shift: true): () {
+          controller.previousMatch();
+          controller.findInputFocusNode.requestFocus();
+        },
+      },
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle,
+          border: Border(bottom: BorderSide(color: colors.borderSubtle)),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final ultraCompact = constraints.maxWidth < 210;
+            final btnPadding = EdgeInsets.all(ultraCompact ? 2 : 4);
+            return Row(
+              children: [
+                if (!ultraCompact) ...[
+                  Icon(PolyglotIcons.search, size: 13, color: colors.textMuted),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  child: TextField(
+                    controller: controller.findInputController,
+                    focusNode: controller.findInputFocusNode,
+                    maxLines: 1,
+                    style: PolyglotTypography.mono(
+                      colors.textPrimary,
+                      size: 11.5,
+                    ),
+                    onSubmitted: (_) {
+                      if (HardwareKeyboard.instance.isShiftPressed) {
+                        controller.previousMatch();
+                      } else {
+                        controller.nextMatch();
+                      }
+                      controller.findInputFocusNode.requestFocus();
+                    },
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      hintText: 'Find in file…',
+                      hintStyle: PolyglotTypography.mono(
+                        colors.textMuted,
+                        size: 11.5,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-          Text(
-            matchCount > 0 ? '$currentIdx/$matchCount' : '0/0',
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 10.5,
-              weight: FontWeight.w400,
-            ),
-          ),
-          const SizedBox(width: 6),
-          PolyglotIconButton(
-            icon: PolyglotIcons.chevronUp,
-            tooltip: 'Previous match',
-            size: 13,
-            padding: const EdgeInsets.all(4),
-            onPressed: controller.previousMatch,
-          ),
-          PolyglotIconButton(
-            icon: PolyglotIcons.chevronDown,
-            tooltip: 'Next match',
-            size: 13,
-            padding: const EdgeInsets.all(4),
-            onPressed: controller.nextMatch,
-          ),
-          PolyglotIconButton(
-            icon: PolyglotIcons.close,
-            tooltip: 'Close find',
-            size: 13,
-            padding: const EdgeInsets.all(4),
-            onPressed: controller.close,
-          ),
-        ],
+                const SizedBox(width: 4),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 58),
+                  child: Text(
+                    matchCount > 0 ? '$currentIdx/$matchCount' : '0/0',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 10.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                PolyglotIconButton(
+                  icon: PolyglotIcons.chevronUp,
+                  tooltip: 'Previous match (Shift+Enter)',
+                  size: 13,
+                  padding: btnPadding,
+                  onPressed: controller.previousMatch,
+                ),
+                PolyglotIconButton(
+                  icon: PolyglotIcons.chevronDown,
+                  tooltip: 'Next match (Enter)',
+                  size: 13,
+                  padding: btnPadding,
+                  onPressed: controller.nextMatch,
+                ),
+                PolyglotIconButton(
+                  icon: PolyglotIcons.close,
+                  tooltip: 'Close find (Esc)',
+                  size: 13,
+                  padding: btnPadding,
+                  onPressed: controller.close,
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }

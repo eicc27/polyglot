@@ -227,28 +227,26 @@ final class _ToolCallRowState extends State<ToolCallRow> {
           ),
         ),
         if (expandable)
-          AnimatedCrossFade(
+          AnimatedSize(
             duration: PolyglotMotion.normal(context),
-            sizeCurve: PolyglotMotion.easeOut,
+            curve: PolyglotMotion.easeOut,
             alignment: Alignment.topLeft,
-            crossFadeState: _expanded
-                ? CrossFadeState.showSecond
-                : CrossFadeState.showFirst,
-            firstChild: const SizedBox(width: double.infinity),
-            secondChild: Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 6, left: 5.25),
-              padding: const EdgeInsets.only(left: 14, top: 2, bottom: 4),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: colors.borderStrong.withValues(alpha: 0.55),
-                    width: 1.5,
-                  ),
-                ),
-              ),
-              child: _buildExpandedBody(context, colors, entry),
-            ),
+            child: _expanded
+                ? Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 6, left: 5.25),
+                    padding: const EdgeInsets.only(left: 14, top: 2, bottom: 4),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                          color: colors.borderStrong.withValues(alpha: 0.55),
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                    child: _buildExpandedBody(context, colors, entry),
+                  )
+                : const SizedBox(width: double.infinity),
           ),
       ],
     );
@@ -276,63 +274,77 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       };
       if (uniquePaths.isNotEmpty) {
         blocks.add(
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final path in uniquePaths)
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () {
-                      if (widget.onPreviewFile != null) {
-                        widget.onPreviewFile!(path);
-                      } else {
-                        DesktopWindow.openInDefaultApp(
-                          path,
-                          workspacePath: widget.workspacePath,
-                        );
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          PolyglotFileIcon(filePath: path, size: 12.5),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 360),
-                            child: Text(
-                              displayRelativePath(path, widget.workspacePath),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.monoBadge(
-                                colors.textSecondary,
-                                size: 10.5,
-                                weight: FontWeight.w400,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxChipTextWidth = constraints.maxWidth.isFinite
+                  ? (constraints.maxWidth - 56).clamp(80.0, 360.0)
+                  : 360.0;
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final path in uniquePaths)
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () {
+                          if (widget.onPreviewFile != null) {
+                            widget.onPreviewFile!(path);
+                          } else {
+                            DesktopWindow.openInDefaultApp(
+                              path,
+                              workspacePath: widget.workspacePath,
+                            );
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.bgSubtle,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              PolyglotFileIcon(filePath: path, size: 12.5),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxChipTextWidth,
+                                  ),
+                                  child: Text(
+                                    displayRelativePath(
+                                      path,
+                                      widget.workspacePath,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.monoBadge(
+                                      colors.textSecondary,
+                                      size: 10.5,
+                                      weight: FontWeight.w400,
+                                    ),
+                                  ),
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 5),
+                              Icon(
+                                PolyglotIcons.openInNew,
+                                size: 11,
+                                color: colors.textMuted,
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 5),
-                          Icon(
-                            PolyglotIcons.openInNew,
-                            size: 11,
-                            color: colors.textMuted,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         );
       }

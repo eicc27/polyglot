@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
@@ -141,7 +142,16 @@ abstract final class SkillCompatibilityBridge {
     String slug,
     List<AvailableCommand> advertisedCommands,
   ) {
-    final norm = _normalizeSlug(slug);
+    final trimmed = slug.trim().toLowerCase();
+    final stripped = trimmed.startsWith(r'$') ? trimmed.substring(1) : trimmed;
+    for (final cmd in advertisedCommands) {
+      final lowerCmd = cmd.name.trim().toLowerCase();
+      final strippedCmd = lowerCmd.startsWith(r'$')
+          ? lowerCmd.substring(1)
+          : lowerCmd;
+      if (strippedCmd == stripped) return cmd.name;
+    }
+    final norm = _normalizeSlug(stripped);
     for (final cmd in advertisedCommands) {
       final cleaned = _normalizeSlug(
         cmd.name.startsWith(r'$') ? cmd.name.substring(1) : cmd.name,
@@ -230,29 +240,69 @@ abstract final class SkillCompatibilityBridge {
     );
   }
 
-  /// Rewrites relative Markdown & inline references to `references/`,
-  /// `scripts/`, `assets/`, `templates/`, or `./` paths inside a `SKILL.md` body
-  /// so any provider can locate sibling skill files regardless of `cwd`.
+  static final RegExp _uriSchemePattern = RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*:',
+  );
+  static final RegExp _relativeSkillPathPattern = RegExp(
+    r'^(?:\.\.?/|(?:references|scripts|assets|templates|examples|docs)/)',
+    caseSensitive: false,
+  );
+
+  /// Rewrites relative Markdown & inline references (`../<sibling>/...`,
+  /// `./docs/...`, `./<file>`, and `references/|scripts/|assets/|templates/|
+  /// examples/|docs/` with either `/` or Windows `\` separators) inside a
+  /// `SKILL.md` body to normalized absolute paths so any provider can locate
+  /// sibling skill files regardless of `cwd`. Preserves `#anchor` fragments and
+  /// leaves URI schemes (`http:`, `https:`, `sidecar:`, `customization:`,
+  /// `data:`, etc.) untouched.
   static String rewriteRelativeSkillPaths(String body, String skillDir) {
-    final normalizedDir = skillDir.replaceAll('\\', '/').replaceFirst(
-      RegExp(r'/$'),
-      '',
-    );
-    // 1. Markdown links: [label](references/foo.md) or [label](./scripts/run.py)
+    // 1. Markdown links: [label](references/foo.md#sec) or [label](..\sibling\doc.md)
     var out = body.replaceAllMapped(
-      RegExp(
-        r'\]\(\s*(?:\./)?((?:references|scripts|assets|templates|examples)/[^)\s]+)\s*\)',
-      ),
-      (m) => ']($normalizedDir/${m.group(1)})',
+      RegExp(r'\]\(\s*([^)\s]+)(\s+[^)]*)?\)'),
+      (m) {
+        final rawTarget = m.group(1)!;
+        final trailing = m.group(2) ?? '';
+        final resolved = _resolveRelativeSkillPath(rawTarget, skillDir);
+        if (resolved == null) return m.group(0)!;
+        return ']($resolved$trailing)';
+      },
     );
-    // 2. Backtick code paths: `scripts/check.sh` or `references/guide.md`
+    // 2. Inline backtick code paths: `scripts/check.sh`, `.\docs\guide.md#api`,
+    //    `../sibling/SKILL.md` (strictly single-backtick tokens, never fences).
     out = out.replaceAllMapped(
-      RegExp(
-        r'`(?:\./)?((?:references|scripts|assets|templates|examples)/[^`\s]+)`',
-      ),
-      (m) => '`$normalizedDir/${m.group(1)}`',
+      RegExp(r'(?<!`)`([^`\s\r\n]+)`(?!`)'),
+      (m) {
+        final rawTarget = m.group(1)!;
+        final resolved = _resolveRelativeSkillPath(rawTarget, skillDir);
+        if (resolved == null) return m.group(0)!;
+        return '`$resolved`';
+      },
     );
     return out;
+  }
+
+  static String? _resolveRelativeSkillPath(String rawTarget, String skillDir) {
+    if (rawTarget.isEmpty) return null;
+    final hashIdx = rawTarget.indexOf('#');
+    final pathPart = hashIdx >= 0 ? rawTarget.substring(0, hashIdx) : rawTarget;
+    final fragment = hashIdx >= 0 ? rawTarget.substring(hashIdx) : '';
+    if (pathPart.isEmpty) return null;
+    if (pathPart.startsWith('/') ||
+        pathPart.startsWith(r'\') ||
+        pathPart.startsWith('~/') ||
+        pathPart.startsWith(r'~\') ||
+        _uriSchemePattern.hasMatch(pathPart)) {
+      return null;
+    }
+    final slashPath = pathPart.replaceAll('\\', '/');
+    if (!_relativeSkillPathPattern.hasMatch(slashPath)) {
+      return null;
+    }
+    if (slashPath == './' || slashPath == '../') return null;
+    final resolved = p
+        .normalize(p.join(skillDir, slashPath))
+        .replaceAll('\\', '/');
+    return '$resolved$fragment';
   }
 
   static String _normalizeSlug(String raw) => raw
@@ -277,11 +327,22 @@ final class SkillsRegistry extends ChangeNotifier {
   DateTime? _lastRefreshed;
   String? _lastWorkspacePath;
   Set<String> _disabledSourceIds = const {};
+  int _refreshEpoch = 0;
+  Future<List<PolyglotSkill>>? _inFlightRefresh;
+  String? _inFlightWorkspacePath;
+  Set<String>? _inFlightDisabledSources;
+  bool _disposed = false;
 
   List<PolyglotSkill> get skills => _skills;
   bool get isLoading => _loading;
   DateTime? get lastRefreshed => _lastRefreshed;
   Set<String> get disabledSourceIds => _disabledSourceIds;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
 
   /// Resolves the user's home directory across Windows, macOS, and Linux.
   String get homeDirectory {
@@ -312,30 +373,74 @@ final class SkillsRegistry extends ChangeNotifier {
   }
 
   /// Scans canonical hub, workspace skills, and enabled federated provider
-  /// directories without blocking the UI thread.
+  /// directories on a background isolate without blocking the UI thread.
+  ///
+  /// Concurrent calls with identical `(workspacePath, disabledSourceIds)` share
+  /// the in-flight scan unless [force] is `true`; overlapping calls with newer
+  /// inputs supersede older results via an epoch counter.
   Future<List<PolyglotSkill>> refresh({
     String? workspacePath,
     Set<String>? disabledSourceIds,
-  }) async {
-    _loading = true;
-    _lastWorkspacePath = workspacePath ?? _lastWorkspacePath;
-    if (disabledSourceIds != null) {
-      _disabledSourceIds = Set<String>.unmodifiable(disabledSourceIds);
-    }
-    notifyListeners();
+    bool force = false,
+  }) {
+    final effectiveWorkspace = workspacePath ?? _lastWorkspacePath;
+    final effectiveDisabled = disabledSourceIds != null
+        ? Set<String>.unmodifiable(disabledSourceIds)
+        : _disabledSourceIds;
 
-    try {
-      final scanned = await _scanAllRoots(
-        workspacePath: _lastWorkspacePath,
-        disabledSources: _disabledSourceIds,
-      );
-      _skills = List<PolyglotSkill>.unmodifiable(scanned);
-      _lastRefreshed = DateTime.now();
-      return _skills;
-    } finally {
-      _loading = false;
-      notifyListeners();
+    final existing = _inFlightRefresh;
+    if (!force &&
+        existing != null &&
+        _inFlightWorkspacePath == effectiveWorkspace &&
+        _inFlightDisabledSources != null &&
+        setEquals(_inFlightDisabledSources, effectiveDisabled)) {
+      return existing;
     }
+
+    final epoch = ++_refreshEpoch;
+    _lastWorkspacePath = effectiveWorkspace;
+    _disabledSourceIds = effectiveDisabled;
+    _inFlightWorkspacePath = effectiveWorkspace;
+    _inFlightDisabledSources = effectiveDisabled;
+    if (!_loading) {
+      _loading = true;
+      if (!_disposed) notifyListeners();
+    }
+
+    final home = homeDirectory;
+    final hubDir = canonicalHubDir;
+    final sharedDir = sharedAgentsSkillsDir;
+    final disabledCopy = Set<String>.of(effectiveDisabled);
+
+    final future = () async {
+      try {
+        final scanned = await Isolate.run(
+          () => _scanAllRootsSync(
+            homeDirectory: home,
+            canonicalHubDir: hubDir,
+            sharedAgentsSkillsDir: sharedDir,
+            workspacePath: effectiveWorkspace,
+            disabledSources: disabledCopy,
+          ),
+        );
+        if (epoch == _refreshEpoch) {
+          _skills = List<PolyglotSkill>.unmodifiable(scanned);
+          _lastRefreshed = DateTime.now();
+        }
+        return _skills;
+      } finally {
+        if (epoch == _refreshEpoch) {
+          _loading = false;
+          _inFlightRefresh = null;
+          _inFlightWorkspacePath = null;
+          _inFlightDisabledSources = null;
+          if (!_disposed) notifyListeners();
+        }
+      }
+    }();
+
+    _inFlightRefresh = future;
+    return future;
   }
 
   /// Copies a read-only federated or workspace skill into `~/.polyglot/skills/`
@@ -359,7 +464,7 @@ final class SkillsRegistry extends ChangeNotifier {
       }
     }
 
-    await refresh();
+    await refresh(force: true);
     return bySlug(skill.slug) ?? skill;
   }
 
@@ -407,7 +512,10 @@ final class SkillsRegistry extends ChangeNotifier {
       } catch (_) {}
     }
 
-    await refresh(workspacePath: workspacePath ?? _lastWorkspacePath);
+    await refresh(
+      workspacePath: workspacePath ?? _lastWorkspacePath,
+      force: true,
+    );
     return bySlug(slug)!;
   }
 
@@ -429,7 +537,7 @@ final class SkillsRegistry extends ChangeNotifier {
         } catch (_) {}
       }
     }
-    await refresh();
+    await refresh(force: true);
     return true;
   }
 
@@ -447,6 +555,21 @@ final class SkillsRegistry extends ChangeNotifier {
     );
 
     final parsed = _splitFrontmatter(raw);
+    if (_parseFrontmatterBool(
+          parsed.frontmatter['disable-slash-command'] ??
+              parsed.frontmatter['disable_slash_command'],
+        ) ==
+        true) {
+      return null;
+    }
+    if (_parseFrontmatterBool(
+          parsed.frontmatter['user-invocable'] ??
+              parsed.frontmatter['user_invocable'],
+        ) ==
+        false) {
+      return null;
+    }
+
     final fmName = parsed.frontmatter['name']?.trim();
     final slug = SkillCompatibilityBridge._normalizeSlug(
       (fmName != null && fmName.isNotEmpty) ? fmName : folderSlug,
@@ -487,10 +610,13 @@ final class SkillsRegistry extends ChangeNotifier {
     );
   }
 
-  Future<List<PolyglotSkill>> _scanAllRoots({
+  static List<PolyglotSkill> _scanAllRootsSync({
+    required String homeDirectory,
+    required String canonicalHubDir,
+    required String sharedAgentsSkillsDir,
     required String? workspacePath,
     required Set<String> disabledSources,
-  }) async {
+  }) {
     final orderedRoots = <(SkillSource, List<String>)>[
       if (workspacePath != null && workspacePath.trim().isNotEmpty)
         (SkillSource.workspace, [p.join(workspacePath, '.agents', 'skills')]),
@@ -499,10 +625,16 @@ final class SkillsRegistry extends ChangeNotifier {
       (SkillSource.antigravity, [
         p.join(homeDirectory, '.gemini', 'antigravity', 'skills'),
         p.join(homeDirectory, '.gemini', 'antigravity', 'builtin', 'skills'),
-        ..._antigravityPluginSkillRoots(),
+        ..._antigravityPluginSkillRoots(homeDirectory),
       ]),
-      (SkillSource.codex, [p.join(homeDirectory, '.codex', 'skills')]),
-      (SkillSource.grok, [p.join(homeDirectory, '.grok', 'skills')]),
+      (SkillSource.codex, [
+        p.join(homeDirectory, '.codex', 'skills'),
+        p.join(homeDirectory, '.codex', 'skills', '.system'),
+      ]),
+      (SkillSource.grok, [
+        p.join(homeDirectory, '.grok', 'skills'),
+        p.join(homeDirectory, '.grok', 'bundled', 'skills'),
+      ]),
       (SkillSource.claude, [p.join(homeDirectory, '.claude', 'skills')]),
     ];
 
@@ -512,9 +644,9 @@ final class SkillsRegistry extends ChangeNotifier {
       if (disabledSources.contains(source.id)) continue;
       for (final rootPath in roots) {
         final rootDir = Directory(rootPath);
-        if (!await rootDir.exists()) continue;
+        if (!rootDir.existsSync()) continue;
         try {
-          await for (final entity in rootDir.list(followLinks: false)) {
+          for (final entity in rootDir.listSync(followLinks: false)) {
             if (entity is! Directory) continue;
             final skillMd = File(p.join(entity.path, 'SKILL.md'));
             if (!skillMd.existsSync()) continue;
@@ -548,7 +680,7 @@ final class SkillsRegistry extends ChangeNotifier {
     return result;
   }
 
-  List<String> _antigravityPluginSkillRoots() {
+  static List<String> _antigravityPluginSkillRoots(String homeDirectory) {
     final pluginsRoot = Directory(
       p.join(homeDirectory, '.gemini', 'config', 'plugins'),
     );
@@ -565,6 +697,16 @@ final class SkillsRegistry extends ChangeNotifier {
       }
     } catch (_) {}
     return dirs;
+  }
+
+  static bool? _parseFrontmatterBool(String? raw) {
+    if (raw == null) return null;
+    final cleaned = raw.split('#').first.trim().toLowerCase();
+    return switch (cleaned) {
+      'true' || 'yes' => true,
+      'false' || 'no' => false,
+      _ => null,
+    };
   }
 
   static Future<void> _copyDirectory(Directory source, Directory dest) async {

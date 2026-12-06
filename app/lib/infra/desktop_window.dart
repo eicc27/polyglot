@@ -29,41 +29,74 @@ final class FileLinkTarget {
     return 'L$s';
   }
 
-  /// Parses `file:///path/to/file.dart#L10-L24`, `path/file.dart:10`, or plain
-  /// workspace-relative paths. Returns `null` for `http(s)://` URLs.
+  /// Parses `file:///path/to/file.dart#L10-L24`, `path/file.dart:10-20`, or
+  /// plain workspace-relative paths. Returns `null` for `www.*` hosts and any
+  /// explicit non-`file:` URI scheme (e.g. `http:`, `https:`, `mailto:`, etc.).
   static FileLinkTarget? parse(String rawUrl, {String? workspacePath}) {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return null;
     final lower = trimmed.toLowerCase();
-    if (lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('mailto:') ||
-        lower.startsWith('#')) {
+    if (lower.startsWith('#') || lower.startsWith('www.')) {
       return null;
+    }
+
+    final isFileScheme = lower.startsWith('file://');
+    final isWindowsDrive = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(trimmed);
+    if (!isFileScheme && !isWindowsDrive) {
+      final schemeMatch = RegExp(
+        r'^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$',
+      ).firstMatch(trimmed);
+      if (schemeMatch != null) {
+        final scheme = schemeMatch.group(1)!.toLowerCase();
+        final rest = schemeMatch.group(2)!;
+        const nonFileSchemes = <String>{
+          'http',
+          'https',
+          'ftp',
+          'sftp',
+          'ftps',
+          'mailto',
+          'tel',
+          'sms',
+          'javascript',
+          'data',
+          'blob',
+          'about',
+          'vscode',
+          'vscode-insiders',
+          'cursor',
+          'zed',
+          'ssh',
+          'git',
+          'ws',
+          'wss',
+          'urn',
+          'geo',
+          'chrome',
+          'edge',
+          'view-source',
+        };
+        final isLineSuffix = RegExp(
+          r'^\d+(?:\s*[-–]\s*\d+|:\d+)?(?:#.*)?$',
+        ).hasMatch(rest);
+        if (rest.startsWith('//') ||
+            nonFileSchemes.contains(scheme) ||
+            !isLineSuffix) {
+          return null;
+        }
+      }
     }
 
     String rawPath = trimmed;
     String? fragment;
-    if (lower.startsWith('file://')) {
-      final hashIdx = trimmed.indexOf('#');
-      if (hashIdx >= 0) {
-        fragment = trimmed.substring(hashIdx + 1);
-        rawPath = trimmed.substring(0, hashIdx);
-      }
-      final parsedUri = Uri.tryParse(rawPath);
-      if (parsedUri != null) {
-        try {
-          rawPath = parsedUri.toFilePath(windows: Platform.isWindows);
-        } catch (_) {
-          rawPath = Uri.decodeFull(parsedUri.path);
-        }
-      }
-    } else {
-      final hashIdx = trimmed.indexOf('#');
-      if (hashIdx >= 0) {
-        fragment = trimmed.substring(hashIdx + 1);
-        rawPath = trimmed.substring(0, hashIdx);
-      }
+    final hashIdx = trimmed.indexOf('#');
+    if (hashIdx >= 0) {
+      fragment = trimmed.substring(hashIdx + 1);
+      rawPath = trimmed.substring(0, hashIdx);
+    }
+
+    if (isFileScheme) {
+      rawPath = DesktopWindow._extractFileUriPath(rawPath);
     }
 
     int? startLine;
@@ -79,23 +112,39 @@ final class FileLinkTarget {
       }
     }
 
-    // Also support trailing `:line` or `:line:col` suffix (preserving Windows drive `C:\`).
+    // Also support trailing `:start-end`, `:line`, or `:line:col` suffix
+    // (preserving Windows drive prefixes like `C:\`).
     if (startLine == null) {
-      final colonMatch = RegExp(r'^(.+?):(\d+)(?::(\d+))?$').firstMatch(rawPath);
-      if (colonMatch != null) {
-        final candidatePath = colonMatch.group(1)!;
-        if (candidatePath.length > 2) {
+      final rangeMatch = RegExp(
+        r'^(.+?):(\d+)\s*[-–]\s*(\d+)$',
+      ).firstMatch(rawPath);
+      if (rangeMatch != null) {
+        final candidatePath = rangeMatch.group(1)!;
+        if (candidatePath.length > 1 &&
+            !RegExp(r'^[A-Za-z]$').hasMatch(candidatePath)) {
           rawPath = candidatePath;
-          startLine = int.tryParse(colonMatch.group(2)!);
-          endLine = startLine;
+          startLine = int.tryParse(rangeMatch.group(2)!);
+          endLine = int.tryParse(rangeMatch.group(3)!);
+        }
+      } else {
+        final colonMatch = RegExp(
+          r'^(.+?):(\d+)(?::(\d+))?$',
+        ).firstMatch(rawPath);
+        if (colonMatch != null) {
+          final candidatePath = colonMatch.group(1)!;
+          if (candidatePath.length > 1 &&
+              !RegExp(r'^[A-Za-z]$').hasMatch(candidatePath)) {
+            rawPath = candidatePath;
+            startLine = int.tryParse(colonMatch.group(2)!);
+            endLine = startLine;
+          }
         }
       }
     }
 
-    final resolved = DesktopWindow.resolveLocalPath(
-      rawPath,
-      workspacePath: workspacePath,
-    );
+    final resolved = isFileScheme
+        ? DesktopWindow._normalizeAndJoin(rawPath, workspacePath: workspacePath)
+        : DesktopWindow.resolveLocalPath(rawPath, workspacePath: workspacePath);
     return FileLinkTarget(
       path: resolved,
       startLine: startLine,
@@ -134,13 +183,22 @@ abstract final class DesktopWindow {
     }
   }
 
-  /// Normalizes ACP file paths (handling Windows `/C:/...` prefixes and
-  /// resolving relative paths against [workspacePath]).
+  /// Normalizes ACP file paths (handling case-insensitive `file://` URIs,
+  /// `file://localhost/...` and 2-slash `file://C:/...` Windows URIs, percent-
+  /// encoded local paths, Windows `/C:/...` prefixes, and resolving relative
+  /// paths against [workspacePath]).
   static String resolveLocalPath(String rawPath, {String? workspacePath}) {
     var cleaned = rawPath.trim();
-    if (cleaned.startsWith('file://')) {
-      cleaned = Uri.tryParse(cleaned)?.toFilePath() ?? cleaned;
+    if (cleaned.toLowerCase().startsWith('file://')) {
+      cleaned = _extractFileUriPath(cleaned);
+    } else {
+      cleaned = _safeDecodePercent(cleaned);
     }
+    return _normalizeAndJoin(cleaned, workspacePath: workspacePath);
+  }
+
+  static String _normalizeAndJoin(String cleanedPath, {String? workspacePath}) {
+    var cleaned = cleanedPath;
     if (Platform.isWindows &&
         RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(cleaned)) {
       cleaned = cleaned.substring(1);
@@ -151,6 +209,51 @@ abstract final class DesktopWindow {
       cleaned = p.join(workspacePath, cleaned);
     }
     return p.normalize(cleaned);
+  }
+
+  static String _extractFileUriPath(String input) {
+    var normalized = 'file://${input.substring(7)}';
+    if (normalized.toLowerCase().startsWith('file://localhost/')) {
+      normalized =
+          'file:///${normalized.substring('file://localhost/'.length)}';
+    }
+    final twoSlashWin = RegExp(
+      r'^file://([A-Za-z]:[/\\].*)$',
+      caseSensitive: false,
+    ).firstMatch(normalized);
+    if (twoSlashWin != null) {
+      normalized = 'file:///${twoSlashWin.group(1)!.replaceAll('\\', '/')}';
+    }
+    final parsedUri = Uri.tryParse(normalized);
+    if (parsedUri != null) {
+      try {
+        final isWinTarget =
+            Platform.isWindows ||
+            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(parsedUri.path);
+        return parsedUri.toFilePath(windows: isWinTarget);
+      } catch (_) {
+        var fallback = _safeDecodePercent(parsedUri.path);
+        if (Platform.isWindows &&
+            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(fallback)) {
+          fallback = fallback.substring(1);
+        }
+        return fallback;
+      }
+    }
+    var raw = _safeDecodePercent(normalized.substring(7));
+    if (Platform.isWindows && RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(raw)) {
+      raw = raw.substring(1);
+    }
+    return raw;
+  }
+
+  static String _safeDecodePercent(String input) {
+    if (!input.contains('%')) return input;
+    try {
+      return Uri.decodeFull(input);
+    } catch (_) {
+      return input;
+    }
   }
 
   /// Reveals [rawPath] in Explorer (Windows), Finder (macOS), or the system

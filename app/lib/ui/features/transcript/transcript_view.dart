@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -87,15 +89,22 @@ final class TranscriptView extends StatefulWidget {
 
 final class _TranscriptViewState extends State<TranscriptView> {
   final ScrollController _scrollController = ScrollController();
+  final Set<String> _knownEntryIds = <String>{};
   int _lastEntryCount = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
+  int _programmaticScrollCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _lastEntryCount = widget.controller.state.entries.length;
+    final entries = widget.controller.state.entries;
+    _lastEntryCount = entries.length;
+    _knownEntryIds.addAll(entries.map((e) => e.id));
     widget.controller.addListener(_onSessionChanged);
+    if (entries.isNotEmpty) {
+      _scheduleJumpToBottom();
+    }
   }
 
   @override
@@ -104,8 +113,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onSessionChanged);
       widget.controller.addListener(_onSessionChanged);
-      _lastEntryCount = widget.controller.state.entries.length;
+      final entries = widget.controller.state.entries;
+      _lastEntryCount = entries.length;
+      _knownEntryIds
+        ..clear()
+        ..addAll(entries.map((e) => e.id));
       _pinnedToBottom = true;
+      if (entries.isNotEmpty) {
+        _scheduleJumpToBottom();
+      }
     }
   }
 
@@ -117,6 +133,16 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    final isUserDrag = switch (notification) {
+      final ScrollUpdateNotification u => u.dragDetails != null,
+      final OverscrollNotification o => o.dragDetails != null,
+      final UserScrollNotification u => u.direction != ScrollDirection.idle,
+      _ => false,
+    };
+    if (_programmaticScrollCount > 0 && !isUserDrag) {
+      return false;
+    }
     if (notification is ScrollUpdateNotification ||
         notification is OverscrollNotification ||
         notification is ScrollEndNotification) {
@@ -127,9 +153,79 @@ final class _TranscriptViewState extends State<TranscriptView> {
     return false;
   }
 
+  bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    if (!_pinnedToBottom) return false;
+    final metrics = notification.metrics;
+    final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
+    if (distanceFromBottom > 1.0) {
+      _scheduleJumpToBottom();
+    }
+    return false;
+  }
+
+  void _jumpToBottomNow() {
+    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    final max = _scrollController.position.maxScrollExtent;
+    if ((max - _scrollController.offset).abs() < 1) return;
+    _programmaticScrollCount++;
+    try {
+      _scrollController.jumpTo(max);
+    } finally {
+      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    }
+  }
+
+  void _scheduleJumpToBottom() {
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      _jumpToBottomNow();
+    });
+  }
+
+  void _scrollToBottom({required bool smooth}) {
+    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    final max = _scrollController.position.maxScrollExtent;
+    final delta = (max - _scrollController.offset).abs();
+    if (delta < 1) return;
+    if (smooth && delta > 36) {
+      _programmaticScrollCount++;
+      unawaited(
+        _scrollController
+            .animateTo(
+              max,
+              duration: PolyglotMotion.fast(context),
+              curve: PolyglotMotion.easeOut,
+            )
+            .whenComplete(() {
+              _programmaticScrollCount = math.max(
+                0,
+                _programmaticScrollCount - 1,
+              );
+            }),
+      );
+    } else {
+      // High-frequency streaming chunks stay rock-steady without stacking
+      // overlapping animateTo curves.
+      _jumpToBottomNow();
+    }
+  }
+
   void _onSessionChanged() {
     final entries = widget.controller.state.entries;
     final count = entries.length;
+    if (_lastEntryCount == 0 && count > 2) {
+      // Bulk history hydration (e.g. restored session loaded asynchronously)
+      // opens directly at the latest turn without replaying reveal animations.
+      _knownEntryIds.addAll(entries.map((e) => e.id));
+      _lastEntryCount = count;
+      _pinnedToBottom = true;
+      _scheduleJumpToBottom();
+      return;
+    }
+
     final hasNewEntry = count > _lastEntryCount;
     final appendedUserPrompt = hasNewEntry && entries.last is UserPromptEntry;
     _lastEntryCount = count;
@@ -143,26 +239,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (_scrollScheduled) return;
 
     _scrollScheduled = true;
-    final smooth = appendedUserPrompt || hasNewEntry;
+    final smooth =
+        appendedUserPrompt || (hasNewEntry && !widget.controller.state.isBusy);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollScheduled = false;
-      if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
-      final max = _scrollController.position.maxScrollExtent;
-      final delta = (max - _scrollController.offset).abs();
-      if (delta < 1) return;
-      if (smooth && delta > 36) {
-        unawaited(
-          _scrollController.animateTo(
-            max,
-            duration: PolyglotMotion.fast(context),
-            curve: PolyglotMotion.easeOut,
-          ),
-        );
-      } else {
-        // High-frequency streaming chunks stay rock-steady without stacking
-        // overlapping animateTo curves.
-        _scrollController.jumpTo(max);
-      }
+      _scrollToBottom(smooth: smooth);
     });
   }
 
@@ -181,59 +262,83 @@ final class _TranscriptViewState extends State<TranscriptView> {
         final body = Column(
           children: [
             Expanded(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: _onScrollNotification,
-                child: ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.fromLTRB(32, 26, 32, 24),
-                  itemCount:
-                      entries.length +
-                      (error != null ? 1 : 0) +
-                      (state.isBusy ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    Widget item;
-                    Key revealKey;
-                    if (index < entries.length) {
-                      final entry = entries[index];
-                      item = _buildEntry(
-                        entries,
-                        index,
-                        entry,
-                        state.workspacePath,
-                      );
-                      revealKey = ValueKey<String>('entry-${entry.id}');
-                    } else if (state.isBusy && index == entries.length) {
-                      item = _StreamingIndicator(
-                        isConnecting: state.status == SessionStatus.connecting,
-                        isGoalRun: _isActiveTurnGoalRun(entries),
-                      );
-                      revealKey = const ValueKey<String>('__streaming__');
-                    } else {
-                      item = _ErrorBanner(
-                        error: error!,
-                        loginCommand:
-                            widget.controller.profile.loginCommandHint ??
-                            widget.controller.profile.command,
-                        showLogButton: widget.showLogButton,
-                        onSignIn: widget.onAuthenticateAgent,
-                        onRetry: widget.onRetryConnect,
-                        onOpenLog: widget.onOpenLog,
-                      );
-                      revealKey = const ValueKey<String>('__error__');
-                    }
-                    return Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 740),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: _EntryReveal(key: revealKey, child: item),
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: _onScrollMetricsNotification,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onScrollNotification,
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.fromLTRB(32, 26, 32, 24),
+                    itemCount:
+                        entries.length +
+                        (error != null ? 1 : 0) +
+                        (state.isBusy ? 1 : 0),
+                    itemBuilder: (context, index) {
+                      Widget item;
+                      Key revealKey;
+                      var shouldReveal = true;
+                      String? revealEntryId;
+                      if (index < entries.length) {
+                        final entry = entries[index];
+                        item = _buildEntry(
+                          entries,
+                          index,
+                          entry,
+                          state.workspacePath,
+                        );
+                        revealKey = ValueKey<String>('entry-${entry.id}');
+                        shouldReveal = !_knownEntryIds.contains(entry.id);
+                        revealEntryId = entry.id;
+                      } else if (state.isBusy && index == entries.length) {
+                        item = _StreamingIndicator(
+                          isConnecting:
+                              state.status == SessionStatus.connecting,
+                          isGoalRun: _isActiveTurnGoalRun(entries),
+                        );
+                        revealKey = const ValueKey<String>('__streaming__');
+                      } else {
+                        item = _ErrorBanner(
+                          error: error!,
+                          loginCommand:
+                              widget.controller.profile.loginCommandHint ??
+                              widget.controller.profile.command,
+                          showLogButton: widget.showLogButton,
+                          onSignIn: widget.onAuthenticateAgent,
+                          onRetry: widget.onRetryConnect,
+                          onOpenLog: widget.onOpenLog,
+                        );
+                        revealKey = const ValueKey<String>('__error__');
+                      }
+                      final activeController = widget.controller;
+                      final entryIdToMark = revealEntryId;
+                      final rowChild = shouldReveal
+                          ? _EntryReveal(
+                              key: revealKey,
+                              onDisposed: entryIdToMark != null
+                                  ? () {
+                                      if (widget.controller ==
+                                          activeController) {
+                                        _knownEntryIds.add(entryIdToMark);
+                                      }
+                                    }
+                                  : null,
+                              child: item,
+                            )
+                          : item;
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 740),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: rowChild,
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -580,7 +685,6 @@ final class _TranscriptViewState extends State<TranscriptView> {
         Padding(
           padding: const EdgeInsets.only(bottom: 7),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: [
               ProviderIcon.forAgentId(
                 message.agentId!,
@@ -588,19 +692,32 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 branded: true,
               ),
               const SizedBox(width: 6),
-              Text(
-                providerName,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w600,
+              Flexible(
+                flex: 1,
+                child: Text(
+                  providerName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                    weight: FontWeight.w600,
+                  ),
                 ),
               ),
               if (modelText != null && modelText.isNotEmpty) ...[
                 const SizedBox(width: 6),
-                Text(
-                  '· $modelText',
-                  style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    '· $modelText',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 10.5,
+                    ),
+                  ),
                 ),
               ],
             ],
@@ -624,8 +741,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
 final class _EntryReveal extends StatefulWidget {
-  const _EntryReveal({super.key, required this.child});
+  const _EntryReveal({super.key, required this.child, this.onDisposed});
   final Widget child;
+  final VoidCallback? onDisposed;
 
   @override
   State<_EntryReveal> createState() => _EntryRevealState();
@@ -671,6 +789,7 @@ final class _EntryRevealState extends State<_EntryReveal>
 
   @override
   void dispose() {
+    widget.onDisposed?.call();
     _controller.dispose();
     super.dispose();
   }
@@ -704,7 +823,7 @@ final class _UserPromptCard extends StatelessWidget {
 
   void _openImageGallery(PromptAttachmentSummary tapped) {
     final images = entry.attachments
-        .where((a) => a.kind == ComposerAttachmentKind.image)
+        .where((a) => a.kind == ComposerAttachmentKind.image && a.path != null)
         .toList(growable: false);
     if (images.isEmpty) return;
     final initial = images.indexWhere(
@@ -715,15 +834,33 @@ final class _UserPromptCard extends StatelessWidget {
         for (final img in images)
           LightboxImageItem(
             displayName: img.displayName,
-            path: img.path != null
-                ? DesktopWindow.resolveLocalPath(
-                    img.path!,
-                    workspacePath: workspacePath,
-                  )
-                : null,
+            path: DesktopWindow.resolveLocalPath(
+              img.path!,
+              workspacePath: workspacePath,
+            ),
           ),
       ],
       initialIndex: initial < 0 ? 0 : initial,
+    );
+  }
+
+  void _handleOpenMarkdownImage(String urlOrPath) {
+    final isRemote =
+        urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://');
+    onOpenImageLightbox?.call(
+      [
+        LightboxImageItem(
+          displayName: urlOrPath.split(RegExp(r'[/\\]')).last,
+          path: isRemote
+              ? null
+              : DesktopWindow.resolveLocalPath(
+                  urlOrPath,
+                  workspacePath: workspacePath,
+                ),
+          url: isRemote ? urlOrPath : null,
+        ),
+      ],
+      initialIndex: 0,
     );
   }
 
@@ -737,7 +874,8 @@ final class _UserPromptCard extends StatelessWidget {
         att.kind == ComposerAttachmentKind.file &&
         att.path != null &&
         onOpenFileLink != null;
-    final canOpenImage = isImage && onOpenImageLightbox != null;
+    final canOpenImage =
+        isImage && att.path != null && onOpenImageLightbox != null;
     final clickable = canOpenFile || canOpenImage;
 
     Widget? thumb;
@@ -803,11 +941,18 @@ final class _UserPromptCard extends StatelessWidget {
                   color: colors.textMuted,
                 ),
               const SizedBox(width: 6),
-              Text(
-                att.displayName,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11,
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(
+                    att.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textSecondary,
+                      size: 11,
+                    ),
+                  ),
                 ),
               ),
               if (canOpenImage && thumb != null) ...[
@@ -884,21 +1029,28 @@ final class _UserPromptCard extends StatelessWidget {
                             color: colors.accentSecondary,
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            'SKILL · ${entry.invokedSkillLabel}',
-                            style: PolyglotTypography.mono(
-                              colors.accentSecondary,
-                              size: 10,
-                              weight: FontWeight.w600,
+                          Flexible(
+                            child: Text(
+                              'SKILL · ${entry.invokedSkillLabel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.mono(
+                                colors.accentSecondary,
+                                size: 10,
+                                weight: FontWeight.w600,
+                              ),
                             ),
                           ),
                           if (entry.compatNotice != null) ...[
                             const SizedBox(width: 6),
-                            Text(
-                              'Compat',
-                              style: PolyglotTypography.mono(
-                                colors.textMuted,
-                                size: 9.5,
+                            Tooltip(
+                              message: entry.compatNotice!,
+                              child: Text(
+                                'Compat',
+                                style: PolyglotTypography.mono(
+                                  colors.textMuted,
+                                  size: 9.5,
+                                ),
                               ),
                             ),
                           ],
@@ -942,12 +1094,14 @@ final class _UserPromptCard extends StatelessWidget {
                       data: goalTask.isNotEmpty ? goalTask : '/goal',
                       workspacePath: workspacePath,
                       onOpenFileLink: onOpenFileLink,
+                      onOpenImage: _handleOpenMarkdownImage,
                     ),
                   ] else
                     PolyglotMarkdownView(
                       data: entry.text,
                       workspacePath: workspacePath,
                       onOpenFileLink: onOpenFileLink,
+                      onOpenImage: _handleOpenMarkdownImage,
                     ),
                 ],
               ),
@@ -1111,31 +1265,29 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
             ),
           ),
         ),
-        AnimatedCrossFade(
+        AnimatedSize(
           duration: PolyglotMotion.normal(context),
-          sizeCurve: PolyglotMotion.easeOut,
+          curve: PolyglotMotion.easeOut,
           alignment: Alignment.topLeft,
-          crossFadeState: _expanded
-              ? CrossFadeState.showSecond
-              : CrossFadeState.showFirst,
-          firstChild: const SizedBox(width: double.infinity),
-          secondChild: Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(top: 8, left: 5.25),
-            padding: const EdgeInsets.only(left: 12.25, top: 2, bottom: 2),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(
-                  color: colors.accentSecondary.withValues(alpha: 0.55),
-                  width: 1.5,
-                ),
-              ),
-            ),
-            child: SelectableText(
-              widget.entry.text.trim(),
-              style: PolyglotTypography.body(colors.textMuted, size: 12.5),
-            ),
-          ),
+          child: _expanded
+              ? Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8, left: 5.25),
+                  padding: const EdgeInsets.only(left: 12.25, top: 2, bottom: 2),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: colors.accentSecondary.withValues(alpha: 0.55),
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                  child: SelectableText(
+                    widget.entry.text.trim(),
+                    style: PolyglotTypography.body(colors.textMuted, size: 12.5),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
         ),
       ],
     );
@@ -1337,11 +1489,15 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          '\$ ${widget.loginCommand}',
-                          style: PolyglotTypography.monoBadge(
-                            colors.textPrimary,
-                            size: 11.5,
+                        Flexible(
+                          child: Text(
+                            '\$ ${widget.loginCommand}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textPrimary,
+                              size: 11.5,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 10),

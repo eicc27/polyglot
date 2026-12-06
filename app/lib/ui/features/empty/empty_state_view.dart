@@ -116,85 +116,93 @@ final class EmptyStateView extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   const EmptyStateAtmosphere(),
-                  Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 36,
-                        vertical: 32,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 740),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SupernovaCompassMark(
-                              accentColor: colors.accentPrimary,
-                              goldColor: colors.accentSecondary,
-                              size: 36,
-                            ),
-                            const SizedBox(height: 14),
-                            Text.rich(
-                              TextSpan(
-                                children: [
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final horizontalPadding = constraints.maxWidth < 520
+                          ? 16.0
+                          : 36.0;
+                      return Center(
+                        child: SingleChildScrollView(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: horizontalPadding,
+                            vertical: 32,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 740),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SupernovaCompassMark(
+                                  accentColor: colors.accentPrimary,
+                                  goldColor: colors.accentSecondary,
+                                  size: 36,
+                                ),
+                                const SizedBox(height: 14),
+                                Text.rich(
                                   TextSpan(
-                                    text: 'What shall we ',
-                                    style: PolyglotTypography.displayHero(
-                                      colors.textPrimary,
-                                    ),
+                                    children: [
+                                      TextSpan(
+                                        text: 'What shall we ',
+                                        style: PolyglotTypography.displayHero(
+                                          colors.textPrimary,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: 'chart',
+                                        style: PolyglotTypography.displayHero(
+                                          colors.accentPrimary,
+                                          style: FontStyle.italic,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: ' today?',
+                                        style: PolyglotTypography.displayHero(
+                                          colors.textPrimary,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  TextSpan(
-                                    text: 'chart',
-                                    style: PolyglotTypography.displayHero(
-                                      colors.accentPrimary,
-                                      style: FontStyle.italic,
-                                    ),
-                                  ),
-                                  TextSpan(
-                                    text: ' today?',
-                                    style: PolyglotTypography.displayHero(
-                                      colors.textPrimary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              textAlign: TextAlign.center,
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 28),
+                                ComposerBar(
+                                  controller: composerController,
+                                  focusNode: composerFocusNode,
+                                  heroMode: true,
+                                  agentId: adapter.id,
+                                  agentName: adapter.name,
+                                  providerKind: adapter.providerKind,
+                                  agentRegistry: agentRegistry,
+                                  isAgentReady: detection?.isReady ?? true,
+                                  isBusy: false,
+                                  workspacePath: workspacePath,
+                                  recentWorkspaces: recentWorkspaces,
+                                  onSelectWorkspace: onSelectWorkspace,
+                                  modelLabel: modelOpt?.currentLabel,
+                                  modelConfigOption: modelOpt,
+                                  onSelectModel: onSelectModel,
+                                  onSwitchProviderModel: onSwitchProviderModel,
+                                  onAddCustomAgent: onAddCustomAgent,
+                                  thoughtLevelConfigOption: thoughtOpt,
+                                  onSelectThoughtLevel: onSelectThoughtLevel,
+                                  modeLabel: modeOpt?.currentLabel,
+                                  currentModeId: modeOpt?.currentValue,
+                                  availableModes: availableModes,
+                                  onSelectMode: onSelectMode,
+                                  availableCommands:
+                                      cached?.commands ??
+                                      const <AvailableCommand>[],
+                                  hubSkills: hubSkills,
+                                  onUniversalCommand: onUniversalCommand,
+                                  onSubmit: onSubmitPrompt,
+                                  onStop: () {},
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 28),
-                            ComposerBar(
-                              controller: composerController,
-                              focusNode: composerFocusNode,
-                              heroMode: true,
-                              agentId: adapter.id,
-                              agentName: adapter.name,
-                              providerKind: adapter.providerKind,
-                              agentRegistry: agentRegistry,
-                              isAgentReady: detection?.isReady ?? true,
-                              isBusy: false,
-                              workspacePath: workspacePath,
-                              recentWorkspaces: recentWorkspaces,
-                              onSelectWorkspace: onSelectWorkspace,
-                              modelLabel: modelOpt?.currentLabel,
-                              modelConfigOption: modelOpt,
-                              onSelectModel: onSelectModel,
-                              onSwitchProviderModel: onSwitchProviderModel,
-                              onAddCustomAgent: onAddCustomAgent,
-                              thoughtLevelConfigOption: thoughtOpt,
-                              onSelectThoughtLevel: onSelectThoughtLevel,
-                              modeLabel: modeOpt?.currentLabel,
-                              currentModeId: modeOpt?.currentValue,
-                              availableModes: availableModes,
-                              onSelectMode: onSelectMode,
-                              availableCommands:
-                                  cached?.commands ?? const <AvailableCommand>[],
-                              hubSkills: hubSkills,
-                              onUniversalCommand: onUniversalCommand,
-                              onSubmit: onSubmitPrompt,
-                              onStop: () {},
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -245,19 +253,31 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          for (var i = 0; i < adapters.length; i++) ...[
-            if (i > 0) const SizedBox(width: 6),
-            _AgentStatusIconChip(
-              adapter: adapters[i],
-              detection: agentRegistry.detectionFor(adapters[i].id),
-              capabilities: agentRegistry.capabilitiesFor(adapters[i].id),
-              tierLabel: agentRegistry.tierLabelFor(adapters[i].id),
-              isProbing: agentRegistry.isProbing(adapters[i].id),
-              isSelected: adapters[i].id == selectedAgentId,
-              onTap: () => onSelectAgent(adapters[i].id),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < adapters.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 6),
+                    _AgentStatusIconChip(
+                      adapter: adapters[i],
+                      detection: agentRegistry.detectionFor(adapters[i].id),
+                      capabilities: agentRegistry.capabilitiesFor(
+                        adapters[i].id,
+                      ),
+                      tierLabel: agentRegistry.tierLabelFor(adapters[i].id),
+                      isProbing: agentRegistry.isProbing(adapters[i].id),
+                      isSelected: adapters[i].id == selectedAgentId,
+                      onTap: () => onSelectAgent(adapters[i].id),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ],
-          const Spacer(),
+          ),
+          const SizedBox(width: 10),
           _ManageAgentsLink(onTap: onManageAgents),
         ],
       ),

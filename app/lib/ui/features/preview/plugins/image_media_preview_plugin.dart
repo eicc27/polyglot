@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -17,7 +18,8 @@ enum ImageStageBackdrop { dark, light, checker }
 /// Picture & Vector Viewer plugin combining:
 /// - `photo_zoom 1.2.4` (`PhotoView` with cursor-anchored desktop mouse-wheel
 ///   zoom, drag pan, rotate, and fit/100% presets) for raster & animated images
-/// - `flutter_svg` for crisp vector SVG previews with background-stage toggle
+/// - `flutter_svg` rendered inside `PhotoView.customChild` for unified zoom,
+///   pan, rotate, and background-stage controls on SVG files
 ///
 /// Built behind a clean Polyglot chrome layer so additional image plugins
 /// (e.g. an `extended_image` crop/annotate preset) can plug into the exact same
@@ -49,6 +51,7 @@ final class ImageMediaPreviewPlugin extends FilePreviewPlugin {
   @override
   Widget buildView(BuildContext context, PreviewPluginContext pluginContext) =>
       PolyglotImageViewerCanvas(
+        key: ValueKey<String>(pluginContext.request.path),
         descriptor: pluginContext.payload.descriptor,
         bytes: pluginContext.payload.bytes,
         svgText: pluginContext.payload.text,
@@ -89,10 +92,23 @@ final class PolyglotImageViewerCanvas extends StatefulWidget {
 
 final class _PolyglotImageViewerCanvasState
     extends State<PolyglotImageViewerCanvas> {
-  final PhotoViewController _photoController = PhotoViewController();
+  PhotoViewController _photoController = PhotoViewController();
   ImageStageBackdrop _backdrop = ImageStageBackdrop.dark;
-  double _svgScale = 2.0;
   int _quarterTurns = 0;
+
+  @override
+  void didUpdateWidget(covariant PolyglotImageViewerCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.filePath != widget.filePath ||
+        oldWidget.descriptor.path != widget.descriptor.path ||
+        oldWidget.bytes != widget.bytes ||
+        oldWidget.svgText != widget.svgText) {
+      final previous = _photoController;
+      _photoController = PhotoViewController();
+      _quarterTurns = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
+  }
 
   @override
   void dispose() {
@@ -101,31 +117,18 @@ final class _PolyglotImageViewerCanvasState
   }
 
   void _zoomBy(double factor) {
-    if (widget.descriptor.isSvg) {
-      setState(() => _svgScale = (_svgScale * factor).clamp(0.5, 10.0));
-      return;
-    }
     final current = _photoController.scale ?? 1.0;
-    _photoController.scale = (current * factor).clamp(0.15, 12.0);
+    _photoController.scale = (current * factor).clamp(0.01, 256.0);
   }
 
   void _resetFit() {
-    if (widget.descriptor.isSvg) {
-      setState(() {
-        _svgScale = 2.0;
-        _quarterTurns = 0;
-      });
-      return;
-    }
     _photoController.reset();
     setState(() => _quarterTurns = 0);
   }
 
   void _rotate90() {
     setState(() => _quarterTurns = (_quarterTurns + 1) % 4);
-    if (!widget.descriptor.isSvg) {
-      _photoController.rotation = _quarterTurns * (math.pi / 2);
-    }
+    _photoController.rotation = _quarterTurns * (math.pi / 2);
   }
 
   @override
@@ -141,106 +144,125 @@ final class _PolyglotImageViewerCanvasState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Compact zoom / rotate / stage controls
+        // Compact zoom / rotate / stage controls (wraps cleanly at 280px+)
         Container(
           padding: const EdgeInsets.fromLTRB(12, 6, 10, 6),
           color: colors.bgSubtle.withValues(alpha: 0.65),
-          child: Row(
-            children: [
-              _StageControlPill(
-                label: '−',
-                tooltip: 'Zoom out',
-                onTap: () => _zoomBy(0.8),
-              ),
-              const SizedBox(width: 4),
-              ValueListenableBuilder<PhotoViewControllerValue>(
-                valueListenable: _photoController,
-                builder: (_, val, _) {
-                  final pct = isSvg
-                      ? '${(_svgScale * 100).round()}%'
-                      : '${((val.scale ?? 1.0) * 100).round()}%';
-                  return SizedBox(
-                    width: 44,
-                    child: Text(
-                      pct,
-                      textAlign: TextAlign.center,
-                      style: PolyglotTypography.monoBadge(
-                        colors.textSecondary,
-                        size: 10.5,
-                      ),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(width: 4),
-              _StageControlPill(
-                label: '+',
-                tooltip: 'Zoom in',
-                onTap: () => _zoomBy(1.25),
-              ),
-              const SizedBox(width: 6),
-              _StageControlPill(
-                label: 'Fit',
-                tooltip: 'Reset zoom & rotation',
-                onTap: _resetFit,
-              ),
-              const SizedBox(width: 4),
-              PolyglotIconButton(
-                icon: Icons.rotate_right_rounded,
-                tooltip: 'Rotate 90°',
-                size: 13.5,
-                padding: const EdgeInsets.all(4),
-                onPressed: _rotate90,
-              ),
-              const Spacer(),
-              // Stage backdrop toggle
-              Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: colors.bgCanvas,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: colors.borderSubtle.withValues(alpha: 0.7),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final zoomControls = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _StageControlPill(
+                    label: '−',
+                    tooltip: 'Zoom out',
+                    onTap: () => _zoomBy(0.8),
                   ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _BackdropChip(
-                      label: 'Dark',
-                      selected: _backdrop == ImageStageBackdrop.dark,
-                      onTap: () =>
-                          setState(() => _backdrop = ImageStageBackdrop.dark),
-                    ),
-                    _BackdropChip(
-                      label: 'Light',
-                      selected: _backdrop == ImageStageBackdrop.light,
-                      onTap: () =>
-                          setState(() => _backdrop = ImageStageBackdrop.light),
-                    ),
-                    _BackdropChip(
-                      label: 'Grid',
-                      selected: _backdrop == ImageStageBackdrop.checker,
-                      onTap: () => setState(
-                        () => _backdrop = ImageStageBackdrop.checker,
+                  const SizedBox(width: 4),
+                  ValueListenableBuilder<PhotoViewControllerValue>(
+                    valueListenable: _photoController,
+                    builder: (_, val, _) {
+                      final pct = '${((val.scale ?? 1.0) * 100).round()}%';
+                      return SizedBox(
+                        width: 44,
+                        child: Text(
+                          pct,
+                          textAlign: TextAlign.center,
+                          style: PolyglotTypography.monoBadge(
+                            colors.textSecondary,
+                            size: 10.5,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  _StageControlPill(
+                    label: '+',
+                    tooltip: 'Zoom in',
+                    onTap: () => _zoomBy(1.25),
+                  ),
+                  const SizedBox(width: 6),
+                  _StageControlPill(
+                    label: 'Fit',
+                    tooltip: 'Reset zoom & rotation',
+                    onTap: _resetFit,
+                  ),
+                  const SizedBox(width: 4),
+                  PolyglotIconButton(
+                    icon: Icons.rotate_right_rounded,
+                    tooltip: 'Rotate 90°',
+                    size: 13.5,
+                    padding: const EdgeInsets.all(4),
+                    onPressed: _rotate90,
+                  ),
+                ],
+              );
+
+              final stageControls = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Stage backdrop toggle
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: colors.bgCanvas,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
                       ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _BackdropChip(
+                          label: 'Dark',
+                          selected: _backdrop == ImageStageBackdrop.dark,
+                          onTap: () =>
+                              setState(() => _backdrop = ImageStageBackdrop.dark),
+                        ),
+                        _BackdropChip(
+                          label: 'Light',
+                          selected: _backdrop == ImageStageBackdrop.light,
+                          onTap: () => setState(
+                            () => _backdrop = ImageStageBackdrop.light,
+                          ),
+                        ),
+                        _BackdropChip(
+                          label: 'Grid',
+                          selected: _backdrop == ImageStageBackdrop.checker,
+                          onTap: () => setState(
+                            () => _backdrop = ImageStageBackdrop.checker,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (widget.showLightboxButton &&
+                      widget.onOpenLightbox != null) ...[
+                    const SizedBox(width: 6),
+                    PolyglotIconButton(
+                      icon: Icons.open_in_full_rounded,
+                      tooltip: 'Open centered Lightbox',
+                      size: 13,
+                      padding: const EdgeInsets.all(4),
+                      onPressed: widget.onOpenLightbox,
                     ),
                   ],
+                ],
+              );
+
+              return SizedBox(
+                width: constraints.maxWidth,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [zoomControls, stageControls],
                 ),
-              ),
-              if (widget.showLightboxButton &&
-                  widget.onOpenLightbox != null &&
-                  !isSvg) ...[
-                const SizedBox(width: 6),
-                PolyglotIconButton(
-                  icon: Icons.open_in_full_rounded,
-                  tooltip: 'Open centered Lightbox',
-                  size: 13,
-                  padding: const EdgeInsets.all(4),
-                  onPressed: widget.onOpenLightbox,
-                ),
-              ],
-            ],
+              );
+            },
           ),
         ),
         Divider(
@@ -254,7 +276,9 @@ final class _PolyglotImageViewerCanvasState
               fit: StackFit.expand,
               children: [
                 if (_backdrop == ImageStageBackdrop.checker)
-                  CustomPaint(painter: _CheckerboardPainter(isDark: context.isDark))
+                  CustomPaint(
+                    painter: _CheckerboardPainter(isDark: context.isDark),
+                  )
                 else
                   ColoredBox(color: stageColor),
                 if (isSvg)
@@ -269,37 +293,86 @@ final class _PolyglotImageViewerCanvasState
     );
   }
 
-  Widget _buildSvgStage(PolyglotColors colors) {
-    final svg = widget.svgText;
-    if (svg == null || svg.trim().isEmpty) {
-      return Center(
-        child: Text(
-          'Empty SVG source.',
-          style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
+  Widget _buildImageErrorFallback(PolyglotColors colors, String message) =>
+      Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.broken_image_outlined,
+                size: 24,
+                color: colors.textMuted,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
+              ),
+            ],
+          ),
         ),
       );
+
+  Widget _buildSvgStage(PolyglotColors colors) {
+    final svgText = widget.svgText;
+    final bytes = widget.bytes;
+    final filePath = widget.filePath;
+
+    Widget? svgWidget;
+    String? sourceForMeta = svgText;
+    if (svgText != null && svgText.trim().isNotEmpty) {
+      svgWidget = SvgPicture.string(
+        svgText,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) =>
+            _buildImageErrorFallback(colors, 'Unable to render SVG.'),
+      );
+    } else if (bytes != null && bytes.isNotEmpty) {
+      sourceForMeta = utf8.decode(bytes, allowMalformed: true);
+      svgWidget = SvgPicture.memory(
+        bytes,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) =>
+            _buildImageErrorFallback(colors, 'Unable to render SVG.'),
+      );
+    } else if (filePath != null && File(filePath).existsSync()) {
+      svgWidget = SvgPicture.file(
+        File(filePath),
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) =>
+            _buildImageErrorFallback(colors, 'Unable to render SVG.'),
+      );
     }
-    final viewBox = RegExp(
-      r'viewBox="([^"]+)"',
-      caseSensitive: false,
-    ).firstMatch(svg)?.group(1);
+
+    if (svgWidget == null) {
+      return _buildImageErrorFallback(colors, 'Empty SVG source.');
+    }
+
+    final viewBox = sourceForMeta != null
+        ? RegExp(
+            r'viewBox="([^"]+)"',
+            caseSensitive: false,
+          ).firstMatch(sourceForMeta)?.group(1)
+        : null;
 
     return Column(
       children: [
         Expanded(
-          child: InteractiveViewer(
-            minScale: 0.4,
-            maxScale: 10.0,
-            child: Center(
-              child: RotatedBox(
-                quarterTurns: _quarterTurns,
-                child: SvgPicture.string(
-                  svg,
-                  width: 96 * _svgScale,
-                  height: 96 * _svgScale,
-                  fit: BoxFit.contain,
-                ),
-              ),
+          child: PhotoView.customChild(
+            controller: _photoController,
+            backgroundDecoration: const BoxDecoration(
+              color: Colors.transparent,
+            ),
+            minScale: PhotoViewComputedScale.contained * 0.5,
+            maxScale: PhotoViewComputedScale.covered * 4.0,
+            initialScale: PhotoViewComputedScale.contained,
+            enableRotation: true,
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: svgWidget,
             ),
           ),
         ),
@@ -308,10 +381,15 @@ final class _PolyglotImageViewerCanvasState
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             color: colors.bgSubtle.withValues(alpha: 0.85),
-            child: Text(
-              'viewBox "$viewBox" · ${(_svgScale * 100).round()}%',
-              textAlign: TextAlign.center,
-              style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+            child: ValueListenableBuilder<PhotoViewControllerValue>(
+              valueListenable: _photoController,
+              builder: (_, val, _) => Text(
+                'viewBox "$viewBox" · ${((val.scale ?? 1.0) * 100).round()}%',
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+              ),
             ),
           ),
       ],
@@ -326,21 +404,19 @@ final class _PolyglotImageViewerCanvasState
       provider = FileImage(File(widget.filePath!));
     }
     if (provider == null) {
-      return Center(
-        child: Text(
-          'Unable to decode image.',
-          style: PolyglotTypography.uiLabel(colors.textMuted, size: 12),
-        ),
-      );
+      return _buildImageErrorFallback(colors, 'Unable to decode image.');
     }
 
     return PhotoView(
       imageProvider: provider,
       controller: _photoController,
       backgroundDecoration: const BoxDecoration(color: Colors.transparent),
-      minScale: const PhotoViewScale.value(0.25),
-      maxScale: const PhotoViewScale.value(8.0),
+      minScale: PhotoViewComputedScale.contained * 0.5,
+      maxScale: PhotoViewComputedScale.covered * 4.0,
+      initialScale: PhotoViewComputedScale.contained,
       enableRotation: true,
+      errorBuilder: (_, _, _) =>
+          _buildImageErrorFallback(colors, 'Unable to decode image.'),
     );
   }
 }

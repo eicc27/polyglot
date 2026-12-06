@@ -10,6 +10,18 @@ import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../preview/code_highlight_bridge.dart';
 
+/// Minimum logical width required to render two-pane side-by-side Split diff.
+const double kPolyglotDiffSplitMinWidth = 520.0;
+
+/// Layout presentation mode for full-viewport [PolyglotDiffView].
+enum PolyglotDiffDisplayMode {
+  /// Single-column unified diff with both old and new line numbers.
+  unified,
+
+  /// Two-pane JetBrains-style side-by-side diff with curved ribbons.
+  split,
+}
+
 /// Aerospace diff viewer powered by `diff_view 0.4.0` (JetBrains-style
 /// `SideBySideDiff` with curved ribbons & `UnifiedDiff`, Myers diff, word-level
 /// intraline highlights, unchanged-region folding, and shared `re_highlight`
@@ -30,9 +42,10 @@ final class PolyglotDiffView extends StatefulWidget {
     this.maxLines,
     this.showHeader = true,
     this.borderless = true,
-    this.wrapLines = true,
     this.expandViewport = false,
     this.initialSplitView = false,
+    this.mode,
+    this.onModeChanged,
     this.showLayoutToggle = true,
     this.backgroundColor,
     this.onViewFullDiff,
@@ -44,9 +57,18 @@ final class PolyglotDiffView extends StatefulWidget {
   final int? maxLines;
   final bool showHeader;
   final bool borderless;
-  final bool wrapLines;
   final bool expandViewport;
   final bool initialSplitView;
+
+  /// Optional controlled display mode (used when a parent such as `ReviewTab`
+  /// renders its own `Unified | Split` toggle while `showHeader` is `false`).
+  /// When `null`, [PolyglotDiffView] manages its own toggle state initialized
+  /// from [initialSplitView].
+  final PolyglotDiffDisplayMode? mode;
+
+  /// Optional callback fired when the header's `Unified | Split` toggle changes.
+  final ValueChanged<PolyglotDiffDisplayMode>? onModeChanged;
+
   final bool showLayoutToggle;
   final Color? backgroundColor;
   final VoidCallback? onViewFullDiff;
@@ -56,39 +78,69 @@ final class PolyglotDiffView extends StatefulWidget {
 }
 
 final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
-  late bool _splitView;
+  late PolyglotDiffDisplayMode _internalMode;
   bool _copied = false;
   DiffViewController? _controller;
   late TextDiff _computedDiff;
   int _addedCount = 0;
   int _removedCount = 0;
-  bool _lastIsDark = false;
+  (bool, int, int)? _diffThemeKey;
+  DiffThemeData? _diffTheme;
+  double? _lastDevicePixelRatio;
   bool _controllerInitialized = false;
+
+  PolyglotDiffDisplayMode get _effectiveMode => widget.mode ?? _internalMode;
+
+  void _setMode(PolyglotDiffDisplayMode next) {
+    if (widget.mode == null && _internalMode != next) {
+      setState(() => _internalMode = next);
+    }
+    widget.onModeChanged?.call(next);
+  }
+
+  DiffThemeData _resolveDiffTheme(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final key = (
+      isDark,
+      colors.bgCanvas.toARGB32(),
+      colors.accentPrimary.toARGB32(),
+    );
+    final cached = _diffTheme;
+    if (cached != null && _diffThemeKey == key) {
+      return cached;
+    }
+    final next = PolyglotCodeHighlight.diffTheme(
+      colors: colors,
+      isDark: isDark,
+    );
+    _diffThemeKey = key;
+    _diffTheme = next;
+    return next;
+  }
 
   @override
   void initState() {
     super.initState();
-    _splitView = widget.initialSplitView;
+    _internalMode = widget.initialSplitView
+        ? PolyglotDiffDisplayMode.split
+        : PolyglotDiffDisplayMode.unified;
     _recomputeDiff();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final isDark = context.isDark;
+    final theme = _resolveDiffTheme(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     if (!_controllerInitialized) {
-      _lastIsDark = isDark;
-      _rebuildController();
+      _lastDevicePixelRatio = dpr;
+      _rebuildController(theme: theme, devicePixelRatio: dpr);
       _controllerInitialized = true;
-    } else if (_lastIsDark != isDark) {
-      _lastIsDark = isDark;
-      _controller?.configure(
-        theme: PolyglotCodeHighlight.diffTheme(
-          colors: context.colors,
-          isDark: isDark,
-        ),
-        devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-      );
+    } else if (!identical(_controller?.resources.theme, theme) ||
+        _lastDevicePixelRatio != dpr) {
+      _lastDevicePixelRatio = dpr;
+      _controller?.configure(theme: theme, devicePixelRatio: dpr);
     }
   }
 
@@ -99,7 +151,12 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
         oldWidget.newText != widget.newText ||
         oldWidget.displayPath != widget.displayPath) {
       _recomputeDiff();
-      _rebuildController();
+      final theme = _resolveDiffTheme(context);
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      _lastDevicePixelRatio = dpr;
+      _rebuildController(theme: theme, devicePixelRatio: dpr);
+    } else if (oldWidget.expandViewport != widget.expandViewport) {
+      _controller?.textSelectionEnabled = widget.expandViewport;
     }
   }
 
@@ -127,19 +184,19 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
     _removedCount = removed;
   }
 
-  void _rebuildController() {
+  void _rebuildController({
+    required DiffThemeData theme,
+    required double devicePixelRatio,
+  }) {
     _controller?.dispose();
-    final theme = PolyglotCodeHighlight.diffTheme(
-      colors: context.colors,
-      isDark: context.isDark,
-    );
     _controller = DiffViewController(
       document: _computedDiff.document,
       lines: _computedDiff.lines,
       theme: theme,
       captureNames: PolyglotCodeHighlight.diffCaptureNames,
       foldContext: 3,
-      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+      devicePixelRatio: devicePixelRatio,
+      textSelectionEnabled: widget.expandViewport,
     );
   }
 
@@ -154,11 +211,7 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isDark = context.isDark;
-    final theme = PolyglotCodeHighlight.diffTheme(
-      colors: colors,
-      isDark: isDark,
-    );
+    final theme = _resolveDiffTheme(context);
     final controller = _controller;
     final hasChanges = _computedDiff.document.blocks.isNotEmpty;
 
@@ -171,111 +224,122 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
             : Border.all(color: colors.borderSubtle.withValues(alpha: 0.6)),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: widget.expandViewport
-            ? MainAxisSize.max
-            : MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (widget.showHeader) ...[
-            Container(
-              color: colors.bgSubtle,
-              padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
-              child: Row(
-                children: [
-                  PolyglotFileIcon(filePath: widget.displayPath, size: 13.5),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      widget.displayPath,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.monoBadge(
-                        colors.textPrimary,
-                        size: 11,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final canSplit = constraints.maxWidth >= kPolyglotDiffSplitMinWidth;
+          final effectiveMode = _effectiveMode;
+          final useSplit =
+              canSplit && effectiveMode == PolyglotDiffDisplayMode.split;
+
+          return Column(
+            mainAxisSize: widget.expandViewport
+                ? MainAxisSize.max
+                : MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (widget.showHeader) ...[
+                Container(
+                  color: colors.bgSubtle,
+                  padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+                  child: Row(
+                    children: [
+                      PolyglotFileIcon(
+                        filePath: widget.displayPath,
+                        size: 13.5,
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  if (_addedCount > 0)
-                    Text(
-                      '+$_addedCount',
-                      style: PolyglotTypography.monoBadge(
-                        colors.statusOk,
-                        size: 10.5,
-                      ),
-                    ),
-                  if (_addedCount > 0 && _removedCount > 0)
-                    const SizedBox(width: 5),
-                  if (_removedCount > 0)
-                    Text(
-                      '-$_removedCount',
-                      style: PolyglotTypography.monoBadge(
-                        colors.statusDanger,
-                        size: 10.5,
-                      ),
-                    ),
-                  if (widget.expandViewport && widget.showLayoutToggle) ...[
-                    const SizedBox(width: 8),
-                    _DiffModeToggle(
-                      splitView: _splitView,
-                      onChanged: (v) => setState(() => _splitView = v),
-                    ),
-                  ],
-                  if (widget.onViewFullDiff != null) ...[
-                    const SizedBox(width: 8),
-                    PolyglotChip(
-                      onTap: widget.onViewFullDiff,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      borderRadius: 5,
-                      backgroundColor: colors.bgHover,
-                      child: Text(
-                        'Review',
-                        style: PolyglotTypography.uiLabel(
-                          colors.accentPrimary,
-                          size: 10.5,
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          widget.displayPath,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.monoBadge(
+                            colors.textPrimary,
+                            size: 11,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      if (_addedCount > 0)
+                        Text(
+                          '+$_addedCount',
+                          style: PolyglotTypography.monoBadge(
+                            colors.statusOk,
+                            size: 10.5,
+                          ),
+                        ),
+                      if (_addedCount > 0 && _removedCount > 0)
+                        const SizedBox(width: 5),
+                      if (_removedCount > 0)
+                        Text(
+                          '-$_removedCount',
+                          style: PolyglotTypography.monoBadge(
+                            colors.statusDanger,
+                            size: 10.5,
+                          ),
+                        ),
+                      if (widget.expandViewport && widget.showLayoutToggle) ...[
+                        const SizedBox(width: 8),
+                        PolyglotDiffModeToggle(
+                          mode: effectiveMode,
+                          canSplit: canSplit,
+                          onChanged: _setMode,
+                        ),
+                      ],
+                      if (widget.onViewFullDiff != null) ...[
+                        const SizedBox(width: 8),
+                        PolyglotChip(
+                          onTap: widget.onViewFullDiff,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          borderRadius: 5,
+                          backgroundColor: colors.bgHover,
+                          child: Text(
+                            'Review',
+                            style: PolyglotTypography.uiLabel(
+                              colors.accentPrimary,
+                              size: 10.5,
+                            ),
+                          ),
+                        ),
+                      ] else ...[
+                        const SizedBox(width: 6),
+                        PolyglotIconButton(
+                          icon: _copied
+                              ? PolyglotIcons.check
+                              : PolyglotIcons.copy,
+                          tooltip: _copied ? 'Copied' : 'Copy new content',
+                          size: 13,
+                          padding: const EdgeInsets.all(4),
+                          color: _copied ? colors.statusOk : null,
+                          onPressed: _copyNewText,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colors.borderSubtle.withValues(alpha: 0.35),
+                ),
+              ],
+              if (!hasChanges)
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(
+                    'No textual line changes.',
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 11.5,
                     ),
-                  ] else ...[
-                    const SizedBox(width: 6),
-                    PolyglotIconButton(
-                      icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                      tooltip: _copied ? 'Copied' : 'Copy new content',
-                      size: 13,
-                      padding: const EdgeInsets.all(4),
-                      color: _copied ? colors.statusOk : null,
-                      onPressed: _copyNewText,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: colors.borderSubtle.withValues(alpha: 0.35),
-            ),
-          ],
-          if (!hasChanges)
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Text(
-                'No textual line changes.',
-                style: PolyglotTypography.mono(colors.textMuted, size: 11.5),
-              ),
-            )
-          else if (widget.expandViewport && controller != null)
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  // Automatically keep Unified when narrow (<540px) even if
-                  // Split was toggled, so ribbons and panes stay legible.
-                  final useSplit = _splitView && constraints.maxWidth >= 520;
-                  return useSplit
+                  ),
+                )
+              else if (widget.expandViewport && controller != null)
+                Expanded(
+                  child: useSplit
                       ? SideBySideDiff(
                           controller: controller,
                           theme: theme,
@@ -285,19 +349,18 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
                           controller: controller,
                           theme: theme,
                           inlayBuilder: (_, _) => const SizedBox.shrink(),
-                        );
-                },
-              ),
-            )
-          else if (controller != null)
-            _CompactInlineDiffBody(
-              controller: controller,
-              theme: theme,
-              diff: _computedDiff,
-              maxLines: widget.maxLines,
-              onViewFullDiff: widget.onViewFullDiff,
-            ),
-        ],
+                        ),
+                )
+              else if (controller != null)
+                _CompactInlineDiffBody(
+                  controller: controller,
+                  theme: theme,
+                  maxLines: widget.maxLines,
+                  onViewFullDiff: widget.onViewFullDiff,
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -305,96 +368,154 @@ final class _PolyglotDiffViewState extends State<PolyglotDiffView> {
 
 /// Bounded-height inline diff snippet used inside ApprovalBar & ToolCallRow,
 /// powered by the same `diff_view 0.4.0` `UnifiedDiff` engine.
+///
+/// The embedded `UnifiedDiff` is non-interactive (`IgnorePointer` +
+/// `ExcludeFocus`) so mouse-wheel & trackpad events scroll the surrounding chat
+/// transcript smoothly instead of being captured by the compact card.
 final class _CompactInlineDiffBody extends StatelessWidget {
   const _CompactInlineDiffBody({
     required this.controller,
     required this.theme,
-    required this.diff,
     this.maxLines,
     this.onViewFullDiff,
   });
 
   final DiffViewController controller;
   final DiffThemeData theme;
-  final TextDiff diff;
   final int? maxLines;
   final VoidCallback? onViewFullDiff;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final totalRows = math.max(
-      1,
-      diff.document.blocks.fold<int>(
-        0,
-        (sum, b) =>
-            sum + (b.old.end - b.old.start) + (b.neu.end - b.neu.start) + 3,
-      ),
-    );
-    final limit = maxLines ?? 14;
-    final visibleRows = math.min(totalRows, limit);
-    final truncated = maxLines != null && totalRows > maxLines!;
-    final rowHeight = theme.fontSize * theme.lineHeightFactor;
-    final height = (visibleRows * rowHeight + 12).clamp(64.0, 280.0);
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: height,
-          child: UnifiedDiff(
-            controller: controller,
-            theme: theme,
-            inlayBuilder: (_, _) => const SizedBox.shrink(),
-          ),
-        ),
-        if (truncated)
-          Container(
-            color: colors.bgSubtle,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: Row(
-              children: [
-                Text(
-                  '… ${totalRows - visibleRows} more lines',
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 10.5,
-                    weight: FontWeight.w400,
+    return ListenableBuilder(
+      listenable: controller.geometryChanges,
+      builder: (context, _) {
+        final geometry = controller.unifiedGeometry;
+        final hiddenRows = geometry.hiddenSpans.fold<int>(
+          0,
+          (sum, span) => sum + span.length,
+        );
+        final visibleRows = math.max(
+          1,
+          geometry.rowCount - hiddenRows + geometry.hiddenSpans.length,
+        );
+        final limit = maxLines ?? 14;
+        final shownRows = math.min(visibleRows, limit);
+        final truncated = maxLines != null && visibleRows > maxLines!;
+        final rawHeight = truncated
+            ? (shownRows * geometry.lineHeight + 4.0)
+            : (geometry.contentHeight + 4.0);
+        final height = rawHeight.clamp(48.0, 280.0);
+        final remaining = visibleRows - shownRows;
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: height,
+              child: ExcludeFocus(
+                child: IgnorePointer(
+                  child: UnifiedDiff(
+                    controller: controller,
+                    theme: theme,
+                    inlayBuilder: (_, _) => const SizedBox.shrink(),
                   ),
                 ),
-                const Spacer(),
-                if (onViewFullDiff != null)
-                  MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      onTap: onViewFullDiff,
+              ),
+            ),
+            if (truncated)
+              Container(
+                color: colors.bgSubtle,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Text(
-                        'View full diff →',
-                        style: PolyglotTypography.uiLabel(
-                          colors.accentPrimary,
-                          size: 11,
+                        '… $remaining more ${remaining == 1 ? 'line' : 'lines'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10.5,
+                          weight: FontWeight.w400,
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
-          ),
-      ],
+                    if (onViewFullDiff != null) ...[
+                      const SizedBox(width: 8),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: onViewFullDiff,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'View full diff',
+                                maxLines: 1,
+                                softWrap: false,
+                                style: PolyglotTypography.uiLabel(
+                                  colors.accentPrimary,
+                                  size: 11,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                PolyglotIcons.chevronRight,
+                                size: 13,
+                                color: colors.accentPrimary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
 
-final class _DiffModeToggle extends StatelessWidget {
-  const _DiffModeToggle({required this.splitView, required this.onChanged});
+/// Aerospace segmented `Unified | Split` diff mode toggle shared by
+/// [PolyglotDiffView] and `ReviewTab`.
+///
+/// When [canSplit] is `false`, `Unified` is displayed as selected and `Split`
+/// is dimmed and disabled with [disabledSplitTooltip].
+final class PolyglotDiffModeToggle extends StatelessWidget {
+  const PolyglotDiffModeToggle({
+    super.key,
+    required this.mode,
+    required this.onChanged,
+    this.canSplit = true,
+    this.disabledSplitTooltip = 'Widen panel (≥520px) for Split diff',
+  });
 
-  final bool splitView;
-  final ValueChanged<bool> onChanged;
+  final PolyglotDiffDisplayMode mode;
+  final ValueChanged<PolyglotDiffDisplayMode> onChanged;
+  final bool canSplit;
+  final String disabledSplitTooltip;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final effectiveSplit = canSplit && mode == PolyglotDiffDisplayMode.split;
+    final splitOption = _SegOption(
+      label: 'Split',
+      selected: effectiveSplit,
+      enabled: canSplit,
+      onTap: canSplit ? () => onChanged(PolyglotDiffDisplayMode.split) : null,
+    );
+
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
@@ -407,14 +528,14 @@ final class _DiffModeToggle extends StatelessWidget {
         children: [
           _SegOption(
             label: 'Unified',
-            selected: !splitView,
-            onTap: () => onChanged(false),
+            selected: !effectiveSplit,
+            enabled: true,
+            onTap: () => onChanged(PolyglotDiffDisplayMode.unified),
           ),
-          _SegOption(
-            label: 'Split',
-            selected: splitView,
-            onTap: () => onChanged(true),
-          ),
+          if (canSplit)
+            splitOption
+          else
+            Tooltip(message: disabledSplitTooltip, child: splitOption),
         ],
       ),
     );
@@ -425,20 +546,28 @@ final class _SegOption extends StatelessWidget {
   const _SegOption({
     required this.label,
     required this.selected,
+    required this.enabled,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
-  final VoidCallback onTap;
+  final bool enabled;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final textColor = !enabled
+        ? colors.textMuted.withValues(alpha: 0.42)
+        : (selected ? colors.accentPrimary : colors.textMuted);
+
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
+      cursor: enabled && onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
       child: GestureDetector(
-        onTap: onTap,
+        onTap: enabled ? onTap : null,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
           decoration: BoxDecoration(
@@ -447,8 +576,10 @@ final class _SegOption extends StatelessWidget {
           ),
           child: Text(
             label,
+            maxLines: 1,
+            softWrap: false,
             style: PolyglotTypography.uiLabel(
-              selected ? colors.accentPrimary : colors.textMuted,
+              textColor,
               size: 10.5,
               weight: selected ? FontWeight.w600 : FontWeight.w500,
             ),

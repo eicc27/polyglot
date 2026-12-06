@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/gestures.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -93,43 +92,67 @@ final class PolyglotMarkdownView extends StatelessWidget {
     final segments = _splitRawHtmlSegments(sanitized);
     final content = GptMarkdownTheme(
       gptThemeData: mdTheme,
-      child: segments.length == 1 && !segments.first.isHtmlBlock
-          ? _buildGptMarkdown(context, segments.first.content, bodyStyle)
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < segments.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 8),
-                  if (segments[i].isHtmlBlock)
-                    MarkdownHtmlBlock(
-                      html: segments[i].content,
-                      onTapUrl: (url) async {
-                        _handleLinkTap(url, url);
-                        return true;
-                      },
-                    )
-                  else
-                    _buildGptMarkdown(context, segments[i].content, bodyStyle),
-                ],
-              ],
-            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < segments.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            if (segments[i].isHtmlBlock)
+              _buildHtmlSegment(
+                segments[i].content,
+                segmentIsStreaming: isStreaming && i == segments.length - 1,
+              )
+            else
+              _buildGptMarkdown(
+                context,
+                segments[i].content,
+                bodyStyle,
+                segmentIsStreaming: isStreaming && i == segments.length - 1,
+              ),
+          ],
+        ],
+      ),
     );
 
     if (!selectable) return content;
     return SelectionArea(child: content);
   }
 
+  Widget _buildHtmlSegment(String html, {required bool segmentIsStreaming}) {
+    final details = _parseDetailsBlock(html);
+    if (details != null) {
+      return _MarkdownDetailsBlock(
+        summary: details.summary,
+        body: details.body,
+        initiallyOpen: details.initiallyOpen,
+        isStreaming: segmentIsStreaming,
+        workspacePath: workspacePath,
+        onOpenFileLink: onOpenFileLink,
+        onOpenImage: onOpenImage,
+        baseTextStyle: baseTextStyle,
+      );
+    }
+    return MarkdownHtmlBlock(
+      html: html,
+      onTapUrl: (url) async {
+        _handleLinkTap(url, url);
+        return true;
+      },
+    );
+  }
+
   Widget _buildGptMarkdown(
     BuildContext context,
     String markdown,
-    TextStyle bodyStyle,
-  ) {
+    TextStyle bodyStyle, {
+    required bool segmentIsStreaming,
+  }) {
     final colors = context.colors;
     return GptMarkdown(
       markdown,
       style: bodyStyle,
-      isStreaming: isStreaming,
+      isStreaming: segmentIsStreaming,
       useDollarSignsForLatex: true,
       html: true,
       autolink: true,
@@ -139,7 +162,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
         if (MarkdownMermaidCard.handlesFenceLanguage(lang)) {
           return MarkdownMermaidCard(
             source: code,
-            isStreaming: isStreaming || !closed,
+            isStreaming: segmentIsStreaming || !closed,
           );
         }
         if (lang == 'html' && closed) {
@@ -185,6 +208,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
             child: GestureDetector(
               onTap: () => _handleLinkTap(details.url, details.label),
               child: Container(
+                constraints: const BoxConstraints(maxWidth: 260),
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
                   color: colors.bgSubtle,
@@ -199,19 +223,25 @@ final class PolyglotMarkdownView extends StatelessWidget {
                   children: [
                     PolyglotFileIcon(filePath: fileTarget.path, size: 12),
                     const SizedBox(width: 5),
-                    Text(
-                      labelText,
-                      style: PolyglotTypography.mono(
-                        colors.accentPrimary,
-                        size: 11.5,
-                        weight: FontWeight.w500,
-                        height: 1.2,
+                    Flexible(
+                      child: Text(
+                        labelText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.mono(
+                          colors.accentPrimary,
+                          size: 11.5,
+                          weight: FontWeight.w500,
+                          height: 1.2,
+                        ),
                       ),
                     ),
                     if (rangeLabel != null) ...[
                       const SizedBox(width: 5),
                       Text(
                         rangeLabel,
+                        maxLines: 1,
+                        softWrap: false,
                         style: PolyglotTypography.mono(
                           colors.textMuted,
                           size: 10.5,
@@ -228,17 +258,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
       );
     }
 
-    final linkStyle = details.style.copyWith(
-      color: colors.accentPrimary,
-      decoration: TextDecoration.underline,
-      decorationColor: colors.accentPrimary.withValues(alpha: 0.5),
-    );
-    return TextSpan(
-      text: details.label.isNotEmpty ? details.label : details.url,
-      style: linkStyle,
-      recognizer: TapGestureRecognizer()
-        ..onTap = () => _handleLinkTap(details.url, details.label),
-    );
+    return details.defaultSpan();
   }
 
   Widget _buildInlineImage(
@@ -274,9 +294,11 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor: onOpenImage != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
         child: GestureDetector(
-          onTap: () => onOpenImage?.call(trimmed),
+          onTap: onOpenImage != null ? () => onOpenImage!(trimmed) : null,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 280, maxWidth: 520),
             child: ClipRRect(
@@ -313,16 +335,45 @@ final class PolyglotMarkdownView extends StatelessWidget {
     ),
   );
 
+  static final RegExp _rawHtmlPrecheck = RegExp(
+    r'<(?:details|table|div|figure|iframe|svg)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _rawHtmlOpenTag = RegExp(
+    r'^<(details|table|div|figure|iframe|svg)(?:\s|>|$)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _detailsOpenPattern = RegExp(
+    r'^<details(\s[^>]*)?>',
+    caseSensitive: false,
+  );
+
+  static final RegExp _detailsOpenAttrPattern = RegExp(
+    r'''(?:^|\s)open(?:\s*=\s*(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)''',
+    caseSensitive: false,
+  );
+
+  static final RegExp _detailsClosePattern = RegExp(
+    r'</details\s*>\s*$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _summaryTagPattern = RegExp(
+    r'^\s*<summary(?:\s[^>]*)?>([\s\S]*?)</summary\s*>',
+    caseSensitive: false,
+  );
+
   /// Extracts top-level standalone HTML container blocks (`<details>...</details>`,
-  /// `<table>...</table>`, `<div>...</div>`) outside fenced code blocks so
-  /// `flutter_widget_from_html_core` renders them cleanly while `gpt_markdown`
-  /// handles all Markdown, LaTeX, and Mermaid prose around them.
+  /// `<table>...</table>`, `<div>...</div>`, `<figure>`, `<iframe>`, `<svg>`)
+  /// outside fenced code blocks so `<details>` renders with nested Markdown
+  /// support and other HTML blocks render cleanly via
+  /// `flutter_widget_from_html_core`.
   static List<({bool isHtmlBlock, String content})> _splitRawHtmlSegments(
     String input,
   ) {
-    if (!input.contains('<details') &&
-        !input.contains('<table') &&
-        !input.contains('<div')) {
+    if (!_rawHtmlPrecheck.hasMatch(input)) {
       return [(isHtmlBlock: false, content: input)];
     }
 
@@ -330,6 +381,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     final segments = <({bool isHtmlBlock, String content})>[];
     final buf = StringBuffer();
     var inFence = false;
+    var inInnerFence = false;
     String? openHtmlTag;
     var htmlDepth = 0;
 
@@ -350,13 +402,11 @@ final class PolyglotMarkdownView extends StatelessWidget {
       }
 
       if (!inFence && openHtmlTag == null) {
-        final openMatch = RegExp(
-          r'^<(details|table|div)(?:\s|>|$)',
-          caseSensitive: false,
-        ).firstMatch(trimmed);
+        final openMatch = _rawHtmlOpenTag.firstMatch(trimmed);
         if (openMatch != null) {
           flush(isHtml: false);
           openHtmlTag = openMatch.group(1)!.toLowerCase();
+          inInnerFence = false;
           htmlDepth = _tagDepthDelta(line, openHtmlTag);
           buf.writeln(line);
           if (htmlDepth <= 0) {
@@ -367,10 +417,16 @@ final class PolyglotMarkdownView extends StatelessWidget {
         }
       } else if (openHtmlTag != null) {
         buf.writeln(line);
-        htmlDepth += _tagDepthDelta(line, openHtmlTag);
-        if (htmlDepth <= 0) {
-          flush(isHtml: true);
-          openHtmlTag = null;
+        if (openHtmlTag == 'details' &&
+            (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
+          inInnerFence = !inInnerFence;
+        } else if (!inInnerFence) {
+          htmlDepth += _tagDepthDelta(line, openHtmlTag);
+          if (htmlDepth <= 0) {
+            flush(isHtml: true);
+            openHtmlTag = null;
+            inInnerFence = false;
+          }
         }
         continue;
       }
@@ -386,13 +442,173 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   static int _tagDepthDelta(String line, String tag) {
     final opens = RegExp(
-      '<$tag(?:\\s|>|\$)',
+      '<$tag(?:\\s[^>]*)?(?<!/)>',
       caseSensitive: false,
     ).allMatches(line).length;
+    final unclosedLineOpen = RegExp(
+      '<$tag(?:\\s[^>]*)?\$',
+      caseSensitive: false,
+    ).hasMatch(line)
+        ? 1
+        : 0;
     final closes = RegExp(
       '</$tag\\s*>',
       caseSensitive: false,
     ).allMatches(line).length;
-    return opens - closes;
+    return opens + unclosedLineOpen - closes;
+  }
+
+  static ({bool initiallyOpen, String summary, String body})? _parseDetailsBlock(
+    String raw,
+  ) {
+    final trimmed = raw.trim();
+    final openMatch = _detailsOpenPattern.firstMatch(trimmed);
+    if (openMatch == null) return null;
+
+    final attrs = openMatch.group(1) ?? '';
+    final initiallyOpen = _detailsOpenAttrPattern.hasMatch(attrs);
+
+    var inner = trimmed.substring(openMatch.end);
+    final closeMatch = _detailsClosePattern.firstMatch(inner);
+    if (closeMatch != null) {
+      inner = inner.substring(0, closeMatch.start);
+    }
+
+    var summary = 'Details';
+    final summaryMatch = _summaryTagPattern.firstMatch(inner);
+    if (summaryMatch != null) {
+      final extracted = _decodeBasicEntities(
+        summaryMatch.group(1)!.replaceAll(RegExp(r'<[^>]+>'), ''),
+      ).trim();
+      if (extracted.isNotEmpty) {
+        summary = extracted;
+      }
+      inner = inner.substring(summaryMatch.end);
+    }
+
+    return (initiallyOpen: initiallyOpen, summary: summary, body: inner.trim());
+  }
+
+  static String _decodeBasicEntities(String text) => text
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&nbsp;', ' ');
+}
+
+final class _MarkdownDetailsBlock extends StatefulWidget {
+  const _MarkdownDetailsBlock({
+    required this.summary,
+    required this.body,
+    required this.initiallyOpen,
+    required this.isStreaming,
+    required this.workspacePath,
+    required this.onOpenFileLink,
+    required this.onOpenImage,
+    required this.baseTextStyle,
+  });
+
+  final String summary;
+  final String body;
+  final bool initiallyOpen;
+  final bool isStreaming;
+  final String? workspacePath;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final ValueChanged<String>? onOpenImage;
+  final TextStyle? baseTextStyle;
+
+  @override
+  State<_MarkdownDetailsBlock> createState() => _MarkdownDetailsBlockState();
+}
+
+final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
+  late bool _expanded;
+  bool _hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyOpen;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.borderSubtle),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hovered = true),
+            onExit: (_) => setState(() => _hovered = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: ColoredBox(
+                color: _hovered
+                    ? colors.bgHover.withValues(alpha: 0.6)
+                    : Colors.transparent,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _expanded
+                            ? PolyglotIcons.chevronDown
+                            : PolyglotIcons.chevronRight,
+                        size: 16,
+                        color: colors.textMuted,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          widget.summary,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 13,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_expanded && widget.body.isNotEmpty) ...[
+            Divider(height: 1, thickness: 1, color: colors.borderSubtle),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: PolyglotMarkdownView(
+                data: widget.body,
+                isStreaming: widget.isStreaming,
+                workspacePath: widget.workspacePath,
+                onOpenFileLink: widget.onOpenFileLink,
+                onOpenImage: widget.onOpenImage,
+                selectable: false,
+                baseTextStyle: widget.baseTextStyle,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }

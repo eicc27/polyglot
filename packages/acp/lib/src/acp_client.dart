@@ -287,7 +287,10 @@ final class AcpClient {
   /// Sends a structured autonomous goal control action (`set`, `pause`,
   /// `resume`, `clear`) via the AIR `_session/goal` RPC, falling back cleanly
   /// to `_codex/session/goal_control` if the server uses the legacy alias.
-  Future<GoalSnapshot?> controlGoal({
+  ///
+  /// Returns a [GoalControlResult] with `accepted: true` even when the server
+  /// acknowledges with `{}` (as `codex-acp` does).
+  Future<GoalControlResult> controlGoal({
     required String sessionId,
     required String action,
     String? objective,
@@ -306,13 +309,15 @@ final class AcpClient {
       if (err.error.code != AcpErrorCodes.methodNotFound) rethrow;
       raw = await _peer.sendRequest('_codex/session/goal_control', params);
     }
-    if (raw.isEmpty) return null;
-    if (raw.containsKey('goal') ||
+    if (raw['goal'] is Map<Object?, Object?> ||
         raw.containsKey('status') ||
         raw.containsKey('state')) {
-      return GoalSnapshot.fromJson(raw);
+      return GoalControlResult(
+        accepted: true,
+        snapshot: GoalSnapshot.fromJson(raw),
+      );
     }
-    return null;
+    return const GoalControlResult(accepted: true);
   }
 
   void _handleNotification(JsonRpcNotification notification) {
@@ -328,6 +333,25 @@ final class AcpClient {
           _emitParseError(
             AcpTransportException(
               'Failed to parse elicitation/complete: ${error.message}',
+              cause: error,
+            ),
+          );
+        }
+      }
+      return;
+    }
+    if (notification.method == '_x.ai/session_notification') {
+      final params = notification.params;
+      if (params != null && params['update'] is Map<Object?, Object?>) {
+        try {
+          final event = SessionUpdateEvent.fromJson(params);
+          if (!_updates.isClosed) {
+            _updates.add(event);
+          }
+        } on FormatException catch (error) {
+          _emitParseError(
+            AcpTransportException(
+              'Failed to parse _x.ai/session_notification: ${error.message}',
               cause: error,
             ),
           );

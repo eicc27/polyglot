@@ -40,7 +40,7 @@ final class ComposerAttachmentStrip extends StatelessWidget {
         height: 28,
         child: Row(
           children: [
-            Expanded(
+            Flexible(
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -56,18 +56,19 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                         onRemove: () => onRemove(visible[i].id),
                       ),
                     ],
-                    if (overflowCount > 0) ...[
-                      const SizedBox(width: 6),
-                      _OverflowAttachmentsPill(
-                        count: overflowCount,
-                        allAttachments: attachments,
-                        onRemove: onRemove,
-                      ),
-                    ],
                   ],
                 ),
               ),
             ),
+            if (overflowCount > 0) ...[
+              const SizedBox(width: 6),
+              _OverflowAttachmentsPill(
+                count: overflowCount,
+                allAttachments: attachments,
+                onRemove: onRemove,
+                onTapAttachment: onTapAttachment,
+              ),
+            ],
           ],
         ),
       ),
@@ -122,7 +123,12 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _buildLeading(colors, att),
+            _AttachmentLeadingIcon(
+              attachment: att,
+              colors: colors,
+              imageSize: 18,
+              iconSize: 14,
+            ),
             const SizedBox(width: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 165),
@@ -167,11 +173,27 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
     );
   }
 
-  Widget _buildLeading(PolyglotColors colors, ComposerAttachment att) {
-    switch (att.kind) {
+}
+
+final class _AttachmentLeadingIcon extends StatelessWidget {
+  const _AttachmentLeadingIcon({
+    required this.attachment,
+    required this.colors,
+    this.imageSize = 18,
+    this.iconSize = 14,
+  });
+
+  final ComposerAttachment attachment;
+  final PolyglotColors colors;
+  final double imageSize;
+  final double iconSize;
+
+  @override
+  Widget build(BuildContext context) {
+    switch (attachment.kind) {
       case ComposerAttachmentKind.image:
-        final bytes = att.bytes;
-        final filePath = att.path;
+        final bytes = attachment.bytes;
+        final filePath = attachment.path;
         Widget fallback() => Container(
           color: colors.bgHover,
           child: Icon(
@@ -183,8 +205,8 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
         return ClipRRect(
           borderRadius: BorderRadius.circular(4),
           child: SizedBox(
-            width: 18,
-            height: 18,
+            width: imageSize,
+            height: imageSize,
             child: bytes != null && bytes.isNotEmpty
                 ? Image.memory(
                     bytes,
@@ -201,11 +223,11 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
           ),
         );
       case ComposerAttachmentKind.folder:
-        return const PolyglotFolderIcon(size: 14);
+        return PolyglotFolderIcon(size: iconSize);
       case ComposerAttachmentKind.file:
         return PolyglotFileIcon(
-          filePath: att.path ?? att.displayName,
-          size: 14,
+          filePath: attachment.path ?? attachment.displayName,
+          size: iconSize,
         );
     }
   }
@@ -216,11 +238,13 @@ final class _OverflowAttachmentsPill extends StatefulWidget {
     required this.count,
     required this.allAttachments,
     required this.onRemove,
+    this.onTapAttachment,
   });
 
   final int count;
   final List<ComposerAttachment> allAttachments;
   final ValueChanged<String> onRemove;
+  final ValueChanged<ComposerAttachment>? onTapAttachment;
 
   @override
   State<_OverflowAttachmentsPill> createState() =>
@@ -239,9 +263,19 @@ final class _OverflowAttachmentsPillState
     final rect = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
     final screen = overlay.size;
     const width = 280.0;
+    const edgeMargin = 12.0;
+    const topMargin = 48.0;
+    const gap = 8.0;
     final left = rect.left.clamp(
-      12.0,
-      (screen.width - width - 12.0).clamp(12.0, double.infinity),
+      edgeMargin,
+      (screen.width - width - edgeMargin).clamp(edgeMargin, double.infinity),
+    );
+    final spaceAbove = rect.top - gap - topMargin;
+    final spaceBelow = screen.height - rect.bottom - gap - edgeMargin;
+    final openAbove = spaceAbove >= 160.0 || spaceAbove >= spaceBelow;
+    final availableHeight = (openAbove ? spaceAbove : spaceBelow).clamp(
+      120.0,
+      260.0,
     );
 
     await showGeneralDialog<void>(
@@ -257,13 +291,14 @@ final class _OverflowAttachmentsPillState
           children: [
             Positioned(
               left: left,
-              bottom: screen.height - rect.top + 8,
+              top: openAbove ? null : rect.bottom + gap,
+              bottom: openAbove ? screen.height - rect.top + gap : null,
               child: Material(
                 color: Colors.transparent,
                 child: StatefulBuilder(
                   builder: (ctx, setModalState) => Container(
                     width: width,
-                    constraints: const BoxConstraints(maxHeight: 260),
+                    constraints: BoxConstraints(maxHeight: availableHeight),
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     decoration: BoxDecoration(
                       color: colors.bgElevated,
@@ -276,7 +311,7 @@ final class _OverflowAttachmentsPillState
                           color: Colors.black.withValues(
                             alpha: isDark ? 0.45 : 0.14,
                           ),
-                          offset: const Offset(0, -8),
+                          offset: Offset(0, openAbove ? -8 : 8),
                           blurRadius: 24,
                           spreadRadius: -4,
                         ),
@@ -303,60 +338,18 @@ final class _OverflowAttachmentsPillState
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 for (final att in widget.allAttachments)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 3,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        if (att.kind ==
-                                            ComposerAttachmentKind.folder)
-                                          const PolyglotFolderIcon(size: 14)
-                                        else if (att.kind ==
-                                            ComposerAttachmentKind.file)
-                                          PolyglotFileIcon(
-                                            filePath:
-                                                att.path ?? att.displayName,
-                                            size: 14,
-                                          )
-                                        else
-                                          Icon(
-                                            Icons.image_outlined,
-                                            size: 14,
-                                            color: colors.textMuted,
-                                          ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            att.relativePath ?? att.displayName,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.textPrimary,
-                                              size: 11.5,
-                                            ),
-                                          ),
-                                        ),
-                                        MouseRegion(
-                                          cursor: SystemMouseCursors.click,
-                                          child: GestureDetector(
-                                            onTap: () {
-                                              widget.onRemove(att.id);
-                                              Navigator.of(dialogContext).pop();
-                                            },
-                                            child: Padding(
-                                              padding: const EdgeInsets.all(4),
-                                              child: Icon(
-                                                PolyglotIcons.close,
-                                                size: 12.5,
-                                                color: colors.textMuted,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                  _OverflowAttachmentRow(
+                                    attachment: att,
+                                    onTap: widget.onTapAttachment != null
+                                        ? () {
+                                            Navigator.of(dialogContext).pop();
+                                            widget.onTapAttachment!(att);
+                                          }
+                                        : null,
+                                    onRemove: () {
+                                      widget.onRemove(att.id);
+                                      Navigator.of(dialogContext).pop();
+                                    },
                                   ),
                               ],
                             ),
@@ -419,6 +412,94 @@ final class _OverflowAttachmentsPillState
   }
 }
 
+final class _OverflowAttachmentRow extends StatefulWidget {
+  const _OverflowAttachmentRow({
+    required this.attachment,
+    required this.onRemove,
+    this.onTap,
+  });
+
+  final ComposerAttachment attachment;
+  final VoidCallback onRemove;
+  final VoidCallback? onTap;
+
+  @override
+  State<_OverflowAttachmentRow> createState() => _OverflowAttachmentRowState();
+}
+
+final class _OverflowAttachmentRowState extends State<_OverflowAttachmentRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final att = widget.attachment;
+    final clickable = widget.onTap != null;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      child: MouseRegion(
+        cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onTap,
+                  child: Row(
+                    children: [
+                      _AttachmentLeadingIcon(
+                        attachment: att,
+                        colors: colors,
+                        imageSize: 18,
+                        iconSize: 14,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          att.relativePath ?? att.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 11.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onRemove,
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      PolyglotIcons.close,
+                      size: 12.5,
+                      color: _hovered ? colors.textPrimary : colors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Grouped, fuzzy-ranked floating `/` slash-command popover matching Figma `05B`:
 /// - `BUILT-IN WORKFLOWS`
 /// - `POLYGLOT UNIVERSAL COMMANDS`
@@ -432,6 +513,9 @@ final class SlashCommandPopover extends StatefulWidget {
     required this.providerKind,
     required this.providerName,
     required this.onSelect,
+    this.maxHeight = 380,
+    this.margin = const EdgeInsets.only(bottom: 8),
+    this.shadowBelow = false,
   });
 
   final SlashCommandCatalogResult catalog;
@@ -439,6 +523,9 @@ final class SlashCommandPopover extends StatefulWidget {
   final AgentProviderKind providerKind;
   final String providerName;
   final ValueChanged<SlashCommandEntry> onSelect;
+  final double maxHeight;
+  final EdgeInsetsGeometry margin;
+  final bool shadowBelow;
 
   @override
   State<SlashCommandPopover> createState() => _SlashCommandPopoverState();
@@ -530,8 +617,8 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
     final selectedEntry = widget.catalog.entries[clampedIdx];
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      constraints: const BoxConstraints(maxHeight: 420, maxWidth: 560),
+      margin: widget.margin,
+      constraints: BoxConstraints(maxHeight: widget.maxHeight, maxWidth: 560),
       decoration: BoxDecoration(
         color: colors.bgElevated,
         borderRadius: BorderRadius.circular(11),
@@ -539,7 +626,7 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.12),
-            offset: const Offset(0, -6),
+            offset: Offset(0, widget.shadowBelow ? 6 : -6),
             blurRadius: 22,
             spreadRadius: -4,
           ),
@@ -804,30 +891,40 @@ final class UnsupportedCommandBanner extends StatelessWidget {
             cursor: SystemMouseCursors.click,
             child: GestureDetector(
               onTap: onSwitchProvider,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: colors.bgAccentSubtle,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ProviderIcon(
-                      kind: AgentProviderKind.antigravity,
-                      size: 12,
-                      color: colors.accentPrimary,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Switch to ${notice.suggestedProviderName} →',
-                      style: PolyglotTypography.uiLabel(
-                        colors.accentPrimary,
-                        size: 11.5,
-                        weight: FontWeight.w600,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 195),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.bgAccentSubtle,
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ProviderIcon(
+                        kind: AgentProviderKind.antigravity,
+                        size: 12,
+                        color: colors.accentPrimary,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Switch to ${notice.suggestedProviderName} →',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentPrimary,
+                            size: 11.5,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -869,85 +966,119 @@ final class ActiveGoalControlStrip extends StatelessWidget {
         ? '${_compactTokens(goal.tokensUsed!)} / ${_compactTokens(goal.tokenBudget!)}'
         : (goal.timeUsedSeconds != null ? '${goal.timeUsedSeconds}s' : null);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(11, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: colors.bgElevated,
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.7)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(
-              color: statusColor,
-              shape: BoxShape.circle,
+    final hasObjective =
+        goal.objective != null && goal.objective!.trim().isNotEmpty;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 600.0;
+        final showProgress = progress != null && maxW >= 440;
+        final showBudget = budgetText != null && maxW >= 380;
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.fromLTRB(11, 6, 8, 6),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.7),
             ),
           ),
-          const SizedBox(width: 7),
-          Text(
-            statusLabel,
-            style: PolyglotTypography.uiLabel(
-              statusColor,
-              size: 11,
-              weight: FontWeight.w600,
-            ),
+          child: Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, textConstraints) {
+                    final avail = textConstraints.maxWidth.isFinite
+                        ? textConstraints.maxWidth
+                        : 300.0;
+                    final showObjective = hasObjective && avail >= 96;
+                    final statusMaxW = showObjective
+                        ? (avail * 0.55).clamp(48.0, 110.0)
+                        : avail;
+                    return Row(
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: statusMaxW),
+                          child: Text(
+                            statusLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              statusColor,
+                              size: 11,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (showObjective) ...[
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              goal.objective!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textSecondary,
+                                size: 11.5,
+                                weight: FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
+                ),
+              ),
+              if (showProgress) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 56,
+                  height: 4,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      backgroundColor: colors.bgHover,
+                      valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+                    ),
+                  ),
+                ),
+              ],
+              if (showBudget) ...[
+                const SizedBox(width: 6),
+                Text(
+                  budgetText,
+                  style: PolyglotTypography.mono(colors.textMuted, size: 10),
+                ),
+              ],
+              const SizedBox(width: 8),
+              if (goal.status == GoalStatus.active)
+                _GoalMiniAction(label: 'Pause', onTap: () => onAction('pause'))
+              else if (goal.status == GoalStatus.paused ||
+                  goal.status == GoalStatus.blocked)
+                _GoalMiniAction(
+                  label: 'Resume',
+                  accent: true,
+                  onTap: () => onAction('resume'),
+                ),
+              const SizedBox(width: 4),
+              _GoalMiniAction(label: 'Clear', onTap: () => onAction('clear')),
+            ],
           ),
-          if (goal.objective != null && goal.objective!.trim().isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                goal.objective!,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w400,
-                ),
-              ),
-            ),
-          ] else
-            const Spacer(),
-          if (progress != null) ...[
-            const SizedBox(width: 8),
-            SizedBox(
-              width: 56,
-              height: 4,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  backgroundColor: colors.bgHover,
-                  valueColor: AlwaysStoppedAnimation<Color>(statusColor),
-                ),
-              ),
-            ),
-          ],
-          if (budgetText != null) ...[
-            const SizedBox(width: 6),
-            Text(
-              budgetText,
-              style: PolyglotTypography.mono(colors.textMuted, size: 10),
-            ),
-          ],
-          const SizedBox(width: 8),
-          if (goal.status == GoalStatus.active)
-            _GoalMiniAction(label: 'Pause', onTap: () => onAction('pause'))
-          else if (goal.status == GoalStatus.paused ||
-              goal.status == GoalStatus.blocked)
-            _GoalMiniAction(
-              label: 'Resume',
-              accent: true,
-              onTap: () => onAction('resume'),
-            ),
-          const SizedBox(width: 4),
-          _GoalMiniAction(label: 'Clear', onTap: () => onAction('clear')),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -1006,6 +1137,9 @@ final class WorkspaceMentionPopover extends StatefulWidget {
     required this.selectedIndex,
     required this.isLoading,
     required this.onSelect,
+    this.maxHeight = 248,
+    this.margin = const EdgeInsets.only(bottom: 8),
+    this.shadowBelow = false,
   });
 
   final String query;
@@ -1013,6 +1147,9 @@ final class WorkspaceMentionPopover extends StatefulWidget {
   final int selectedIndex;
   final bool isLoading;
   final ValueChanged<WorkspaceContextItem> onSelect;
+  final double maxHeight;
+  final EdgeInsetsGeometry margin;
+  final bool shadowBelow;
 
   @override
   State<WorkspaceMentionPopover> createState() =>
@@ -1078,8 +1215,8 @@ final class _WorkspaceMentionPopoverState
     final isDark = context.isDark;
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      constraints: const BoxConstraints(maxHeight: 248, maxWidth: 540),
+      margin: widget.margin,
+      constraints: BoxConstraints(maxHeight: widget.maxHeight, maxWidth: 540),
       padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
       decoration: BoxDecoration(
         color: colors.bgElevated,
@@ -1088,7 +1225,7 @@ final class _WorkspaceMentionPopoverState
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.12),
-            offset: const Offset(0, -6),
+            offset: Offset(0, widget.shadowBelow ? 6 : -6),
             blurRadius: 22,
             spreadRadius: -4,
           ),
@@ -1165,32 +1302,44 @@ final class _WorkspaceMentionPopoverState
                             size: 15,
                           ),
                         const SizedBox(width: 9),
-                        Text(
-                          item.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 12,
-                            weight: active ? FontWeight.w600 : FontWeight.w500,
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                flex: 2,
+                                child: Text(
+                                  item.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textPrimary,
+                                    size: 12,
+                                    weight: active
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              if (item.parentDir.isNotEmpty) ...[
+                                const SizedBox(width: 7),
+                                Flexible(
+                                  flex: 1,
+                                  child: Text(
+                                    item.parentDir,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.mono(
+                                      colors.textMuted,
+                                      size: 10.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                        if (item.parentDir.isNotEmpty) ...[
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              item.parentDir,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.mono(
-                                colors.textMuted,
-                                size: 10.5,
-                              ),
-                            ),
-                          ),
-                        ] else
-                          const Spacer(),
-                        if (item.isDirectory)
+                        if (item.isDirectory) ...[
+                          const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -1207,8 +1356,9 @@ final class _WorkspaceMentionPopoverState
                                 size: 9.5,
                               ),
                             ),
-                          )
-                        else if (item.metaLabel.isNotEmpty)
+                          ),
+                        ] else if (item.metaLabel.isNotEmpty) ...[
+                          const SizedBox(width: 8),
                           Text(
                             item.metaLabel,
                             style: PolyglotTypography.mono(
@@ -1216,6 +1366,7 @@ final class _WorkspaceMentionPopoverState
                               size: 10,
                             ),
                           ),
+                        ],
                       ],
                     ),
                   );

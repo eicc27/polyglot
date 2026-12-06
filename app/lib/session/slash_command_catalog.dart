@@ -218,6 +218,14 @@ abstract final class SlashCommandCatalog {
     'execute-plan',
     'workflow',
     'code-review',
+    // Grok built-in workflows
+    'always-approve',
+    'session-info',
+    'context',
+    'memory',
+    'flush',
+    'dream',
+    'feedback',
   };
 
   /// Provider-specific commands known to require Antigravity when absent on
@@ -300,7 +308,8 @@ abstract final class SlashCommandCatalog {
     required String providerName,
     required List<AvailableCommand> advertisedCommands,
     List<PolyglotSkill> hubSkills = const [],
-    int maxTotal = 36,
+    bool hasActiveSession = true,
+    int maxTotal = 150,
   }) {
     final workflowEntries = <SlashCommandEntry>[];
     final skillEntries = <SlashCommandEntry>[];
@@ -321,15 +330,31 @@ abstract final class SlashCommandCatalog {
       final displayName = isCodexDollarSkill ? rawName.substring(1) : rawName;
       final norm = displayName.toLowerCase();
 
-      final matchingHubSkill = hubBySlug[norm];
+      // Check built-in workflow names BEFORE Skills Hub matching so core
+      // workflows like `/swarm`, `/plan`, `/review`, `/always-approve` are
+      // never hijacked into Skills or duplicated.
+      final isBuiltinWorkflow =
+          !isCodexDollarSkill && _builtinWorkflowNames.contains(norm);
+      final hasSkillMeta =
+          cmd.meta?['scope'] != null ||
+          (cmd.meta?['path']?.toString().toLowerCase().endsWith('skill.md') ??
+              false);
+      final colonIdx = norm.lastIndexOf(':');
+      final shortNorm = colonIdx >= 0 ? norm.substring(colonIdx + 1) : norm;
+      final matchingHubSkill =
+          hubBySlug[norm] ?? (hasSkillMeta && colonIdx >= 0 ? hubBySlug[shortNorm] : null);
       final looksLikeSkill =
-          isCodexDollarSkill ||
-          matchingHubSkill != null ||
-          (!_builtinWorkflowNames.contains(norm) &&
+          !isBuiltinWorkflow &&
+          (isCodexDollarSkill ||
+              hasSkillMeta ||
+              matchingHubSkill != null ||
               (norm.contains('-') && norm.length > 10));
 
       if (looksLikeSkill) {
         if (seenSkillSlugs.add(norm)) {
+          if (matchingHubSkill != null) {
+            seenSkillSlugs.add(matchingHubSkill.slug.toLowerCase());
+          }
           skillEntries.add(
             SlashCommandEntry(
               name: displayName,
@@ -426,10 +451,10 @@ abstract final class SlashCommandCatalog {
     });
 
     // 3. Add cross-provider Skills Hub entries not already natively advertised
-    // (these execute seamlessly via Polyglot's Tier-3 Compat Layer!).
+    // or claimed by a built-in workflow (these run via Polyglot's Compat Layer).
     for (final skill in hubSkills) {
       final norm = skill.slug.toLowerCase();
-      if (!seenSkillSlugs.add(norm)) continue;
+      if (seenWorkflows.contains(norm) || !seenSkillSlugs.add(norm)) continue;
       skillEntries.add(
         SlashCommandEntry(
           name: skill.slug,
@@ -446,11 +471,60 @@ abstract final class SlashCommandCatalog {
       );
     }
 
+    // Sort Hub/user skills ahead of Codex auto-generated `$app-<uuid>:` skills
+    // so Polyglot Hub skills are always immediately discoverable.
+    skillEntries.sort((a, b) {
+      final ra = _skillSortRank(a);
+      final rb = _skillSortRank(b);
+      if (ra != rb) return ra.compareTo(rb);
+      if (a.origin != b.origin) {
+        return a.origin == SlashCommandOrigin.skillNative ? -1 : 1;
+      }
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+
+    // Omit session-bound `/fork` when no active session exists yet (hero state).
+    final availableUniversal = hasActiveSession
+        ? _universalCommands
+        : _universalCommands
+              .where((c) => c.universalActionId != 'fork')
+              .toList(growable: false);
+
     // 4. Filter & fuzzy-rank within each section so grouping remains crisp.
     final q = query.trim().toLowerCase();
     final filteredWorkflows = _rankEntries(workflowEntries, q);
-    final filteredUniversal = _rankEntries(_universalCommands, q);
+    final filteredUniversal = _rankEntries(availableUniversal, q);
     final filteredSkills = _rankEntries(skillEntries, q);
+
+    // Reserve Universal Commands unconditionally and protect priority Hub/user
+    // skills so oversized workflow lists or Codex `$app-*` connectors never
+    // starve them when enforcing `maxTotal`.
+    final universalCap = filteredUniversal.length.clamp(0, maxTotal);
+    final nonUniversalBudget = maxTotal - universalCap;
+    final prioritySkillsCount = filteredSkills
+        .where((s) => !_isCodexAutoAppSkill(s))
+        .length;
+
+    final int workflowCap;
+    final int skillCap;
+    if (filteredWorkflows.length + filteredSkills.length <=
+        nonUniversalBudget) {
+      workflowCap = filteredWorkflows.length;
+      skillCap = filteredSkills.length;
+    } else {
+      final minSkillReserve = prioritySkillsCount.clamp(
+        0,
+        nonUniversalBudget ~/ 2,
+      );
+      workflowCap = filteredWorkflows.length.clamp(
+        0,
+        nonUniversalBudget - minSkillReserve,
+      );
+      skillCap = (nonUniversalBudget - workflowCap).clamp(
+        0,
+        filteredSkills.length,
+      );
+    }
 
     final sections = <SlashCommandSectionGroup>[];
     final flat = <SlashCommandEntry>[];
@@ -458,12 +532,10 @@ abstract final class SlashCommandCatalog {
     void addSection(
       SlashCommandSection section,
       List<SlashCommandEntry> items,
+      int cap,
     ) {
-      if (items.isEmpty || flat.length >= maxTotal) return;
-      final remaining = maxTotal - flat.length;
-      final capped = items.length > remaining
-          ? items.sublist(0, remaining)
-          : items;
+      if (items.isEmpty || cap <= 0) return;
+      final capped = items.length > cap ? items.sublist(0, cap) : items;
       sections.add(
         SlashCommandSectionGroup(
           section: section,
@@ -474,9 +546,9 @@ abstract final class SlashCommandCatalog {
       flat.addAll(capped);
     }
 
-    addSection(SlashCommandSection.workflows, filteredWorkflows);
-    addSection(SlashCommandSection.universal, filteredUniversal);
-    addSection(SlashCommandSection.skills, filteredSkills);
+    addSection(SlashCommandSection.workflows, filteredWorkflows, workflowCap);
+    addSection(SlashCommandSection.universal, filteredUniversal, universalCap);
+    addSection(SlashCommandSection.skills, filteredSkills, skillCap);
 
     return SlashCommandCatalogResult(
       entries: List<SlashCommandEntry>.unmodifiable(flat),
@@ -496,7 +568,7 @@ abstract final class SlashCommandCatalog {
   }) {
     final trimmed = rawInput.trimLeft();
     if (!trimmed.startsWith('/')) return null;
-    final match = RegExp(r'^/([a-zA-Z0-9_-]+)(?:\s|$)').firstMatch(trimmed);
+    final match = RegExp(r'^/([a-zA-Z0-9_:-]+)(?:\s|$)').firstMatch(trimmed);
     if (match == null) return null;
     final cmd = match.group(1)!.toLowerCase();
 
@@ -534,11 +606,24 @@ abstract final class SlashCommandCatalog {
   /// Parses a leading `/command <args>` invocation from submitted text.
   static ({String command, String args})? parseLeadingSlash(String rawText) {
     final trimmed = rawText.trim();
-    final m = RegExp(r'^/(\$?[a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$').firstMatch(
+    final m = RegExp(r'^/(\$?[a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$').firstMatch(
       trimmed,
     );
     if (m == null) return null;
     return (command: m.group(1)!, args: (m.group(2) ?? '').trim());
+  }
+
+  static bool _isCodexAutoAppSkill(SlashCommandEntry entry) {
+    final lower = entry.name.toLowerCase();
+    return lower.startsWith('app-') ||
+        (entry.advertisedCommand?.name.toLowerCase().startsWith(r'$app-') ??
+            false);
+  }
+
+  static int _skillSortRank(SlashCommandEntry entry) {
+    if (_isCodexAutoAppSkill(entry)) return 2;
+    if (entry.skill != null) return 0;
+    return 1;
   }
 
   static List<SlashCommandEntry> _rankEntries(
@@ -546,17 +631,18 @@ abstract final class SlashCommandCatalog {
     String query,
   ) {
     if (query.isEmpty) return items;
-    final scored = <(SlashCommandEntry, int)>[];
-    for (final item in items) {
+    final scored = <(SlashCommandEntry, int, int)>[];
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
       final score = _fuzzyScore(item, query);
-      if (score > 0) scored.add((item, score));
+      if (score > 0) scored.add((item, score, i));
     }
     scored.sort((a, b) {
       final cmp = b.$2.compareTo(a.$2);
       if (cmp != 0) return cmp;
-      return a.$1.name.compareTo(b.$1.name);
+      return a.$3.compareTo(b.$3);
     });
-    return scored.map((pair) => pair.$1).toList(growable: false);
+    return scored.map((triple) => triple.$1).toList(growable: false);
   }
 
   static int _fuzzyScore(SlashCommandEntry item, String q) {

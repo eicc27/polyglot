@@ -7,8 +7,35 @@ import '../../design/polyglot_theme.dart';
 /// [GptMarkdownStyleSheet] (`Newsreader` headings, `Inter` prose,
 /// `JetBrainsMono` code, border-diet tonal surfaces).
 abstract final class PolyglotMarkdownTheme {
+  static const int _maxCacheEntries = 32;
+  static final Map<(bool, int, int, int), GptMarkdownThemeData> _cache =
+      <(bool, int, int, int), GptMarkdownThemeData>{};
+
   static GptMarkdownThemeData themeData(
     BuildContext context, {
+    required PolyglotColors colors,
+    required bool isDark,
+  }) {
+    final key = (
+      isDark,
+      colors.accentPrimary.toARGB32(),
+      colors.bgCanvas.toARGB32(),
+      colors.textPrimary.toARGB32(),
+    );
+    final cached = _cache.remove(key);
+    if (cached != null) {
+      _cache[key] = cached;
+      return cached;
+    }
+    final built = _buildThemeData(colors: colors, isDark: isDark);
+    if (_cache.length >= _maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[key] = built;
+    return built;
+  }
+
+  static GptMarkdownThemeData _buildThemeData({
     required PolyglotColors colors,
     required bool isDark,
   }) => GptMarkdownThemeData(

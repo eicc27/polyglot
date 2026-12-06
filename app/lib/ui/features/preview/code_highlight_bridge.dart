@@ -103,20 +103,21 @@ abstract final class PolyglotCodeHighlight {
     };
   }
 
-  /// Builds a [CodeHighlightTheme] for `re_editor`.
-  static CodeHighlightTheme editorTheme({
+  /// Builds a [CodeHighlightTheme] for `re_editor`, or `null` when no grammar
+  /// matches [languageHint] (avoiding an empty language map in `re_editor`'s
+  /// highlight isolate).
+  static CodeHighlightTheme? editorTheme({
     required PolyglotColors colors,
     required bool isDark,
     String? languageHint,
   }) {
     final langId = resolveLanguageId(languageHint);
     final mode = langId != null ? builtinAllLanguages[langId] : null;
+    if (langId == null || mode == null) return null;
     return CodeHighlightTheme(
-      languages: mode != null
-          ? <String, CodeHighlightThemeMode>{
-              langId!: CodeHighlightThemeMode(mode: mode),
-            }
-          : const <String, CodeHighlightThemeMode>{},
+      languages: <String, CodeHighlightThemeMode>{
+        langId: CodeHighlightThemeMode(mode: mode),
+      },
       theme: themeMap(colors, isDark: isDark),
     );
   }
