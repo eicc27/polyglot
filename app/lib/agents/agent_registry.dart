@@ -554,7 +554,6 @@ final class AgentRegistry extends ChangeNotifier {
       _capabilities['grok'] = const AgentCapabilityProfile(
         agentId: 'grok',
         agentName: 'Grok',
-        agentVersion: '1.0.104',
         capabilities: AgentCapabilities(
           loadSession: true,
           promptCapabilities: PromptCapabilities(
@@ -572,14 +571,13 @@ final class AgentRegistry extends ChangeNotifier {
           AuthMethod(
             id: GrokAgentAdapter.browserAuthMethodId,
             name: 'Grok Subscription (Browser)',
-            description:
-                'Sign in with your Grok / X account in the browser.',
+            description: 'Sign in with your Grok / X account in the browser.',
           ),
           AuthMethod(
             id: GrokAgentAdapter.deviceAuthMethodId,
             name: 'Grok (device code)',
             description:
-                'Sign in to Grok by opening a verification page and entering a one-time code.',
+                'Sign in via a verification page and one-time device code.',
           ),
         ],
         configOptions: [
@@ -590,15 +588,10 @@ final class AgentRegistry extends ChangeNotifier {
             type: 'select',
             currentValue: 'grok-4.7',
             options: [
-              ConfigOptionChoice(
-                value: 'grok-4.7',
-                name: 'Grok 4.7',
-                description: "SpaceXAI's latest frontier model",
-              ),
+              ConfigOptionChoice(value: 'grok-4.7', name: 'Grok 4.7'),
               ConfigOptionChoice(
                 value: 'grok-4.7-build-fast',
                 name: 'Grok 4.7 Fast',
-                description: 'Fast variant. 2x the price.',
               ),
               ConfigOptionChoice(value: 'grok-4.6', name: 'Grok 4.6'),
               ConfigOptionChoice(value: 'grok-4.5', name: 'Grok 4.5'),
@@ -611,26 +604,10 @@ final class AgentRegistry extends ChangeNotifier {
             type: 'select',
             currentValue: 'high',
             options: [
-              ConfigOptionChoice(
-                value: 'low',
-                name: 'Low',
-                description: 'Quick, fast implementations',
-              ),
-              ConfigOptionChoice(
-                value: 'medium',
-                name: 'Medium',
-                description: 'Balanced effort with standard implementation and testing',
-              ),
-              ConfigOptionChoice(
-                value: 'high',
-                name: 'High',
-                description: 'Higher implementation quality with extensive reasoning',
-              ),
-              ConfigOptionChoice(
-                value: 'xhigh',
-                name: 'Extra High',
-                description: 'Highest effort and reasoning level',
-              ),
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+              ConfigOptionChoice(value: 'xhigh', name: 'Extra High'),
             ],
           ),
           ConfigOption(
@@ -640,65 +617,11 @@ final class AgentRegistry extends ChangeNotifier {
             type: 'select',
             currentValue: 'default',
             options: [
-              ConfigOptionChoice(
-                value: 'default',
-                name: 'Default',
-                description: 'Ask before edits and commands.',
-              ),
-              ConfigOptionChoice(
-                value: 'acceptEdits',
-                name: 'Accept edits',
-                description: 'Approve workspace file edits automatically.',
-              ),
-              ConfigOptionChoice(
-                value: 'auto',
-                name: 'Auto',
-                description: 'Approve safe actions automatically.',
-              ),
-              ConfigOptionChoice(
-                value: 'plan',
-                name: 'Plan',
-                description: 'Plan carefully before executing.',
-              ),
+              ConfigOptionChoice(value: 'default', name: 'Default'),
+              ConfigOptionChoice(value: 'acceptEdits', name: 'Accept edits'),
+              ConfigOptionChoice(value: 'auto', name: 'Auto'),
+              ConfigOptionChoice(value: 'plan', name: 'Plan'),
             ],
-          ),
-        ],
-        commands: [
-          AvailableCommand(
-            name: 'goal',
-            description: 'Set, manage, or check an autonomous goal',
-            inputHint: '<objective> [--budget <tokens>] | status | pause | resume | clear',
-          ),
-          AvailableCommand(
-            name: 'deep-research',
-            description:
-                'Research with bounded parallel agents, cross-check evidence, and write a cited report',
-            inputHint: '<query>',
-          ),
-          AvailableCommand(
-            name: 'workflow',
-            description:
-                'Launch a saved workflow, list runs, or manage a run (pause, resume, stop, save)',
-            inputHint:
-                '<name> [--agent-budget N] [--effort LEVEL] [args] | runs | pause|resume|stop|save [name]',
-          ),
-          AvailableCommand(
-            name: 'compact',
-            description: 'Compress conversation history to save context window',
-          ),
-          AvailableCommand(
-            name: 'context',
-            description: 'Show context window usage and session stats',
-          ),
-          AvailableCommand(
-            name: 'session-info',
-            description: 'Show session details (model, turns, context usage)',
-          ),
-          AvailableCommand(
-            name: 'always-approve',
-            description:
-                'Toggle always-approve mode (skip all permission prompts)',
-            inputHint: 'on|off',
           ),
         ],
       );

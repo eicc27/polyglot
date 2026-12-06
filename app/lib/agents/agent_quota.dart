@@ -416,24 +416,16 @@ final class AgentQuotaSnapshot {
     final isUnified = config['isUnifiedBillingUser'] == true ||
         config['is_unified_billing_user'] == true;
 
-    double? usedPercent = _readPercent(config, const [
+    const percentKeys = [
       'creditUsagePercent',
       'credit_usage_percent',
       'usagePercent',
       'usage_percent',
       'usedPercent',
       'used_percent',
-    ]);
-    if (usedPercent == null && period != null) {
-      usedPercent = _readPercent(period, const [
-        'creditUsagePercent',
-        'credit_usage_percent',
-        'usagePercent',
-        'usage_percent',
-        'usedPercent',
-        'used_percent',
-      ]);
-    }
+    ];
+    double? usedPercent = _readPercent(config, percentKeys) ??
+        (period != null ? _readPercent(period, percentKeys) : null);
 
     // Optional per-product usage breakdown (`GrokBuild`, `GrokChat`, etc.)
     final productSummaryParts = <String>[];

@@ -302,33 +302,13 @@ void main() {
     );
 
     test(
-      'GrokAgentAdapter normalizes initialize._meta.modelState (ascending efforts) and commands',
+      'GrokAgentAdapter normalizes descending session reasoning_effort and init commands',
       () {
         final init = InitializeResult.fromJson({
           'protocolVersion': 1,
           'agentCapabilities': {'loadSession': true},
           '_meta': {
             'agentVersion': '1.0.104',
-            'modelState': {
-              'currentModelId': 'grok-4.6',
-              'availableModels': [
-                {
-                  'modelId': 'grok-4.6',
-                  'name': 'Grok 4.6',
-                  'description': "SpaceXSI's latest frontier model",
-                  '_meta': {
-                    'reasoningEffort': 'high',
-                    'reasoningEfforts': [
-                      {'id': 'xhigh', 'value': 'xhigh', 'label': 'Extra High Effort'},
-                      {'id': 'high', 'value': 'high', 'label': 'High Effort', 'default': true},
-                      {'id': 'medium', 'value': 'medium', 'label': 'Medium Effort'},
-                      {'id': 'low', 'value': 'low', 'label': 'Low Effort'},
-                    ],
-                  },
-                },
-                {'modelId': 'grok-4.5', 'name': 'Grok 4.5'},
-              ],
-            },
             'availableCommands': [
               {
                 'name': 'goal',
@@ -339,25 +319,38 @@ void main() {
             ],
           },
         });
+        final session = SessionNewResult(
+          sessionId: 's1',
+          configOptions: const [
+            ConfigOption(
+              id: 'reasoning_effort',
+              name: 'Reasoning Effort',
+              category: 'thought_level',
+              type: 'select',
+              currentValue: 'high',
+              options: [
+                ConfigOptionChoice(value: 'xhigh', name: 'Extra High'),
+                ConfigOptionChoice(value: 'high', name: 'High'),
+                ConfigOptionChoice(value: 'medium', name: 'Medium'),
+                ConfigOptionChoice(value: 'low', name: 'Low'),
+              ],
+            ),
+          ],
+        );
 
         final adapter = GrokAgentAdapter(AgentPresets.grok());
-        final opts = adapter.extractConfigOptions(initResult: init);
-        final modelOpt = AgentAdapter.findOptionForSlot(opts, AgentConfigSlot.model);
+        final opts = adapter.extractConfigOptions(
+          initResult: init,
+          sessionResult: session,
+        );
         final effortOpt = AgentAdapter.findOptionForSlot(
           opts,
           AgentConfigSlot.thoughtLevel,
         );
-        expect(modelOpt?.currentValue, equals('grok-4.6'));
-        expect(modelOpt?.options.map((o) => o.value).toList(), equals(['grok-4.6', 'grok-4.5']));
         expect(effortOpt?.currentValue, equals('high'));
-        // Sorted low -> xhigh so lunar phase icons illuminate progressively
         expect(
           effortOpt?.options.map((o) => o.value).toList(),
           equals(['low', 'medium', 'high', 'xhigh']),
-        );
-        expect(
-          effortOpt?.options.map((o) => o.name).toList(),
-          equals(['Low', 'Medium', 'High', 'Extra High']),
         );
 
         final cmds = adapter.extractCommands(initResult: init);

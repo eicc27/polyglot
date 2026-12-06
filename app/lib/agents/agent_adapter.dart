@@ -963,192 +963,64 @@ final class GrokAgentAdapter extends AgentAdapter {
   static _GrokLocalAuthInfo? _parseAuthJson(Map<Object?, Object?> root) {
     if (root.isEmpty) return null;
     final now = DateTime.now().toUtc();
-
-    // Grok stores credentials either at top-level or keyed by issuer URL
-    // (e.g., `"https://accounts.x.ai/sign-in": {"key": "...", ...}` or OIDC
-    // `"https://auth.x.ai": {"access_token": "...", "refresh_token": "..."}`).
-    final candidates = <Map<Object?, Object?>>[root];
-    for (final value in root.values) {
-      if (value is Map<Object?, Object?>) {
-        candidates.add(value);
-      }
-    }
-
-    for (final entry in candidates) {
-      final hasRefresh = _hasNonEmptyString(entry['refresh_token']) ||
-          _hasNonEmptyString(entry['refreshToken']);
-      final hasToken =
-          _hasNonEmptyString(entry['key']) ||
-          _hasNonEmptyString(entry['access_token']) ||
-          _hasNonEmptyString(entry['accessToken']) ||
-          _hasNonEmptyString(entry['id_token']) ||
-          _hasNonEmptyString(entry['idToken']) ||
-          _hasNonEmptyString(entry['token']);
+    const tokenKeys = [
+      'key',
+      'access_token',
+      'accessToken',
+      'id_token',
+      'idToken',
+      'token',
+    ];
+    final entries = <Map<Object?, Object?>>[
+      root,
+      for (final v in root.values)
+        if (v is Map<Object?, Object?>) v,
+    ];
+    for (final entry in entries) {
+      final hasRefresh = _nonEmpty(entry['refresh_token']) ||
+          _nonEmpty(entry['refreshToken']);
+      final hasToken = tokenKeys.any((k) => _nonEmpty(entry[k]));
       if (!hasToken && !hasRefresh) continue;
-
-      if (!hasRefresh && _isExpired(entry['expires_at'] ?? entry['expiresAt'], now)) {
+      if (!hasRefresh &&
+          _isExpired(entry['expires_at'] ?? entry['expiresAt'], now)) {
         continue;
       }
-
-      final tier = _extractTierFromEntry(entry);
-      return _GrokLocalAuthInfo(
+      return const _GrokLocalAuthInfo(
         status: AgentAuthStatus.signedIn,
-        tierLabel: tier,
         detail: 'Signed in via ~/.grok',
       );
     }
-
     return null;
   }
 
-  static bool _hasNonEmptyString(Object? value) =>
-      value is String && value.trim().isNotEmpty;
+  static bool _nonEmpty(Object? v) => v is String && v.trim().isNotEmpty;
 
   static bool _isExpired(Object? raw, DateTime now) {
     if (raw is int) {
-      // Heuristic: > 10^12 is epoch milliseconds, otherwise epoch seconds.
-      final dt = raw > 1000000000000
-          ? DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true)
-          : DateTime.fromMillisecondsSinceEpoch(raw * 1000, isUtc: true);
-      return dt.isBefore(now);
+      final ms = raw > 1000000000000 ? raw : raw * 1000;
+      return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).isBefore(now);
     }
     if (raw is String) {
-      final dt = DateTime.tryParse(raw.trim());
-      if (dt != null) return dt.toUtc().isBefore(now);
+      return DateTime.tryParse(raw.trim())?.toUtc().isBefore(now) ?? false;
     }
     return false;
   }
 
-  static String? _extractTierFromEntry(Map<Object?, Object?> entry) {
-    for (final key in const ['plan', 'tier', 'subscription', 'plan_name']) {
-      final v = entry[key];
-      if (v is String && v.trim().isNotEmpty) return v.trim();
-    }
-    final idToken = entry['id_token'] ?? entry['idToken'];
-    if (idToken is String) {
-      final parts = idToken.split('.');
-      if (parts.length >= 2) {
-        try {
-          final normalized = base64Url.normalize(parts[1]);
-          final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)));
-          if (payload is Map<Object?, Object?>) {
-            for (final key in const ['plan', 'tier', 'subscription_tier']) {
-              final v = payload[key];
-              if (v is String && v.trim().isNotEmpty) return v.trim();
-            }
-          }
-        } catch (_) {
-          // Ignore non-JWT tokens cleanly.
-        }
-      }
-    }
-    return null;
-  }
-
   @override
   List<ConfigOption> normalizeConfigOptions(List<ConfigOption> options) =>
-      _normalizeThoughtOrder(options);
-
-  @override
-  List<ConfigOption> extractConfigOptions({
-    InitializeResult? initResult,
-    SessionNewResult? sessionResult,
-  }) {
-    if (sessionResult != null && sessionResult.configOptions.isNotEmpty) {
-      return normalizeConfigOptions(sessionResult.configOptions);
-    }
-
-    final result = <ConfigOption>[];
-
-    // 1. Model option: prefer sessionResult.models, fallback to initialize._meta.modelState.
-    final sessionModels = sessionResult?.models;
-    final metaModelState = initResult?.meta?['modelState'];
-    String? activeModelId;
-    if (sessionModels != null && sessionModels.availableModels.isNotEmpty) {
-      activeModelId = sessionModels.currentModelId;
-      result.add(
-        ConfigOption(
-          id: 'model',
-          name: 'Model',
-          category: 'model',
-          type: 'select',
-          currentValue: sessionModels.currentModelId,
-          options: [
-            for (final m in sessionModels.availableModels)
-              ConfigOptionChoice(
-                value: m.modelId,
-                name: m.name,
-                description: m.description,
-              ),
-          ],
-        ),
-      );
-    } else if (metaModelState is Map<Object?, Object?>) {
-      final current = metaModelState['currentModelId']?.toString() ?? '';
-      final rawModels = metaModelState['availableModels'];
-      if (rawModels is List<Object?> && rawModels.isNotEmpty) {
-        final choices = <ConfigOptionChoice>[];
-        for (final item in rawModels) {
-          if (item is! Map<Object?, Object?>) continue;
-          final mid = item['modelId']?.toString();
-          if (mid == null || mid.isEmpty) continue;
-          choices.add(
-            ConfigOptionChoice(
-              value: mid,
-              name: item['name']?.toString() ?? mid,
-              description: item['description']?.toString(),
-            ),
-          );
-        }
-        if (choices.isNotEmpty) {
-          activeModelId = current.isNotEmpty ? current : choices.first.value;
-          result.add(
-            ConfigOption(
-              id: 'model',
-              name: 'Model',
-              category: 'model',
-              type: 'select',
-              currentValue: activeModelId,
-              options: List<ConfigOptionChoice>.unmodifiable(choices),
-            ),
-          );
-        }
-      }
-    }
-
-    // 2. Reasoning effort option from initialize._meta.modelState if available.
-    if (metaModelState is Map<Object?, Object?>) {
-      final effortOpt = _extractEffortFromModelState(
-        metaModelState,
-        activeModelId: activeModelId,
-      );
-      if (effortOpt != null) result.add(effortOpt);
-    }
-
-    // 3. Mode option from sessionResult.modes when present.
-    final sessionModes = sessionResult?.modes;
-    if (sessionModes != null && sessionModes.availableModes.isNotEmpty) {
-      result.add(
-        ConfigOption(
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          type: 'select',
-          currentValue: sessionModes.currentModeId,
-          options: [
-            for (final mode in sessionModes.availableModes)
-              ConfigOptionChoice(
-                value: mode.id,
-                name: mode.name,
-                description: mode.description,
-              ),
-          ],
-        ),
-      );
-    }
-
-    return List<ConfigOption>.unmodifiable(result);
-  }
+      options
+          .map((opt) {
+            final isThought =
+                AgentAdapter.findOptionForSlot(
+                  [opt],
+                  AgentConfigSlot.thoughtLevel,
+                ) !=
+                null;
+            return (isThought && opt.options.length >= 2)
+                ? opt.copyWith(options: _sortEffortChoicesAscending(opt.options))
+                : opt;
+          })
+          .toList(growable: false);
 
   @override
   List<AvailableCommand> extractCommands({
@@ -1157,84 +1029,19 @@ final class GrokAgentAdapter extends AgentAdapter {
   }) {
     final raw = initResult?.meta?['availableCommands'];
     if (raw is! List<Object?>) return const [];
-    final cmds = <AvailableCommand>[];
-    for (final item in raw) {
-      if (item is Map<Object?, Object?>) {
-        try {
-          cmds.add(AvailableCommand.fromJson(item.cast<String, Object?>()));
-        } on FormatException {
-          // Skip malformed optional command entries.
-        }
-      }
-    }
-    return List<AvailableCommand>.unmodifiable(cmds);
+    return List<AvailableCommand>.unmodifiable([
+      for (final item in raw)
+        if (item is Map<Object?, Object?>)
+          ...?_tryParseCommand(item),
+    ]);
   }
 
-  static ConfigOption? _extractEffortFromModelState(
-    Map<Object?, Object?> modelState, {
-    String? activeModelId,
-  }) {
-    final rawModels = modelState['availableModels'];
-    if (rawModels is! List<Object?>) return null;
-    Map<Object?, Object?>? chosenModel;
-    for (final item in rawModels) {
-      if (item is! Map<Object?, Object?>) continue;
-      chosenModel ??= item;
-      if (activeModelId != null && item['modelId']?.toString() == activeModelId) {
-        chosenModel = item;
-        break;
-      }
+  static List<AvailableCommand>? _tryParseCommand(Map<Object?, Object?> item) {
+    try {
+      return [AvailableCommand.fromJson(item.cast<String, Object?>())];
+    } on FormatException {
+      return null;
     }
-    final meta = chosenModel?['_meta'];
-    if (meta is! Map<Object?, Object?>) return null;
-    final rawEfforts = meta['reasoningEfforts'];
-    if (rawEfforts is! List<Object?> || rawEfforts.isEmpty) return null;
-
-    final choices = <ConfigOptionChoice>[];
-    String? defaultVal = meta['reasoningEffort']?.toString();
-    for (final e in rawEfforts) {
-      if (e is! Map<Object?, Object?>) continue;
-      final val = (e['value'] ?? e['id'])?.toString();
-      if (val == null || val.isEmpty) continue;
-      if ((defaultVal == null || defaultVal.isEmpty) && e['default'] == true) {
-        defaultVal = val;
-      }
-      final rawLabel = e['label']?.toString() ?? val;
-      final cleanLabel = rawLabel.replaceFirst(
-        RegExp(r'\s+Effort$', caseSensitive: false),
-        '',
-      );
-      choices.add(
-        ConfigOptionChoice(
-          value: val,
-          name: cleanLabel,
-          description: e['description']?.toString(),
-        ),
-      );
-    }
-    if (choices.isEmpty) return null;
-
-    final sorted = _sortEffortChoicesAscending(choices);
-    return ConfigOption(
-      id: 'reasoning_effort',
-      name: 'Reasoning Effort',
-      category: 'thought_level',
-      type: 'select',
-      currentValue: defaultVal ?? sorted.first.value,
-      options: sorted,
-    );
-  }
-
-  static List<ConfigOption> _normalizeThoughtOrder(List<ConfigOption> options) {
-    return options
-        .map((opt) {
-          final isThought =
-              AgentAdapter.findOptionForSlot([opt], AgentConfigSlot.thoughtLevel) !=
-              null;
-          if (!isThought || opt.options.length < 2) return opt;
-          return opt.copyWith(options: _sortEffortChoicesAscending(opt.options));
-        })
-        .toList(growable: false);
   }
 
   /// Ensures reasoning effort levels run low → high so lunar phase icons
@@ -1254,8 +1061,9 @@ final class GrokAgentAdapter extends AgentAdapter {
       _ => 50,
     };
     final copy = List<ConfigOptionChoice>.of(choices);
-    final allKnown = copy.every((c) => rank(c.value) < 50);
-    if (!allKnown) return List<ConfigOptionChoice>.unmodifiable(choices);
+    if (!copy.every((c) => rank(c.value) < 50)) {
+      return List<ConfigOptionChoice>.unmodifiable(choices);
+    }
     copy.sort((a, b) => rank(a.value).compareTo(rank(b.value)));
     return List<ConfigOptionChoice>.unmodifiable(copy);
   }
