@@ -12,6 +12,7 @@ import 'agent_adapter.dart';
 import 'agent_connection.dart';
 import 'agent_detector.dart';
 import 'agent_profile.dart';
+import 'agent_quota.dart';
 
 /// Central registry managing built-in ACP providers (`Antigravity`, `Codex`)
 /// and user-configured Custom ACP agents, backed by SQLite capability caching.
@@ -35,7 +36,12 @@ final class AgentRegistry extends ChangeNotifier {
   final List<AgentAdapter> _adapters = <AgentAdapter>[];
   final Map<String, AgentDetectionResult> _detections = {};
   final Map<String, AgentCapabilityProfile> _capabilities = {};
+  final Map<String, AgentQuotaSnapshot> _quotas = {};
+  final Map<String, String> _quotaErrors = {};
   final Set<String> _probingIds = <String>{};
+  final Set<String> _loadingQuotaIds = <String>{};
+
+  static const Duration _quotaCacheFreshness = Duration(minutes: 5);
 
   /// All registered adapters (built-in Antigravity & Codex first, then custom).
   List<AgentAdapter> get adapters => List<AgentAdapter>.unmodifiable(_adapters);
@@ -76,7 +82,111 @@ final class AgentRegistry extends ChangeNotifier {
   /// Best known subscription/account tier label for [agentId] (e.g.
   /// `"Google AI Ultra"` for Antigravity, `"ChatGPT Plus"` for Codex).
   String? tierLabelFor(String agentId) =>
-      _capabilities[agentId]?.tierLabel ?? _detections[agentId]?.tierLabel;
+      _capabilities[agentId]?.tierLabel ??
+      _quotas[agentId]?.tierLabel ??
+      _detections[agentId]?.tierLabel;
+
+  /// Latest cached subscription quota snapshot for [agentId], if any.
+  AgentQuotaSnapshot? quotaFor(String agentId) => _quotas[agentId];
+
+  /// Whether [agentId] is currently fetching live subscription quotas.
+  bool isLoadingQuota(String agentId) => _loadingQuotaIds.contains(agentId);
+
+  /// Whether any provider is currently fetching live subscription quotas.
+  bool get isRefreshingAnyQuota => _loadingQuotaIds.isNotEmpty;
+
+  /// Last quota fetch error message for [agentId], if any.
+  String? quotaErrorFor(String agentId) => _quotaErrors[agentId];
+
+  /// Stores a quota snapshot directly (used after fetch or in widget/QA tests).
+  void recordQuotaSnapshot(AgentQuotaSnapshot snapshot, {bool persist = true}) {
+    _quotas[snapshot.agentId] = snapshot;
+    _quotaErrors.remove(snapshot.agentId);
+    if (persist) {
+      database?.saveQuotaSnapshot(snapshot);
+    }
+    if (snapshot.tierLabel != null) {
+      final existing = _capabilities[snapshot.agentId];
+      if (existing != null && existing.tierLabel == null) {
+        final updated = existing.copyWith(
+          tierLabel: snapshot.tierLabel,
+          updatedAt: DateTime.now(),
+        );
+        _capabilities[snapshot.agentId] = updated;
+        if (persist) database?.saveCapabilityProfile(updated);
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Lazily refreshes subscription quota for [agentId].
+  ///
+  /// When [force] is `false`, returns the cached snapshot immediately if it was
+  /// fetched within the last 5 minutes (keeping idle CPU at ~0%).
+  Future<AgentQuotaSnapshot?> refreshQuota(
+    String agentId, {
+    bool force = false,
+    String? workingDirectory,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null || !adapter.supportsSubscriptionQuota) return null;
+
+    final existing = _quotas[agentId];
+    if (!force &&
+        existing != null &&
+        DateTime.now().difference(existing.fetchedAt) < _quotaCacheFreshness) {
+      return existing;
+    }
+
+    if (_loadingQuotaIds.contains(agentId)) return existing;
+
+    _loadingQuotaIds.add(agentId);
+    _quotaErrors.remove(agentId);
+    notifyListeners();
+
+    try {
+      final override = settingsService.settings.executableOverrideFor(agentId);
+      final snapshot = await adapter.fetchUsageQuota(
+        processRunner,
+        executableOverride: override,
+        workingDirectory: workingDirectory,
+        tierLabel: tierLabelFor(agentId),
+        logBuffer: logBuffer,
+      );
+      if (snapshot != null) {
+        recordQuotaSnapshot(snapshot);
+      }
+      return snapshot;
+    } catch (error) {
+      final raw = error is StateError
+          ? error.message
+          : AgentConnection.classifyError(error, adapter.profile).message;
+      _quotaErrors[agentId] = raw;
+      return existing;
+    } finally {
+      _loadingQuotaIds.remove(agentId);
+      notifyListeners();
+    }
+  }
+
+  /// Lazily refreshes subscription quotas for all supported providers in parallel.
+  Future<void> refreshAllQuotas({
+    bool force = false,
+    String? workingDirectory,
+  }) async {
+    final supported = _adapters
+        .where((a) => a.supportsSubscriptionQuota)
+        .toList(growable: false);
+    if (supported.isEmpty) return;
+    await Future.wait([
+      for (final adapter in supported)
+        refreshQuota(
+          adapter.id,
+          force: force,
+          workingDirectory: workingDirectory,
+        ),
+    ]);
+  }
 
   /// Storage summary stats (only displayed when Developer diagnostics is ON).
   PolyglotStorageStats? readStorageStats() =>
@@ -101,6 +211,10 @@ final class AgentRegistry extends ChangeNotifier {
     _capabilities
       ..clear()
       ..addAll(cached);
+    final cachedQuotas = database?.loadAllQuotaSnapshots() ?? const {};
+    _quotas
+      ..clear()
+      ..addAll(cachedQuotas);
     _seedDefaultFallbackCapabilitiesIfEmpty();
   }
 
@@ -506,6 +620,8 @@ final class AgentRegistry extends ChangeNotifier {
     _adapters.removeWhere((a) => a.id == id);
     _detections.remove(id);
     _capabilities.remove(id);
+    _quotas.remove(id);
+    _quotaErrors.remove(id);
     database?.deleteCustomAgentProfile(id);
     if (settingsService.settings.defaultAgentId == id) {
       await settingsService.setDefaultAgentId('agy');

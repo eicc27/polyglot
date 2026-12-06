@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../agents/agent_registry.dart';
 import '../../infra/log_buffer.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
@@ -13,9 +15,10 @@ import '../features/changes/changes_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
 import '../features/review/review_tab.dart';
+import '../features/usage/usage_widgets.dart';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, changes, log }
+enum ContextPanelTab { review, plan, changes, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -28,9 +31,11 @@ final class ContextPanel extends StatefulWidget {
     required this.activeTab,
     required this.onSelectTab,
     required this.logBuffer,
+    this.agentRegistry,
     this.activeSession,
     this.focusedReviewToolCallId,
     this.onInspectDiff,
+    this.onOpenAllUsage,
     this.showLogTab = false,
     this.width = expandedWidth,
     this.isResizing = false,
@@ -45,9 +50,11 @@ final class ContextPanel extends StatefulWidget {
   final ContextPanelTab activeTab;
   final ValueChanged<ContextPanelTab> onSelectTab;
   final LogBuffer logBuffer;
+  final AgentRegistry? agentRegistry;
   final SessionController? activeSession;
   final String? focusedReviewToolCallId;
   final ValueChanged<String>? onInspectDiff;
+  final VoidCallback? onOpenAllUsage;
 
   /// Controlled by `Settings → Developer diagnostics` (OFF by default).
   final bool showLogTab;
@@ -62,10 +69,45 @@ final class ContextPanel extends StatefulWidget {
 final class _ContextPanelState extends State<ContextPanel> {
   final GlobalKey _focusSwitcherKey = GlobalKey();
 
+  @override
+  void initState() {
+    super.initState();
+    _maybeRefreshActiveQuota();
+  }
+
+  @override
+  void didUpdateWidget(covariant ContextPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final openedUsage =
+        widget.isOpen &&
+        widget.activeTab == ContextPanelTab.usage &&
+        (!oldWidget.isOpen ||
+            oldWidget.activeTab != ContextPanelTab.usage ||
+            oldWidget.activeSession?.state.agentProfileId !=
+                widget.activeSession?.state.agentProfileId);
+    if (openedUsage) {
+      _maybeRefreshActiveQuota();
+    }
+  }
+
+  void _maybeRefreshActiveQuota() {
+    if (!widget.isOpen || widget.activeTab != ContextPanelTab.usage) return;
+    final registry = widget.agentRegistry;
+    if (registry == null) return;
+    final agentId =
+        widget.activeSession?.state.agentProfileId ?? registry.defaultAgentId;
+    final ws = widget.activeSession?.state.workspacePath;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(registry.refreshQuota(agentId, workingDirectory: ws));
+    });
+  }
+
   Future<void> _openViewSwitcher({
     required int diffCount,
     required PlanProgress progress,
     required int changeCount,
+    required String? usageBadge,
     required int logCount,
   }) async {
     final triggerBox =
@@ -170,6 +212,16 @@ final class _ContextPanelState extends State<ContextPanel> {
                         onTap: () => Navigator.of(
                           dialogContext,
                         ).pop(ContextPanelTab.changes),
+                      ),
+                      _SwitcherRow(
+                        tab: ContextPanelTab.usage,
+                        label: 'Usage',
+                        badge: usageBadge,
+                        shortcut: '${mod}4',
+                        selected: widget.activeTab == ContextPanelTab.usage,
+                        onTap: () => Navigator.of(
+                          dialogContext,
+                        ).pop(ContextPanelTab.usage),
                       ),
                       if (widget.showLogTab)
                         _SwitcherRow(
@@ -286,6 +338,17 @@ final class _ContextPanelState extends State<ContextPanel> {
         state?.planProgress ??
         const PlanProgress(completed: 0, inProgress: 0, total: 0);
     final changes = state?.touchedFiles ?? const <SessionFileChange>[];
+    final usage = state?.usage ?? const SessionUsage();
+    final activeAgentId =
+        state?.agentProfileId ?? widget.agentRegistry?.defaultAgentId ?? 'agy';
+    final activeQuota = widget.agentRegistry?.quotaFor(activeAgentId);
+    final String? usageBadge = usage.contextSize > 0
+        ? '${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).round()}%'
+        : (activeQuota != null &&
+                  activeQuota.groups.isNotEmpty &&
+                  activeQuota.groups.first.buckets.isNotEmpty
+              ? '${activeQuota.groups.first.buckets.first.remainingPercent}%'
+              : null);
 
     final effectiveTab =
         (!widget.showLogTab && widget.activeTab == ContextPanelTab.log)
@@ -305,6 +368,7 @@ final class _ContextPanelState extends State<ContextPanel> {
         'Changes',
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
+      ContextPanelTab.usage => ('Usage', usageBadge),
       ContextPanelTab.log => ('Log', null),
     };
 
@@ -328,6 +392,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     diffCount: diffs.length,
                     progress: progress,
                     changeCount: changes.length,
+                    usageBadge: usageBadge,
                     logCount: widget.logBuffer.entries.length,
                   ),
                 ),
@@ -387,6 +452,36 @@ final class _ContextPanelState extends State<ContextPanel> {
                     onTap: () => widget.onSelectTab(ContextPanelTab.changes),
                   ),
                 ],
+                if (effectiveTab != ContextPanelTab.usage) ...[
+                  const SizedBox(width: 4),
+                  _QuickJumpButton(
+                    tooltip: usageBadge != null
+                        ? 'Usage ($usageBadge)'
+                        : 'Usage & subscription limits',
+                    icon: usage.contextSize > 0
+                        ? OrbitalContextRing(
+                            fraction: (usage.contextUsed / usage.contextSize)
+                                .clamp(0.0, 1.0),
+                            size: 13.5,
+                          )
+                        : Icon(
+                            PolyglotIcons.usage,
+                            size: 13.5,
+                            color: colors.textMuted,
+                          ),
+                    trailing: usageBadge != null
+                        ? Text(
+                            usageBadge,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                              weight: FontWeight.w400,
+                            ),
+                          )
+                        : null,
+                    onTap: () => widget.onSelectTab(ContextPanelTab.usage),
+                  ),
+                ],
               ],
             ),
           ),
@@ -413,6 +508,11 @@ final class _ContextPanelState extends State<ContextPanel> {
               onInspectDiff: (toolCallId) =>
                   widget.onInspectDiff?.call(toolCallId),
             ),
+            ContextPanelTab.usage => ContextUsageTab(
+              agentRegistry: widget.agentRegistry,
+              session: state,
+              onOpenAllUsage: widget.onOpenAllUsage,
+            ),
             ContextPanelTab.log => LogTab(
               logBuffer: widget.logBuffer,
               showHeader: false,
@@ -429,6 +529,11 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
+    size: size,
+    color: color,
+  ),
+  ContextPanelTab.usage => Icon(
+    PolyglotIcons.usage,
     size: size,
     color: color,
   ),
@@ -525,13 +630,13 @@ final class _QuickJumpButton extends StatefulWidget {
   const _QuickJumpButton({
     required this.tooltip,
     required this.icon,
-    required this.trailing,
+    this.trailing,
     required this.onTap,
   });
 
   final String tooltip;
   final Widget icon;
-  final Widget trailing;
+  final Widget? trailing;
   final VoidCallback onTap;
 
   @override
@@ -565,8 +670,10 @@ final class _QuickJumpButtonState extends State<_QuickJumpButton> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 widget.icon,
-                const SizedBox(width: 4),
-                widget.trailing,
+                if (widget.trailing != null) ...[
+                  const SizedBox(width: 4),
+                  widget.trailing!,
+                ],
               ],
             ),
           ),

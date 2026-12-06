@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/agent_quota.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/json_store.dart';
@@ -28,6 +29,7 @@ import 'package:polyglot/ui/features/settings/agent_auth_dialog.dart';
 import 'package:polyglot/ui/features/settings/custom_agent_dialog.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/shell/app_shell.dart';
+import 'package:polyglot/ui/shell/context_panel.dart';
 
 final class _QaStubProcessRunner implements ProcessRunner {
   @override
@@ -729,6 +731,216 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Condensed turn summary'), findsOneWidget);
         expect(find.text('Workspace diffs (3)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '09 Dark Settings Usage Tab & 10 Light Context Panel Usage Tab',
+      (tester) async {
+        tester.view.physicalSize = const Size(1800, 1520);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.reset);
+
+        final now = DateTime.now();
+        await registry.upsertCustomProfile(
+          const AgentProfile(
+            id: 'custom-goose',
+            name: 'Goose ACP',
+            command: 'goose',
+            args: ['acp'],
+            isBuiltIn: false,
+            providerKind: AgentProviderKind.custom,
+          ),
+        );
+        registry.recordQuotaSnapshot(
+          AgentQuotaSnapshot(
+            agentId: 'agy',
+            tierLabel: 'Google AI Ultra',
+            fetchedAt: now.subtract(const Duration(minutes: 1)),
+            groups: [
+              AgentQuotaGroup(
+                name: 'Gemini Models',
+                modelsSummary:
+                    'Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen',
+                buckets: [
+                  AgentQuotaBucket(
+                    id: 'gemini-5h',
+                    label: '5-hour limit',
+                    window: '5h',
+                    remainingFraction: 0.84,
+                    resetAt: now.toUtc().add(const Duration(hours: 3, minutes: 42)),
+                  ),
+                  AgentQuotaBucket(
+                    id: 'gemini-weekly',
+                    label: 'Weekly limit',
+                    window: 'weekly',
+                    remainingFraction: 0.94,
+                    resetAt: now.toUtc().add(const Duration(days: 5, hours: 11)),
+                  ),
+                ],
+              ),
+              AgentQuotaGroup(
+                name: 'Claude and GPT models',
+                modelsSummary: 'Claude Opus 5.5, Claude Sonnet 5.5',
+                buckets: [
+                  AgentQuotaBucket(
+                    id: 'third-5h',
+                    label: '5-hour limit',
+                    window: '5h',
+                    remainingFraction: 0.28,
+                    resetAt: now.toUtc().add(const Duration(hours: 1, minutes: 18)),
+                  ),
+                  AgentQuotaBucket(
+                    id: 'third-weekly',
+                    label: 'Weekly limit',
+                    window: 'weekly',
+                    remainingFraction: 0.72,
+                    resetAt: now.toUtc().add(const Duration(days: 4, hours: 6)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+        registry.recordQuotaSnapshot(
+          AgentQuotaSnapshot(
+            agentId: 'codex',
+            tierLabel: 'ChatGPT Plus',
+            accountEmail: 'builder@polyglot.dev',
+            creditsLabel: '0',
+            fetchedAt: now.subtract(const Duration(minutes: 2)),
+            groups: const [
+              AgentQuotaGroup(
+                name: 'Codex Models',
+                buckets: [
+                  AgentQuotaBucket(
+                    id: 'codex-5h',
+                    label: '5-hour limit',
+                    window: '5h',
+                    remainingFraction: 1.0,
+                    resetLabel: 'resets 14:24',
+                  ),
+                  AgentQuotaBucket(
+                    id: 'codex-weekly',
+                    label: 'Weekly limit',
+                    window: 'weekly',
+                    remainingFraction: 0.98,
+                    resetLabel: 'resets 13:06 on Dec 11',
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+
+        // 09 Dark Settings -> Usage tab
+        final settingsUsageKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: settingsUsageKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'supernova',
+              ),
+              home: Scaffold(
+                body: Center(
+                  child: SettingsDialog(
+                    settingsService: settings,
+                    agentRegistry: registry,
+                    initialTab: SettingsTab.usage,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('SUBSCRIPTION LIMITS'), findsOneWidget);
+        expect(find.text('Gemini Models'), findsOneWidget);
+        expect(find.text('Claude and GPT models'), findsOneWidget);
+        expect(find.text('84% left'), findsOneWidget);
+        expect(find.text('28% left'), findsOneWidget);
+        expect(find.text('98% left'), findsOneWidget);
+        expect(find.text('Goose ACP'), findsOneWidget);
+
+        await _captureIfRequested(
+          tester,
+          settingsUsageKey,
+          '09_dark_settings_usage.png',
+        );
+
+        // 10 Light Context Panel -> Usage tab (session tokens + active provider quota)
+        final sessionSnap = SessionSnapshot(
+          id: 'qa-usage-session',
+          agentProfileId: 'codex',
+          workspacePath: r'C:\Users\chen\Documents\Code\polyglot',
+          acpSessionId: 'acp-codex-usage',
+          title: 'Usage inspection session',
+          activeTierLabel: 'ChatGPT Plus',
+          configOptions: registry.capabilitiesFor('codex')!.configOptions,
+          usage: const SessionUsage(
+            contextUsed: 42800,
+            contextSize: 200000,
+            lastTurnUsage: TokenUsage(
+              inputTokens: 18400,
+              outputTokens: 2150,
+              cachedReadTokens: 12000,
+              thoughtTokens: 960,
+              totalTokens: 21510,
+            ),
+          ),
+        );
+        db.saveSession(sessionSnap);
+        sessionManager.restoreFromDatabase();
+        final sessionCtrl = sessionManager.sessions.firstWhere(
+          (s) => s.state.id == 'qa-usage-session',
+        );
+
+        tester.view.physicalSize = const Size(960, 1440);
+        final contextUsageKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: contextUsageKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.centerRight,
+                  child: ContextPanel(
+                    isOpen: true,
+                    activeTab: ContextPanelTab.usage,
+                    onSelectTab: (_) {},
+                    logBuffer: logBuffer,
+                    agentRegistry: registry,
+                    activeSession: sessionCtrl,
+                    onOpenAllUsage: () {},
+                    width: 390,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('CURRENT SESSION'), findsOneWidget);
+        expect(find.text('ACCOUNT LIMITS'), findsOneWidget);
+        expect(find.text('42.8k / 200k tokens'), findsOneWidget);
+        expect(find.text('100% left'), findsOneWidget);
+        expect(find.text('View all providers in Settings'), findsOneWidget);
+
+        await _captureIfRequested(
+          tester,
+          contextUsageKey,
+          '10_light_context_usage.png',
+        );
       },
     );
   });

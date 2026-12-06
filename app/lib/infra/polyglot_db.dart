@@ -7,6 +7,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_profile.dart';
+import '../agents/agent_quota.dart';
 import '../session/agent_state_event.dart';
 import '../session/transcript_models.dart';
 
@@ -111,6 +112,12 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
 );
 
 CREATE TABLE IF NOT EXISTS agent_capabilities_cache (
+  agent_id TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_quota_cache (
   agent_id TEXT PRIMARY KEY,
   payload_json TEXT NOT NULL,
   updated_at_ms INTEGER NOT NULL
@@ -336,6 +343,7 @@ ON CONFLICT(id) DO UPDATE SET
     if (_closed) return;
     _db.execute('DELETE FROM agent_profiles WHERE id = ?;', [id]);
     _db.execute('DELETE FROM agent_capabilities_cache WHERE agent_id = ?;', [id]);
+    _db.execute('DELETE FROM agent_quota_cache WHERE agent_id = ?;', [id]);
   }
 
   /// Loads all custom ACP profiles stored in SQLite.
@@ -405,6 +413,48 @@ ON CONFLICT(agent_id) DO UPDATE SET
       }
     }
     return Map<String, AgentCapabilityProfile>.unmodifiable(map);
+  }
+
+  /// Persists the latest subscription quota snapshot for one provider.
+  void saveQuotaSnapshot(AgentQuotaSnapshot snapshot) {
+    if (_closed) return;
+    _db.execute(
+      '''
+INSERT INTO agent_quota_cache (agent_id, payload_json, updated_at_ms)
+VALUES (?, ?, ?)
+ON CONFLICT(agent_id) DO UPDATE SET
+  payload_json = excluded.payload_json,
+  updated_at_ms = excluded.updated_at_ms;
+''',
+      [
+        snapshot.agentId,
+        jsonEncode(snapshot.toJson()),
+        snapshot.fetchedAt.millisecondsSinceEpoch,
+      ],
+    );
+  }
+
+  /// Loads all cached subscription quota snapshots keyed by agent ID.
+  Map<String, AgentQuotaSnapshot> loadAllQuotaSnapshots() {
+    if (_closed) return const {};
+    final rows = _db.select('SELECT * FROM agent_quota_cache;');
+    final map = <String, AgentQuotaSnapshot>{};
+    for (final row in rows) {
+      final agentId = row['agent_id'] as String;
+      final raw = row['payload_json'] as String?;
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<Object?, Object?>) {
+          map[agentId] = AgentQuotaSnapshot.fromJson(
+            decoded.cast<String, Object?>(),
+          );
+        }
+      } catch (_) {
+        // Ignore corrupt quota cache row; refreshed lazily on demand.
+      }
+    }
+    return Map<String, AgentQuotaSnapshot>.unmodifiable(map);
   }
 
   /// Reads storage statistics (surfaced strictly when Developer diagnostics is ON).

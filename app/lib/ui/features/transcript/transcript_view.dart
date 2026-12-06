@@ -43,6 +43,7 @@ final class TranscriptView extends StatefulWidget {
     this.onSelectMode,
     this.onToggleCollaborationPlan,
     this.onAuthenticateAgent,
+    this.onOpenUsage,
   });
 
   final SessionController controller;
@@ -62,6 +63,7 @@ final class TranscriptView extends StatefulWidget {
   final ValueChanged<String>? onSelectMode;
   final ValueChanged<bool>? onToggleCollaborationPlan;
   final VoidCallback? onAuthenticateAgent;
+  final VoidCallback? onOpenUsage;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -317,6 +319,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableCommands: state.availableCommands,
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
+                        onOpenUsage: widget.onOpenUsage,
                         hasPendingPermission: pending != null,
                       ),
                     ],

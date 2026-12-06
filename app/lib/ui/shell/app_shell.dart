@@ -213,6 +213,12 @@ final class _AppShellState extends State<AppShell> {
         execute: () => _openContextTab(ContextPanelTab.changes),
       ),
       AppCommand(
+        id: 'view.open_usage',
+        title: 'Open Usage tab',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.usage),
+      ),
+      AppCommand(
         id: 'view.open_log',
         title: 'Open ACP Log tab',
         category: 'View',
@@ -308,6 +314,12 @@ final class _AppShellState extends State<AppShell> {
         title: 'Manage ACP agents…',
         category: 'App',
         execute: () => _openSettings(initialTab: SettingsTab.agents),
+      ),
+      AppCommand(
+        id: 'app.settings_usage',
+        title: 'Open Account Usage & Limits…',
+        category: 'App',
+        execute: () => _openSettings(initialTab: SettingsTab.usage),
       ),
       AppCommand(
         id: 'theme.system',
@@ -677,6 +689,8 @@ final class _AppShellState extends State<AppShell> {
           _openContextTab(ContextPanelTab.plan),
       primary(LogicalKeyboardKey.digit3): () =>
           _openContextTab(ContextPanelTab.changes),
+      primary(LogicalKeyboardKey.digit4): () =>
+          _openContextTab(ContextPanelTab.usage),
       SingleActivator(
         LogicalKeyboardKey.keyL,
         meta: isMac,
@@ -912,6 +926,9 @@ final class _AppShellState extends State<AppShell> {
                                             activeSession,
                                           ),
                                         ),
+                                        onOpenUsage: () => _openContextTab(
+                                          ContextPanelTab.usage,
+                                        ),
                                       ),
                               );
 
@@ -949,10 +966,14 @@ final class _AppShellState extends State<AppShell> {
                                 onSelectTab: (tab) =>
                                     setState(() => _contextPanelTab = tab),
                                 logBuffer: widget.logBuffer,
+                                agentRegistry: widget.agentRegistry,
                                 activeSession: activeSession,
                                 focusedReviewToolCallId:
                                     _focusedReviewToolCallId,
                                 onInspectDiff: _openDiffInReview,
+                                onOpenAllUsage: () => _openSettings(
+                                  initialTab: SettingsTab.usage,
+                                ),
                                 width: contextPanelWidth,
                                 isResizing: _draggingContextPanelWidth != null,
                                 elevatedOverlay: floatPanels,

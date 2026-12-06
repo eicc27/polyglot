@@ -65,6 +65,7 @@ final class ComposerBar extends StatefulWidget {
     this.availableCommands = const [],
     this.contextUsed = 0,
     this.contextSize = 0,
+    this.onOpenUsage,
     this.hasPendingPermission = false,
     this.initialAttachments = const [],
   });
@@ -112,6 +113,7 @@ final class ComposerBar extends StatefulWidget {
   final List<AvailableCommand> availableCommands;
   final int contextUsed;
   final int contextSize;
+  final VoidCallback? onOpenUsage;
   final bool hasPendingPermission;
   final List<ComposerAttachment> initialAttachments;
 
@@ -1831,26 +1833,31 @@ final class _ComposerBarState extends State<ComposerBar> {
     final pct = (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
     final usedText = _formatTokenCount(widget.contextUsed);
     final totalText = _formatTokenCount(widget.contextSize);
-    return Tooltip(
-      message: 'Context: $usedText / $totalText ($pct%)',
-      child: Padding(
-        padding: const EdgeInsets.only(right: 4),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            OrbitalContextRing(fraction: fraction, size: 13.5),
-            const SizedBox(width: 6),
-            Text(
-              usedText,
-              style: PolyglotTypography.monoBadge(
-                colors.textMuted,
-                size: 10.5,
-                weight: FontWeight.w400,
-              ),
+    final child = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          OrbitalContextRing(fraction: fraction, size: 13.5),
+          const SizedBox(width: 6),
+          Text(
+            usedText,
+            style: PolyglotTypography.monoBadge(
+              colors.textMuted,
+              size: 10.5,
+              weight: FontWeight.w400,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+    return _GhostInlineTrigger(
+      onTap: widget.onOpenUsage,
+      tooltip: widget.onOpenUsage != null
+          ? 'Context: $usedText / $totalText ($pct%) · Click to inspect Usage'
+          : 'Context: $usedText / $totalText ($pct%)',
+      padding: EdgeInsets.zero,
+      child: child,
     );
   }
 

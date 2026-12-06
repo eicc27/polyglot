@@ -28,6 +28,7 @@ abstract final class PolyglotIcons {
   static const IconData diff = Icons.difference_outlined;
   static const IconData plan = Icons.checklist_rounded;
   static const IconData changes = Icons.description_outlined;
+  static const IconData usage = Icons.data_usage_rounded;
   static const IconData openInNew = Icons.open_in_new_rounded;
   static const IconData folderOpen = Icons.folder_open_rounded;
   static const IconData edit = Icons.edit_outlined;

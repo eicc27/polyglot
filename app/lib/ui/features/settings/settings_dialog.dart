@@ -13,13 +13,14 @@ import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
 import 'custom_agent_dialog.dart';
 
 /// Top-level tabs inside the M3 Settings dialog.
-enum SettingsTab { appearance, agents, workspace }
+enum SettingsTab { appearance, agents, usage, workspace }
 
-/// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Workspace`).
+/// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Usage` | `Workspace`).
 ///
 /// - Zero nested card borders (tonal fill hierarchy with a single outer frame)
 /// - `Agents` tab manages built-in Antigravity & Codex (with symmetric tier
@@ -98,6 +99,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     );
     _workspaceFocusNode.addListener(_onFocusChanged);
     _ensureExecControllers();
+    if (_activeTab == SettingsTab.usage) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          widget.agentRegistry.refreshAllQuotas(
+            workingDirectory: widget.workingDirectory,
+          ),
+        );
+      });
+    }
   }
 
   void _ensureExecControllers() {
@@ -281,6 +292,19 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                         ),
                         const SizedBox(width: 6),
                         _TabButton(
+                          label: 'Usage',
+                          selected: _activeTab == SettingsTab.usage,
+                          onTap: () {
+                            setState(() => _activeTab = SettingsTab.usage);
+                            unawaited(
+                              widget.agentRegistry.refreshAllQuotas(
+                                workingDirectory: widget.workingDirectory,
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                        _TabButton(
                           label: 'Workspace',
                           selected: _activeTab == SettingsTab.workspace,
                           onTap: () =>
@@ -303,6 +327,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           settings,
                         ),
                         SettingsTab.agents => _buildAgentsTab(colors, settings),
+                        SettingsTab.usage => _buildUsageTab(colors),
                         SettingsTab.workspace => _buildWorkspaceTab(
                           colors,
                           settings,
@@ -561,6 +586,70 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             ),
           ],
         ),
+      ],
+    );
+  }
+
+  Widget _buildUsageTab(PolyglotColors colors) {
+    final adapters = widget.agentRegistry.adapters;
+    final refreshingAny = widget.agentRegistry.isRefreshingAnyQuota;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Text(
+              'SUBSCRIPTION LIMITS',
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 10.5,
+                weight: FontWeight.w600,
+              ).copyWith(letterSpacing: 0.7),
+            ),
+            const Spacer(),
+            _QuietActionChip(
+              label: refreshingAny ? 'Checking…' : 'Refresh all',
+              onTap: refreshingAny
+                  ? null
+                  : () => unawaited(
+                      widget.agentRegistry.refreshAllQuotas(
+                        force: true,
+                        workingDirectory: widget.workingDirectory,
+                      ),
+                    ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'Rolling 5-hour and weekly limits across connected providers, refreshed on demand.',
+          style: PolyglotTypography.uiLabel(
+            colors.textMuted,
+            size: 11.5,
+            weight: FontWeight.w400,
+          ).copyWith(height: 1.4),
+        ),
+        const SizedBox(height: 14),
+        for (var i = 0; i < adapters.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          ProviderQuotaCard(
+            adapter: adapters[i],
+            snapshot: widget.agentRegistry.quotaFor(adapters[i].id),
+            isLoading: widget.agentRegistry.isLoadingQuota(adapters[i].id),
+            tierLabel: widget.agentRegistry.tierLabelFor(adapters[i].id),
+            errorMessage: widget.agentRegistry.quotaErrorFor(adapters[i].id),
+            onRefresh: adapters[i].supportsSubscriptionQuota
+                ? () => unawaited(
+                    widget.agentRegistry.refreshQuota(
+                      adapters[i].id,
+                      force: true,
+                      workingDirectory: widget.workingDirectory,
+                    ),
+                  )
+                : null,
+          ),
+        ],
       ],
     );
   }

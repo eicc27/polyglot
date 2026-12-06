@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,7 @@ import '../infra/process_runner.dart';
 import 'agent_connection.dart';
 import 'agent_detector.dart';
 import 'agent_profile.dart';
+import 'agent_quota.dart';
 import 'composer_attachment.dart';
 
 /// Normalized configuration slots exposed across heterogeneous ACP agents.
@@ -207,6 +209,20 @@ abstract class AgentAdapter {
   /// Startup handshake timeout (npx-backed agents allow extra time for warm-up).
   Duration get connectTimeout => const Duration(seconds: 25);
 
+  /// Whether this provider supports querying account-level rolling rate-limit
+  /// windows (e.g., 5-hour and weekly subscription quotas).
+  bool get supportsSubscriptionQuota => false;
+
+  /// Fetches the live subscription quota snapshot for this provider, or `null`
+  /// if unsupported. Implementations should consume zero LLM tokens.
+  Future<AgentQuotaSnapshot?> fetchUsageQuota(
+    ProcessRunner runner, {
+    String? executableOverride,
+    String? workingDirectory,
+    String? tierLabel,
+    LogBuffer? logBuffer,
+  }) async => null;
+
   /// Extracts subscription/account tier label when advertised by this agent.
   String? extractTierLabel({
     InitializeResult? initResult,
@@ -331,6 +347,9 @@ final class AntigravityAgentAdapter extends AgentAdapter {
   const AntigravityAgentAdapter(super.profile);
 
   @override
+  bool get supportsSubscriptionQuota => true;
+
+  @override
   Future<AgentDetectionResult> detect(
     ProcessRunner runner, {
     String? executableOverride,
@@ -343,6 +362,51 @@ final class AntigravityAgentAdapter extends AgentAdapter {
       checkAuth: checkAuth,
     );
   }
+
+  @override
+  Future<AgentQuotaSnapshot?> fetchUsageQuota(
+    ProcessRunner runner, {
+    String? executableOverride,
+    String? workingDirectory,
+    String? tierLabel,
+    LogBuffer? logBuffer,
+  }) async {
+    final override = executableOverride?.trim();
+    final commandToFind = (override != null && override.isNotEmpty)
+        ? override
+        : profile.command;
+    final resolved = await runner.findExecutable(
+      commandToFind,
+      extraSearchPaths: profile.fallbackSearchPaths,
+    );
+    if (resolved == null) {
+      throw StateError('Antigravity CLI ("$commandToFind") was not found.');
+    }
+    final out = await runner.run(
+      resolved,
+      const ['usage', '--json'],
+      timeout: const Duration(seconds: 20),
+    );
+    final parsed = AgentQuotaSnapshot.parseAgyUsageJson(
+      out.stdout,
+      agentId: id,
+      tierLabel: tierLabel,
+    );
+    if (parsed != null) return parsed;
+
+    final combined = '${out.stderr}\n${out.stdout}'.toLowerCase();
+    if (combined.contains('auth') ||
+        combined.contains('login') ||
+        combined.contains('sign in') ||
+        combined.contains('unauthorized')) {
+      throw StateError('Sign in to Antigravity to view subscription limits.');
+    }
+    throw StateError(
+      out.succeeded
+          ? 'Antigravity did not return quota windows.'
+          : 'Failed to read Antigravity usage (exit ${out.exitCode}).',
+    );
+  }
 }
 
 /// Built-in adapter for OpenAI Codex (`@agentclientprotocol/codex-acp`).
@@ -353,6 +417,82 @@ final class CodexAgentAdapter extends AgentAdapter {
 
   @override
   Duration get connectTimeout => const Duration(seconds: 40);
+
+  @override
+  bool get supportsSubscriptionQuota => true;
+
+  @override
+  Future<AgentQuotaSnapshot?> fetchUsageQuota(
+    ProcessRunner runner, {
+    String? executableOverride,
+    String? workingDirectory,
+    String? tierLabel,
+    LogBuffer? logBuffer,
+  }) async {
+    // Always run the zero-token `/status` query inside an isolated scratch dir
+    // (or caller-provided dir) so it works cleanly in folderless sessions too.
+    String effectiveDir;
+    final trimmedDir = workingDirectory?.trim();
+    if (trimmedDir != null &&
+        trimmedDir.isNotEmpty &&
+        await Directory(trimmedDir).exists()) {
+      effectiveDir = trimmedDir;
+    } else {
+      final scratch = AppPaths.resolve(
+        environment: environment,
+      ).scratchWorkspaceDirPath;
+      await Directory(scratch).create(recursive: true);
+      effectiveDir = scratch;
+    }
+
+    AgentConnection? conn;
+    StreamSubscription<SessionUpdateEvent>? sub;
+    try {
+      conn = await connect(
+        runner,
+        workingDirectory: effectiveDir,
+        executableOverride: executableOverride,
+        logBuffer: logBuffer,
+      );
+      final buffer = StringBuffer();
+      sub = conn.client.updates.listen((event) {
+        final update = event.update;
+        if (update is AgentMessageChunkUpdate) {
+          final content = update.content;
+          if (content is TextContent) {
+            buffer.write(content.text);
+          }
+        }
+      });
+
+      final session = await conn.client
+          .newSession(cwd: effectiveDir)
+          .timeout(const Duration(seconds: 25));
+
+      await conn.client
+          .prompt(
+            sessionId: session.sessionId,
+            prompt: const [TextContent('/status')],
+          )
+          .timeout(const Duration(seconds: 25));
+
+      final reply = buffer.toString().trim();
+      final parsed = AgentQuotaSnapshot.parseCodexStatusMarkdown(
+        reply,
+        agentId: id,
+        fallbackTierLabel: tierLabel,
+      );
+      if (parsed != null) return parsed;
+      throw StateError(
+        reply.isEmpty
+            ? 'Codex did not return quota limits.'
+            : 'Quota limits are unavailable for this Codex account (e.g., API key billing).',
+      );
+    } finally {
+      await sub?.cancel();
+      await conn?.disconnect();
+    }
+  }
 
   @override
   Future<AgentDetectionResult> detect(
