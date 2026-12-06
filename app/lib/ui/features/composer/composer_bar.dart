@@ -18,7 +18,10 @@ import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../preview/image_lightbox_dialog.dart';
+import '../transcript/markdown_view.dart';
 import 'composer_overlays.dart';
+import 'markdown_text_controller.dart';
 
 /// Aerospace Composer supporting Hero (empty state) and Docked (active
 /// transcript) presentations with:
@@ -139,6 +142,9 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   // Active `/goal` autonomous mode pill (prevents bare `/goal` submission).
   bool _goalMode = false;
+
+  // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
+  bool _markdownPreviewMode = false;
 
   // Floating `@` workspace context picker state
   String? _activeMentionQuery;
@@ -349,6 +355,30 @@ final class _ComposerBarState extends State<ComposerBar> {
     widget.focusNode.requestFocus();
   }
 
+  void _openAttachmentPreview(ComposerAttachment att) {
+    if (att.kind == ComposerAttachmentKind.image) {
+      final images = _attachments
+          .where((a) => a.kind == ComposerAttachmentKind.image)
+          .toList(growable: false);
+      final initial = images.indexWhere((a) => a.id == att.id);
+      unawaited(
+        ImageLightboxDialog.show(
+          context,
+          items: [
+            for (final img in images)
+              LightboxImageItem(
+                displayName: img.displayName,
+                path: img.path,
+                bytes: img.bytes,
+              ),
+          ],
+          initialIndex: initial < 0 ? 0 : initial,
+          workspacePath: widget.workspacePath,
+        ),
+      );
+    }
+  }
+
   void _removeAttachment(String id) {
     setState(() => _attachments.removeWhere((a) => a.id == id));
   }
@@ -405,6 +435,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     widget.controller.clear();
     setState(() {
       _goalMode = false;
+      _markdownPreviewMode = false;
       _attachments.clear();
       _filteredSlashCommands = const [];
       _clearMentionState();
@@ -481,6 +512,30 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     if (!isKeyDown) return KeyEventResult.ignored;
 
+    // Desktop Markdown formatting shortcuts (Ctrl/Cmd+B/I/E, Ctrl/Cmd+Shift+K)
+    final primaryDown = Platform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    if (primaryDown && !HardwareKeyboard.instance.isAltPressed) {
+      final shift = HardwareKeyboard.instance.isShiftPressed;
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyB) {
+        MarkdownInputActions.wrapSelection(widget.controller, '**', '**');
+        return KeyEventResult.handled;
+      }
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyI) {
+        MarkdownInputActions.wrapSelection(widget.controller, '*', '*');
+        return KeyEventResult.handled;
+      }
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyE) {
+        MarkdownInputActions.wrapSelection(widget.controller, '`', '`');
+        return KeyEventResult.handled;
+      }
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyK) {
+        unawaited(MarkdownInputActions.insertLink(widget.controller));
+        return KeyEventResult.handled;
+      }
+    }
+
     // Exit Goal mode cleanly on Backspace or Esc when the input is empty.
     if (_goalMode &&
         widget.controller.text.isEmpty &&
@@ -507,6 +562,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
 
     if (HardwareKeyboard.instance.isShiftPressed) {
+      if (MarkdownInputActions.handleSmartNewline(widget.controller)) {
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
 
@@ -1614,10 +1672,14 @@ final class _ComposerBarState extends State<ComposerBar> {
               if (_attachments.isNotEmpty)
                 ComposerAttachmentStrip(
                   attachments: _attachments,
+                  onTapAttachment: _openAttachmentPreview,
                   onRemove: _removeAttachment,
                 ),
               if (widget.heroMode) ...[
-                _buildTextField(colors, minLines: 2, maxLines: 7),
+                if (_markdownPreviewMode)
+                  _buildMarkdownDraftPreview(colors, minHeight: 54, maxHeight: 180)
+                else
+                  _buildTextField(colors, minLines: 2, maxLines: 7),
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1641,6 +1703,13 @@ final class _ComposerBarState extends State<ComposerBar> {
                         ],
                       ),
                     ),
+                    if (_markdownPreviewMode ||
+                        MarkdownInputActions.containsMarkdownSyntax(
+                          widget.controller.text,
+                        )) ...[
+                      const SizedBox(width: 8),
+                      _buildMarkdownPreviewToggle(colors),
+                    ],
                     const SizedBox(width: 8),
                     _buildHeroWorkspaceChip(colors),
                     const SizedBox(width: 8),
@@ -1654,11 +1723,17 @@ final class _ComposerBarState extends State<ComposerBar> {
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: _buildTextField(
-                          colors,
-                          minLines: 1,
-                          maxLines: 6,
-                        ),
+                        child: _markdownPreviewMode
+                            ? _buildMarkdownDraftPreview(
+                                colors,
+                                minHeight: 28,
+                                maxHeight: 160,
+                              )
+                            : _buildTextField(
+                                colors,
+                                minLines: 1,
+                                maxLines: 6,
+                              ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1688,6 +1763,13 @@ final class _ComposerBarState extends State<ComposerBar> {
                         ],
                       ),
                     ),
+                    if (_markdownPreviewMode ||
+                        MarkdownInputActions.containsMarkdownSyntax(
+                          widget.controller.text,
+                        )) ...[
+                      const SizedBox(width: 8),
+                      _buildMarkdownPreviewToggle(colors),
+                    ],
                     if (widget.contextSize > 0) ...[
                       const SizedBox(width: 10),
                       _buildContextRingMeter(colors),
@@ -1761,6 +1843,78 @@ final class _ComposerBarState extends State<ComposerBar> {
           size: widget.heroMode ? 15 : 13.5,
         ),
       ),
+    ),
+  );
+
+  Widget _buildMarkdownPreviewToggle(PolyglotColors colors) => Tooltip(
+    message: _markdownPreviewMode
+        ? 'Return to Markdown editor'
+        : 'Preview formatted Markdown (LaTeX, Mermaid, code)',
+    child: MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          setState(() => _markdownPreviewMode = !_markdownPreviewMode);
+          if (!_markdownPreviewMode) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) widget.focusNode.requestFocus();
+            });
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: _markdownPreviewMode
+                ? colors.bgAccentSubtle
+                : colors.bgHover.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _markdownPreviewMode ? PolyglotIcons.edit : PolyglotIcons.read,
+                size: 12,
+                color: _markdownPreviewMode
+                    ? colors.accentPrimary
+                    : colors.textSecondary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                _markdownPreviewMode ? 'Write' : 'Preview',
+                style: PolyglotTypography.uiLabel(
+                  _markdownPreviewMode
+                      ? colors.accentPrimary
+                      : colors.textSecondary,
+                  size: 11,
+                  weight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildMarkdownDraftPreview(
+    PolyglotColors colors, {
+    required double minHeight,
+    required double maxHeight,
+  }) => ConstrainedBox(
+    constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
+    child: SingleChildScrollView(
+      child: widget.controller.text.trim().isEmpty
+          ? Text(
+              'Nothing to preview yet.',
+              style: PolyglotTypography.body(colors.textMuted, size: 13.5),
+            )
+          : PolyglotMarkdownView(
+              data: widget.controller.text,
+              workspacePath: widget.workspacePath,
+              selectable: false,
+            ),
     ),
   );
 

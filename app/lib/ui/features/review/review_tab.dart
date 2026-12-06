@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
+import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -16,11 +17,13 @@ final class ReviewTab extends StatefulWidget {
     required this.diffs,
     required this.workspacePath,
     this.focusedToolCallId,
+    this.settings,
   });
 
   final List<SessionDiffEntry> diffs;
   final String? workspacePath;
   final String? focusedToolCallId;
+  final AppSettings? settings;
 
   @override
   State<ReviewTab> createState() => _ReviewTabState();
@@ -184,12 +187,14 @@ final class _ReviewTabState extends State<ReviewTab> {
                   ),
                   PolyglotIconButton(
                     icon: PolyglotIcons.openInNew,
-                    tooltip: 'Open in editor',
+                    tooltip:
+                        'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
                     size: 13.5,
                     padding: const EdgeInsets.all(4),
-                    onPressed: () => DesktopWindow.openInDefaultApp(
+                    onPressed: () => DesktopWindow.openInExternalEditor(
                       current.path,
                       workspacePath: widget.workspacePath,
+                      settings: widget.settings,
                     ),
                   ),
                 ],

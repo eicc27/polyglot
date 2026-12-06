@@ -85,6 +85,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   late SettingsTab _activeTab;
   late final TextEditingController _workspaceController;
   final FocusNode _workspaceFocusNode = FocusNode();
+  late final TextEditingController _customEditorController;
+  final FocusNode _customEditorFocusNode = FocusNode();
 
   final Map<String, TextEditingController> _execControllers = {};
   final Map<String, FocusNode> _execFocusNodes = {};
@@ -98,6 +100,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       text: s.defaultWorkspace ?? '',
     );
     _workspaceFocusNode.addListener(_onFocusChanged);
+    _customEditorController = TextEditingController(
+      text: s.externalEditorCustomCommand ?? '',
+    );
+    _customEditorFocusNode.addListener(_onFocusChanged);
     _ensureExecControllers();
     if (_activeTab == SettingsTab.usage) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -135,6 +141,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ..removeListener(_onFocusChanged)
       ..dispose();
     _workspaceController.dispose();
+    _customEditorFocusNode
+      ..removeListener(_onFocusChanged)
+      ..dispose();
+    _customEditorController.dispose();
     for (final focus in _execFocusNodes.values) {
       focus
         ..removeListener(_onFocusChanged)
@@ -681,6 +691,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
         ),
         const SizedBox(height: 22),
+        _buildPreviewAndEditorSection(colors, settings),
+        const SizedBox(height: 22),
         Text(
           'EXECUTABLE OVERRIDES',
           style: PolyglotTypography.uiLabel(
@@ -695,6 +707,340 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           _buildAgentExecOverride(colors, builtIns[i]),
         ],
       ],
+    );
+  }
+
+  Widget _buildPreviewAndEditorSection(
+    PolyglotColors colors,
+    AppSettings settings,
+  ) {
+    final preset = settings.externalEditorPreset;
+    final commandPreview = settings.effectiveExternalEditorCommand;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'FILE PREVIEWS & EXTERNAL EDITOR',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 10.5,
+              weight: FontWeight.w600,
+            ).copyWith(letterSpacing: 0.7),
+          ),
+          const SizedBox(height: 14),
+          // 1. Open clickable file:// links in
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Open clickable file:// links in',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Code, Markdown, and SVG open side-by-side; images open in Lightbox',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _SettingsSegmented(
+                leftLabel: 'Built-in Preview',
+                rightLabel: 'External Editor',
+                leftSelected: settings.openFileLinksInPreview,
+                onSelectLeft: () => unawaited(
+                  widget.settingsService.setOpenFileLinksInPreview(true),
+                ),
+                onSelectRight: () => unawaited(
+                  widget.settingsService.setOpenFileLinksInPreview(false),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // 2. Default Markdown view
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Default Markdown view',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Switch between Markdown, Code & Diff, or Image plugins anytime in Preview',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _SettingsSegmented(
+                leftLabel: 'Rendered',
+                rightLabel: 'Code & Diff',
+                leftSelected:
+                    settings.defaultMarkdownPreviewPluginId != 'code-editor',
+                onSelectLeft: () => unawaited(
+                  widget.settingsService.setDefaultMarkdownPreviewPluginId(
+                    'markdown',
+                  ),
+                ),
+                onSelectRight: () => unawaited(
+                  widget.settingsService.setDefaultMarkdownPreviewPluginId(
+                    'code-editor',
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // 3. External editor dropdown (crisp centered stroke SVG chevron!)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'External editor',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      "Used by the 'Open in ${settings.externalEditorLabel}' button in Preview, Review, and Changes",
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              PopupMenuButton<ExternalEditorPreset>(
+                tooltip: 'Choose external editor preset',
+                initialValue: preset,
+                color: colors.bgElevated,
+                onSelected: (selected) => unawaited(
+                  widget.settingsService.setExternalEditorPreset(selected),
+                ),
+                itemBuilder: (_) => [
+                  for (final item in ExternalEditorPreset.values)
+                    PopupMenuItem<ExternalEditorPreset>(
+                      value: item,
+                      height: 34,
+                      child: Row(
+                        children: [
+                          Text(
+                            item.label,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12.5,
+                            ),
+                          ),
+                          if (item == preset) ...[
+                            const Spacer(),
+                            Icon(
+                              PolyglotIcons.check,
+                              size: 13,
+                              color: colors.accentPrimary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.bgCanvas,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(
+                      color: colors.borderSubtle.withValues(alpha: 0.75),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Text(
+                        preset.label,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        PolyglotIcons.chevronDown,
+                        size: 13.5,
+                        color: colors.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Command template bar (optically aligned)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.bgCanvas,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  'COMMAND',
+                  style: PolyglotTypography.monoBadge(
+                    colors.textMuted,
+                    size: 10,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: preset == ExternalEditorPreset.custom
+                      ? TextField(
+                          controller: _customEditorController,
+                          focusNode: _customEditorFocusNode,
+                          onSubmitted: (v) => unawaited(
+                            widget.settingsService
+                                .setExternalEditorCustomCommand(v),
+                          ),
+                          onTapOutside: (_) {
+                            _customEditorFocusNode.unfocus();
+                            unawaited(
+                              widget.settingsService
+                                  .setExternalEditorCustomCommand(
+                                    _customEditorController.text,
+                                  ),
+                            );
+                          },
+                          style: PolyglotTypography.mono(
+                            colors.textPrimary,
+                            size: 11.5,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            contentPadding: EdgeInsets.zero,
+                            hintText: 'code --goto "{file}:{line}"',
+                            hintStyle: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 11.5,
+                            ),
+                          ),
+                        )
+                      : Text(
+                          commandPreview.isNotEmpty
+                              ? commandPreview
+                              : 'Uses operating system default app',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.mono(
+                            commandPreview.isNotEmpty
+                                ? colors.textPrimary
+                                : colors.textMuted,
+                            size: 11.5,
+                          ),
+                        ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Presets: VS Code · Cursor · Zed · System',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 10.5,
+                    weight: FontWeight.w400,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          // 4. Image attachment thumbnails & lightbox toggle
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Image attachment thumbnails & lightbox',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Show compact thumbnails in composer/transcript and open images in centered lightbox',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Switch(
+                value: settings.showImageThumbnails,
+                activeThumbColor: Colors.white,
+                activeTrackColor: colors.accentPrimary,
+                onChanged: (v) => unawaited(
+                  widget.settingsService.setShowImageThumbnails(v),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1482,6 +1828,69 @@ final class _SegmentedChoice<T> extends StatelessWidget {
                       weight: value == itemValue
                           ? FontWeight.w500
                           : FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _SettingsSegmented extends StatelessWidget {
+  const _SettingsSegmented({
+    required this.leftLabel,
+    required this.rightLabel,
+    required this.leftSelected,
+    required this.onSelectLeft,
+    required this.onSelectRight,
+  });
+
+  final String leftLabel;
+  final String rightLabel;
+  final bool leftSelected;
+  final VoidCallback onSelectLeft;
+  final VoidCallback onSelectRight;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: colors.bgCanvas,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (label, selected, onTap) in [
+            (leftLabel, leftSelected, onSelectLeft),
+            (rightLabel, !leftSelected, onSelectRight),
+          ])
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onTap,
+                child: AnimatedContainer(
+                  duration: PolyglotMotion.fast(context),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected ? colors.bgElevated : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    label,
+                    style: PolyglotTypography.uiLabel(
+                      selected ? colors.textPrimary : colors.textSecondary,
+                      size: 11.5,
+                      weight: selected ? FontWeight.w500 : FontWeight.w400,
                     ),
                   ),
                 ),

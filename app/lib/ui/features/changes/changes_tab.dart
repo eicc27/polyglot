@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
+import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -16,11 +17,15 @@ final class ChangesTab extends StatelessWidget {
     required this.changes,
     required this.workspacePath,
     required this.onInspectDiff,
+    this.onPreviewFile,
+    this.settings,
   });
 
   final List<SessionFileChange> changes;
   final String? workspacePath;
   final ValueChanged<String> onInspectDiff;
+  final ValueChanged<String>? onPreviewFile;
+  final AppSettings? settings;
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +69,9 @@ final class ChangesTab extends StatelessWidget {
       itemBuilder: (context, index) => _FileChangeRow(
         change: changes[index],
         workspacePath: workspacePath,
+        settings: settings,
         onInspectDiff: onInspectDiff,
+        onPreviewFile: onPreviewFile,
       ),
     );
   }
@@ -75,11 +82,15 @@ final class _FileChangeRow extends StatefulWidget {
     required this.change,
     required this.workspacePath,
     required this.onInspectDiff,
+    this.onPreviewFile,
+    this.settings,
   });
 
   final SessionFileChange change;
   final String? workspacePath;
   final ValueChanged<String> onInspectDiff;
+  final ValueChanged<String>? onPreviewFile;
+  final AppSettings? settings;
 
   @override
   State<_FileChangeRow> createState() => _FileChangeRowState();
@@ -95,16 +106,19 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
     final dir = p.posix.dirname(change.displayPath);
     final showDir = dir.isNotEmpty && dir != '.';
     final canOpenDiff = change.hasDiff && change.latestToolCallId != null;
+    final canTap = canOpenDiff || widget.onPreviewFile != null;
 
     return MouseRegion(
-      cursor: canOpenDiff ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      cursor: canTap ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: canOpenDiff
             ? () => widget.onInspectDiff(change.latestToolCallId!)
-            : null,
+            : (widget.onPreviewFile != null
+                  ? () => widget.onPreviewFile!(change.path)
+                  : null),
         child: AnimatedContainer(
           duration: PolyglotMotion.fast(context),
           curve: PolyglotMotion.easeOut,
@@ -182,6 +196,14 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (widget.onPreviewFile != null)
+                      PolyglotIconButton(
+                        icon: PolyglotIcons.file,
+                        tooltip: 'Open in built-in Preview',
+                        size: 13.5,
+                        padding: const EdgeInsets.all(4),
+                        onPressed: () => widget.onPreviewFile!(change.path),
+                      ),
                     PolyglotIconButton(
                       icon: PolyglotIcons.folderOpen,
                       tooltip: 'Reveal in folder',
@@ -194,12 +216,14 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
                     ),
                     PolyglotIconButton(
                       icon: PolyglotIcons.openInNew,
-                      tooltip: 'Open in editor',
+                      tooltip:
+                          'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
                       size: 13.5,
                       padding: const EdgeInsets.all(4),
-                      onPressed: () => DesktopWindow.openInDefaultApp(
+                      onPressed: () => DesktopWindow.openInExternalEditor(
                         change.path,
                         workspacePath: widget.workspacePath,
+                        settings: widget.settings,
                       ),
                     ),
                   ],

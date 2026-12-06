@@ -13,6 +13,7 @@ import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
 import '../../infra/desktop_notifier.dart';
 import '../../infra/desktop_window.dart';
+import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
@@ -21,8 +22,11 @@ import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
+import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
+import '../features/preview/image_lightbox_dialog.dart';
+import '../features/preview/preview_plugin.dart';
 import '../features/review/fork_review_dialog.dart';
 import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
@@ -63,7 +67,8 @@ final class _AppShellState extends State<AppShell> {
   static const double _dockSinglePanelMinWidth = 920;
   static const double _dockBothPanelsMinWidth = 1080;
 
-  final TextEditingController _composerController = TextEditingController();
+  final TextEditingController _composerController =
+      MarkdownTextEditingController();
   final FocusNode _composerFocusNode = FocusNode();
 
   ListenerId? _windowListenerId;
@@ -77,6 +82,7 @@ final class _AppShellState extends State<AppShell> {
   double? _draggingContextPanelWidth;
   ContextPanelTab _contextPanelTab = ContextPanelTab.plan;
   String? _focusedReviewToolCallId;
+  FilePreviewRequest? _activePreviewRequest;
   bool _paletteOpen = false;
 
   // Draft selections for the Empty State hero composer
@@ -211,6 +217,12 @@ final class _AppShellState extends State<AppShell> {
         title: 'Open Changes tab',
         category: 'View',
         execute: () => _openContextTab(ContextPanelTab.changes),
+      ),
+      AppCommand(
+        id: 'view.open_preview',
+        title: 'Open File Preview tab',
+        category: 'View',
+        execute: () => _openContextTab(ContextPanelTab.preview),
       ),
       AppCommand(
         id: 'view.open_usage',
@@ -411,6 +423,98 @@ final class _AppShellState extends State<AppShell> {
     ContextPanelTab.review,
     focusReviewToolCallId: toolCallId,
   );
+
+  void _openFileLink(FileLinkTarget target) {
+    final settings = widget.settingsService.settings;
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    final desc = FilePreviewDescriptor.fromPath(target.path);
+
+    if (desc.isImage && !desc.isSvg && settings.showImageThumbnails) {
+      unawaited(
+        ImageLightboxDialog.show(
+          context,
+          items: [
+            LightboxImageItem(
+              displayName: desc.displayName,
+              path: target.path,
+            ),
+          ],
+          workspacePath: ws,
+          settings: settings,
+        ),
+      );
+      return;
+    }
+
+    if (!settings.openFileLinksInPreview) {
+      unawaited(
+        DesktopWindow.openInExternalEditor(
+          target.path,
+          workspacePath: ws,
+          line: target.startLine,
+          settings: settings,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _activePreviewRequest = FilePreviewRequest(
+        path: target.path,
+        workspacePath: ws,
+        startLine: target.startLine,
+        endLine: target.endLine,
+      );
+      _contextPanelTab = ContextPanelTab.preview;
+      _contextPanelOpen = true;
+      if (_lastShellWidth < _dockBothPanelsMinWidth) {
+        _sidebarOpen = false;
+      }
+    });
+  }
+
+  void _openImageLightboxItems(
+    List<LightboxImageItem> items, {
+    int initialIndex = 0,
+  }) {
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    unawaited(
+      ImageLightboxDialog.show(
+        context,
+        items: items,
+        initialIndex: initialIndex,
+        workspacePath: ws,
+        settings: widget.settingsService.settings,
+      ),
+    );
+  }
+
+  void _openSingleImageLightbox(
+    String pathOrUrl, {
+    Uint8List? bytes,
+    String? displayName,
+  }) {
+    final isRemote =
+        pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://');
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    _openImageLightboxItems([
+      LightboxImageItem(
+        displayName:
+            displayName ?? pathOrUrl.split(RegExp(r'[/\\]')).last,
+        path: isRemote
+            ? null
+            : DesktopWindow.resolveLocalPath(pathOrUrl, workspacePath: ws),
+        url: isRemote ? pathOrUrl : null,
+        bytes: bytes,
+      ),
+    ]);
+  }
 
   void _handlePermissionNotification(PermissionRequest request) {
     if (_isWindowFocused) return;
@@ -691,6 +795,8 @@ final class _AppShellState extends State<AppShell> {
           _openContextTab(ContextPanelTab.changes),
       primary(LogicalKeyboardKey.digit4): () =>
           _openContextTab(ContextPanelTab.usage),
+      primary(LogicalKeyboardKey.digit5): () =>
+          _openContextTab(ContextPanelTab.preview),
       SingleActivator(
         LogicalKeyboardKey.keyL,
         meta: isMac,
@@ -929,6 +1035,11 @@ final class _AppShellState extends State<AppShell> {
                                         onOpenUsage: () => _openContextTab(
                                           ContextPanelTab.usage,
                                         ),
+                                        onOpenFileLink: _openFileLink,
+                                        onOpenImageLightbox:
+                                            _openImageLightboxItems,
+                                        showImageThumbnails:
+                                            settings.showImageThumbnails,
                                       ),
                               );
 
@@ -971,6 +1082,10 @@ final class _AppShellState extends State<AppShell> {
                                 focusedReviewToolCallId:
                                     _focusedReviewToolCallId,
                                 onInspectDiff: _openDiffInReview,
+                                previewRequest: _activePreviewRequest,
+                                onOpenFileLink: _openFileLink,
+                                onOpenImageLightbox: _openSingleImageLightbox,
+                                settings: settings,
                                 onOpenAllUsage: () => _openSettings(
                                   initialTab: SettingsTab.usage,
                                 ),

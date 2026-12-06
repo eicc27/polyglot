@@ -22,11 +22,13 @@ final class ToolCallRow extends StatefulWidget {
     required this.entry,
     required this.workspacePath,
     this.onOpenDiffInReview,
+    this.onPreviewFile,
   });
 
   final ToolCallEntry entry;
   final String workspacePath;
   final ValueChanged<String>? onOpenDiffInReview;
+  final ValueChanged<String>? onPreviewFile;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -166,6 +168,26 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         ),
                       ),
                   ],
+                  if (primaryFilePath != null &&
+                      widget.onPreviewFile != null) ...[
+                    const SizedBox(width: 8),
+                    PolyglotChip(
+                      onTap: () => widget.onPreviewFile!(primaryFilePath),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      borderRadius: 5,
+                      backgroundColor: colors.bgAccentSubtle,
+                      child: Text(
+                        'Preview',
+                        style: PolyglotTypography.uiLabel(
+                          colors.accentPrimary,
+                          size: 10.5,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (_expanded &&
                       entry.diffs.isNotEmpty &&
                       widget.onOpenDiffInReview != null) ...[
@@ -262,10 +284,16 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    onTap: () => DesktopWindow.openInDefaultApp(
-                      path,
-                      workspacePath: widget.workspacePath,
-                    ),
+                    onTap: () {
+                      if (widget.onPreviewFile != null) {
+                        widget.onPreviewFile!(path);
+                      } else {
+                        DesktopWindow.openInDefaultApp(
+                          path,
+                          workspacePath: widget.workspacePath,
+                        );
+                      }
+                    },
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../infra/desktop_window.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
@@ -20,6 +21,7 @@ import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
+import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
@@ -46,6 +48,9 @@ final class TranscriptView extends StatefulWidget {
     this.onToggleCollaborationPlan,
     this.onAuthenticateAgent,
     this.onOpenUsage,
+    this.onOpenFileLink,
+    this.onOpenImageLightbox,
+    this.showImageThumbnails = true,
   });
 
   final SessionController controller;
@@ -66,6 +71,10 @@ final class TranscriptView extends StatefulWidget {
   final ValueChanged<bool>? onToggleCollaborationPlan;
   final VoidCallback? onAuthenticateAgent;
   final VoidCallback? onOpenUsage;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final void Function(List<LightboxImageItem> items, {int initialIndex})?
+  onOpenImageLightbox;
+  final bool showImageThumbnails;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -412,7 +421,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
     TranscriptEntry entry,
     String workspacePath,
   ) => switch (entry) {
-    final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
+    final UserPromptEntry prompt => _UserPromptCard(
+      entry: prompt,
+      workspacePath: workspacePath,
+      showImageThumbnails: widget.showImageThumbnails,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImageLightbox: widget.onOpenImageLightbox,
+    ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
     ),
@@ -424,12 +439,23 @@ final class _TranscriptViewState extends State<TranscriptView> {
       entries,
       index,
       message,
+      workspacePath,
     ),
     final ToolCallEntry tool => ToolCallRow(
       key: ValueKey<String>(tool.id),
       entry: tool,
       workspacePath: workspacePath,
       onOpenDiffInReview: widget.onOpenDiffInReview,
+      onPreviewFile: widget.onOpenFileLink != null
+          ? (path) => widget.onOpenFileLink!(
+              FileLinkTarget(
+                path: DesktopWindow.resolveLocalPath(
+                  path,
+                  workspacePath: workspacePath,
+                ),
+              ),
+            )
+          : null,
     ),
   };
 
@@ -439,6 +465,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     List<TranscriptEntry> entries,
     int index,
     AssistantMessageEntry message,
+    String workspacePath,
   ) {
     String? prevAgentId;
     String? prevModelId;
@@ -482,6 +509,27 @@ final class _TranscriptViewState extends State<TranscriptView> {
       key: ValueKey<String>(message.id),
       data: message.text,
       isStreaming: message.isStreaming,
+      workspacePath: workspacePath,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImage: (urlOrPath) {
+        final isRemote =
+            urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://');
+        widget.onOpenImageLightbox?.call(
+          [
+            LightboxImageItem(
+              displayName: urlOrPath.split(RegExp(r'[/\\]')).last,
+              path: isRemote
+                  ? null
+                  : DesktopWindow.resolveLocalPath(
+                      urlOrPath,
+                      workspacePath: workspacePath,
+                    ),
+              url: isRemote ? urlOrPath : null,
+            ),
+          ],
+          initialIndex: 0,
+        );
+      },
     );
     final body = goalOutcome == null
         ? md
@@ -627,9 +675,145 @@ final class _EntryRevealState extends State<_EntryReveal>
 }
 
 final class _UserPromptCard extends StatelessWidget {
-  const _UserPromptCard({required this.entry});
+  const _UserPromptCard({
+    required this.entry,
+    required this.workspacePath,
+    this.showImageThumbnails = true,
+    this.onOpenFileLink,
+    this.onOpenImageLightbox,
+  });
 
   final UserPromptEntry entry;
+  final String workspacePath;
+  final bool showImageThumbnails;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final void Function(List<LightboxImageItem> items, {int initialIndex})?
+  onOpenImageLightbox;
+
+  void _openImageGallery(PromptAttachmentSummary tapped) {
+    final images = entry.attachments
+        .where((a) => a.kind == ComposerAttachmentKind.image)
+        .toList(growable: false);
+    if (images.isEmpty) return;
+    final initial = images.indexWhere(
+      (a) => a.path == tapped.path && a.displayName == tapped.displayName,
+    );
+    onOpenImageLightbox?.call(
+      [
+        for (final img in images)
+          LightboxImageItem(
+            displayName: img.displayName,
+            path: img.path != null
+                ? DesktopWindow.resolveLocalPath(
+                    img.path!,
+                    workspacePath: workspacePath,
+                  )
+                : null,
+          ),
+      ],
+      initialIndex: initial < 0 ? 0 : initial,
+    );
+  }
+
+  Widget _buildAttachmentChip(
+    BuildContext context,
+    PolyglotColors colors,
+    PromptAttachmentSummary att,
+  ) {
+    final isImage = att.kind == ComposerAttachmentKind.image;
+    final canOpenFile =
+        att.kind == ComposerAttachmentKind.file &&
+        att.path != null &&
+        onOpenFileLink != null;
+    final canOpenImage = isImage && onOpenImageLightbox != null;
+    final clickable = canOpenFile || canOpenImage;
+
+    Widget? thumb;
+    if (isImage && showImageThumbnails && att.path != null) {
+      final resolved = DesktopWindow.resolveLocalPath(
+        att.path!,
+        workspacePath: workspacePath,
+      );
+      if (File(resolved).existsSync()) {
+        thumb = Image.file(
+          File(resolved),
+          width: 24,
+          height: 24,
+          fit: BoxFit.cover,
+        );
+      }
+    }
+
+    return MouseRegion(
+      cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        onTap: canOpenImage
+            ? () => _openImageGallery(att)
+            : (canOpenFile
+                  ? () => onOpenFileLink!(
+                      FileLinkTarget(
+                        path: DesktopWindow.resolveLocalPath(
+                          att.path!,
+                          workspacePath: workspacePath,
+                        ),
+                      ),
+                    )
+                  : null),
+        child: Container(
+          height: thumb != null ? 30 : 24,
+          padding: EdgeInsets.only(
+            left: thumb != null ? 4 : 7,
+            right: 8,
+          ),
+          decoration: BoxDecoration(
+            color: colors.bgCanvas,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (thumb != null)
+                ClipRRect(borderRadius: BorderRadius.circular(4), child: thumb)
+              else if (att.kind == ComposerAttachmentKind.folder)
+                const PolyglotFolderIcon(size: 12.5)
+              else if (att.kind == ComposerAttachmentKind.file)
+                PolyglotFileIcon(
+                  filePath: att.path ?? att.displayName,
+                  size: 12.5,
+                )
+              else
+                Icon(
+                  Icons.image_outlined,
+                  size: 12.5,
+                  color: colors.textMuted,
+                ),
+              const SizedBox(width: 6),
+              Text(
+                att.displayName,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11,
+                ),
+              ),
+              if (canOpenImage && thumb != null) ...[
+                const SizedBox(width: 6),
+                Text(
+                  'Lightbox',
+                  style: PolyglotTypography.mono(
+                    colors.textMuted,
+                    size: 9.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -663,40 +847,7 @@ final class _UserPromptCard extends StatelessWidget {
                       runSpacing: 6,
                       children: [
                         for (final att in entry.attachments)
-                          Container(
-                            height: 24,
-                            padding: const EdgeInsets.symmetric(horizontal: 7),
-                            decoration: BoxDecoration(
-                              color: colors.bgCanvas,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (att.kind == ComposerAttachmentKind.folder)
-                                  const PolyglotFolderIcon(size: 12.5)
-                                else if (att.kind == ComposerAttachmentKind.file)
-                                  PolyglotFileIcon(
-                                    filePath: att.path ?? att.displayName,
-                                    size: 12.5,
-                                  )
-                                else
-                                  Icon(
-                                    Icons.image_outlined,
-                                    size: 12.5,
-                                    color: colors.textMuted,
-                                  ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  att.displayName,
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textSecondary,
-                                    size: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                          _buildAttachmentChip(context, colors, att),
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -733,14 +884,16 @@ final class _UserPromptCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    SelectableText(
-                      goalTask.isNotEmpty ? goalTask : '/goal',
-                      style: PolyglotTypography.body(colors.textPrimary),
+                    PolyglotMarkdownView(
+                      data: goalTask.isNotEmpty ? goalTask : '/goal',
+                      workspacePath: workspacePath,
+                      onOpenFileLink: onOpenFileLink,
                     ),
                   ] else
-                    SelectableText(
-                      entry.text,
-                      style: PolyglotTypography.body(colors.textPrimary),
+                    PolyglotMarkdownView(
+                      data: entry.text,
+                      workspacePath: workspacePath,
+                      onOpenFileLink: onOpenFileLink,
                     ),
                 ],
               ),

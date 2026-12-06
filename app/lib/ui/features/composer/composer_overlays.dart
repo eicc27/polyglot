@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
@@ -19,11 +20,13 @@ final class ComposerAttachmentStrip extends StatelessWidget {
     super.key,
     required this.attachments,
     required this.onRemove,
+    this.onTapAttachment,
     this.maxVisible = 3,
   });
 
   final List<ComposerAttachment> attachments;
   final ValueChanged<String> onRemove;
+  final ValueChanged<ComposerAttachment>? onTapAttachment;
   final int maxVisible;
 
   @override
@@ -48,6 +51,9 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                       if (i > 0) const SizedBox(width: 6),
                       _UniformAttachmentChip(
                         attachment: visible[i],
+                        onTap: onTapAttachment != null
+                            ? () => onTapAttachment!(visible[i])
+                            : null,
                         onRemove: () => onRemove(visible[i].id),
                       ),
                     ],
@@ -74,10 +80,12 @@ final class _UniformAttachmentChip extends StatefulWidget {
   const _UniformAttachmentChip({
     required this.attachment,
     required this.onRemove,
+    this.onTap,
   });
 
   final ComposerAttachment attachment;
   final VoidCallback onRemove;
+  final VoidCallback? onTap;
 
   @override
   State<_UniformAttachmentChip> createState() => _UniformAttachmentChipState();
@@ -95,9 +103,15 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
         : null;
 
     return MouseRegion(
+      cursor: widget.onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Container(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
         height: 28,
         padding: const EdgeInsets.fromLTRB(6, 0, 7, 0),
         decoration: BoxDecoration(
@@ -150,6 +164,7 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -157,6 +172,15 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
     switch (att.kind) {
       case ComposerAttachmentKind.image:
         final bytes = att.bytes;
+        final filePath = att.path;
+        Widget fallback() => Container(
+          color: colors.bgHover,
+          child: Icon(
+            Icons.image_outlined,
+            size: 12,
+            color: colors.textMuted,
+          ),
+        );
         return ClipRRect(
           borderRadius: BorderRadius.circular(4),
           child: SizedBox(
@@ -166,23 +190,15 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
                 ? Image.memory(
                     bytes,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      color: colors.bgHover,
-                      child: Icon(
-                        Icons.image_outlined,
-                        size: 12,
-                        color: colors.textMuted,
-                      ),
-                    ),
+                    errorBuilder: (_, _, _) => fallback(),
                   )
-                : Container(
-                    color: colors.bgHover,
-                    child: Icon(
-                      Icons.image_outlined,
-                      size: 12,
-                      color: colors.textMuted,
-                    ),
-                  ),
+                : (filePath != null && File(filePath).existsSync()
+                      ? Image.file(
+                          File(filePath),
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => fallback(),
+                        )
+                      : fallback()),
           ),
         );
       case ComposerAttachmentKind.folder:

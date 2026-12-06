@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_registry.dart';
+import '../../infra/desktop_window.dart';
 import '../../infra/log_buffer.dart';
+import '../../services/app_settings.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
 import '../design/aerospace_icons.dart';
@@ -14,11 +16,14 @@ import '../design/primitives.dart';
 import '../features/changes/changes_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
+import '../features/preview/file_preview_pane.dart';
+import '../features/preview/preview_plugin.dart';
 import '../features/review/review_tab.dart';
 import '../features/usage/usage_widgets.dart';
+import 'dart:typed_data';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, changes, usage, log }
+enum ContextPanelTab { review, plan, changes, preview, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -35,6 +40,10 @@ final class ContextPanel extends StatefulWidget {
     this.activeSession,
     this.focusedReviewToolCallId,
     this.onInspectDiff,
+    this.previewRequest,
+    this.onOpenFileLink,
+    this.onOpenImageLightbox,
+    this.settings,
     this.onOpenAllUsage,
     this.showLogTab = false,
     this.width = expandedWidth,
@@ -54,6 +63,11 @@ final class ContextPanel extends StatefulWidget {
   final SessionController? activeSession;
   final String? focusedReviewToolCallId;
   final ValueChanged<String>? onInspectDiff;
+  final FilePreviewRequest? previewRequest;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
+  onOpenImageLightbox;
+  final AppSettings? settings;
   final VoidCallback? onOpenAllUsage;
 
   /// Controlled by `Settings → Developer diagnostics` (OFF by default).
@@ -214,6 +228,16 @@ final class _ContextPanelState extends State<ContextPanel> {
                         ).pop(ContextPanelTab.changes),
                       ),
                       _SwitcherRow(
+                        tab: ContextPanelTab.preview,
+                        label: 'Preview',
+                        badge: widget.previewRequest != null ? '1' : null,
+                        shortcut: '${mod}5',
+                        selected: widget.activeTab == ContextPanelTab.preview,
+                        onTap: () => Navigator.of(
+                          dialogContext,
+                        ).pop(ContextPanelTab.preview),
+                      ),
+                      _SwitcherRow(
                         tab: ContextPanelTab.usage,
                         label: 'Usage',
                         badge: usageBadge,
@@ -368,6 +392,10 @@ final class _ContextPanelState extends State<ContextPanel> {
         'Changes',
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
+      ContextPanelTab.preview => (
+        'Preview',
+        widget.previewRequest?.lineRangeLabel,
+      ),
       ContextPanelTab.usage => ('Usage', usageBadge),
       ContextPanelTab.log => ('Log', null),
     };
@@ -452,6 +480,19 @@ final class _ContextPanelState extends State<ContextPanel> {
                     onTap: () => widget.onSelectTab(ContextPanelTab.changes),
                   ),
                 ],
+                if (effectiveTab != ContextPanelTab.preview &&
+                    widget.previewRequest != null) ...[
+                  const SizedBox(width: 4),
+                  _QuickJumpButton(
+                    tooltip: 'Preview',
+                    icon: Icon(
+                      PolyglotIcons.file,
+                      size: 13.5,
+                      color: colors.accentPrimary,
+                    ),
+                    onTap: () => widget.onSelectTab(ContextPanelTab.preview),
+                  ),
+                ],
                 if (effectiveTab != ContextPanelTab.usage) ...[
                   const SizedBox(width: 4),
                   _QuickJumpButton(
@@ -497,6 +538,7 @@ final class _ContextPanelState extends State<ContextPanel> {
               diffs: diffs,
               workspacePath: state?.workspacePath,
               focusedToolCallId: widget.focusedReviewToolCallId,
+              settings: widget.settings,
             ),
             ContextPanelTab.plan => PlanTab(
               entries: plan,
@@ -505,8 +547,28 @@ final class _ContextPanelState extends State<ContextPanel> {
             ContextPanelTab.changes => ChangesTab(
               changes: changes,
               workspacePath: state?.workspacePath,
+              settings: widget.settings,
               onInspectDiff: (toolCallId) =>
                   widget.onInspectDiff?.call(toolCallId),
+              onPreviewFile: (path) => widget.onOpenFileLink?.call(
+                FileLinkTarget(
+                  path: DesktopWindow.resolveLocalPath(
+                    path,
+                    workspacePath: state?.workspacePath,
+                  ),
+                ),
+              ),
+            ),
+            ContextPanelTab.preview => FilePreviewPane(
+              request: widget.previewRequest,
+              settings: widget.settings,
+              onOpenFileLink: (target) => widget.onOpenFileLink?.call(target),
+              onOpenImageLightbox: (pathOrUrl, {bytes, displayName}) =>
+                  widget.onOpenImageLightbox?.call(
+                    pathOrUrl,
+                    bytes: bytes,
+                    displayName: displayName,
+                  ),
             ),
             ContextPanelTab.usage => ContextUsageTab(
               agentRegistry: widget.agentRegistry,
@@ -529,6 +591,11 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
+    size: size,
+    color: color,
+  ),
+  ContextPanelTab.preview => Icon(
+    PolyglotIcons.file,
     size: size,
     color: color,
   ),

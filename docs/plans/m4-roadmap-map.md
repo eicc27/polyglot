@@ -1,6 +1,8 @@
 # Polyglot M4 (`Personal v1.0`) Detailed Map
 
 > **Purpose:** Break M4 down into independent, reviewable tracks with clear **Frontend vs. Backend/Platform** ownership, touched modules, dependencies, and **customization decisions** to resolve before building each track.
+>
+> **Deep-Dive Blueprint:** See [m4-architecture-and-provider-gap.md](m4-architecture-and-provider-gap.md) for the approved **Preview Plugin Hub**, researched package stack, unified Markdown/Composer engine, empirical provider capability gap matrix (`agy` vs `codex-acp` vs `grok`), and **Centralized Skills Hub**.
 
 ---
 
