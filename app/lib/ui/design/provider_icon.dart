@@ -38,10 +38,15 @@ final class ProviderIcon extends StatelessWidget {
   /// Antigravity, Soyuz teal for Codex) instead of monochrome ink.
   final bool branded;
 
+  static const Color _antigravityDark = Color(0xFFF05A28);
+  static const Color _antigravityLight = Color(0xFFDF4619);
+  static const Color _codexDark = Color(0xFF10A37F);
+  static const Color _codexLight = Color(0xFF0E8A6C);
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final resolvedColor = color ?? _defaultColor(colors);
+    final resolvedColor = color ?? _defaultColor(context, colors);
 
     final asset = switch (kind) {
       AgentProviderKind.antigravity => 'assets/icons/providers/antigravity.svg',
@@ -72,11 +77,14 @@ final class ProviderIcon extends StatelessWidget {
     );
   }
 
-  Color _defaultColor(PolyglotColors colors) {
+  /// Brand marks stay fixed regardless of the user's selected UI accent color.
+  Color _defaultColor(BuildContext context, PolyglotColors colors) {
     if (!branded) return colors.textPrimary;
+    final isDark = context.isDark;
     return switch (kind) {
-      AgentProviderKind.antigravity => colors.accentPrimary,
-      AgentProviderKind.codex => colors.statusOk,
+      AgentProviderKind.antigravity =>
+        isDark ? _antigravityDark : _antigravityLight,
+      AgentProviderKind.codex => isDark ? _codexDark : _codexLight,
       AgentProviderKind.custom => colors.textSecondary,
     };
   }

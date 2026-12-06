@@ -22,14 +22,15 @@ final class AccentPreset {
   final Color darkSubtle;
   final Color lightSubtle;
 
-  /// All built-in M1 aerospace accent presets (NASA / Kapton / Roscosmos).
+  /// All built-in aerospace accent presets — intentionally avoiding pure red
+  /// and pure green so UI accents never collide with semantic danger/ok status.
   static const List<AccentPreset> all = [
     AccentPreset(
       id: 'supernova',
       name: 'Supernova',
       reference: 'NASA PMS 185 · International Orange',
-      darkColor: Color(0xFFF05A28),
-      lightColor: Color(0xFFDF4619),
+      darkColor: Color(0xFFF06428),
+      lightColor: Color(0xFFD94E18),
       darkSubtle: Color(0xFF2C1914),
       lightSubtle: Color(0xFFFCEAE3),
     ),
@@ -38,42 +39,48 @@ final class AccentPreset {
       name: 'Kapton Gold',
       reference: 'Spacecraft MLI thermal foil · Artemis ochre',
       darkColor: Color(0xFFD9A45B),
-      lightColor: Color(0xFFB58030),
+      lightColor: Color(0xFFB57E28),
       darkSubtle: Color(0xFF2B2214),
       lightSubtle: Color(0xFFFAF0DE),
     ),
     AccentPreset(
       id: 'orbit',
       name: 'NASA Orbit',
-      reference: 'NASA Pantone 286 · NASAWDS Blue',
+      reference: 'NASA Pantone 286 · Orbital Cobalt',
       darkColor: Color(0xFF4B8BF5),
-      lightColor: Color(0xFF0B3D91),
+      lightColor: Color(0xFF1B56C4),
       darkSubtle: Color(0xFF14213B),
       lightSubtle: Color(0xFFE5EEFC),
     ),
     AccentPreset(
-      id: 'soyuz',
-      name: 'Soyuz Teal',
-      reference: 'Roscosmos Soyuz anti-fatigue cockpit turquoise',
-      darkColor: Color(0xFF3B9E8C),
-      lightColor: Color(0xFF2A6F68),
-      darkSubtle: Color(0xFF112824),
-      lightSubtle: Color(0xFFDFEFEA),
+      id: 'ion',
+      name: 'Ion Cyan',
+      reference: 'Hall-effect thruster plasma cyan',
+      darkColor: Color(0xFF38BDF8),
+      lightColor: Color(0xFF0277BD),
+      darkSubtle: Color(0xFF112533),
+      lightSubtle: Color(0xFFE2F3FC),
     ),
     AccentPreset(
-      id: 'roscosmos',
-      name: 'Roscosmos Red',
-      reference: 'Roscosmos insignia crimson',
-      darkColor: Color(0xFFED3B52),
-      lightColor: Color(0xFFD91E3C),
-      darkSubtle: Color(0xFF2E141B),
-      lightSubtle: Color(0xFFFDE8EC),
+      id: 'nebula',
+      name: 'Nebula Violet',
+      reference: 'Deep-space ultraviolet telemetry',
+      darkColor: Color(0xFF9B7BFF),
+      lightColor: Color(0xFF6B46E5),
+      darkSubtle: Color(0xFF1E1836),
+      lightSubtle: Color(0xFFEEE9FC),
     ),
   ];
 
   static AccentPreset byId(String id) {
+    final mapped = switch (id) {
+      // Migrate removed red/green presets that collided with semantic statuses.
+      'soyuz' => 'ion',
+      'roscosmos' => 'nebula',
+      _ => id,
+    };
     for (final preset in all) {
-      if (preset.id == id) return preset;
+      if (preset.id == mapped) return preset;
     }
     return all.first;
   }
@@ -116,9 +123,9 @@ final class PolyglotColors extends ThemeExtension<PolyglotColors> {
     accentPrimary: accent.darkColor,
     accentSecondary: const Color(0xFFD9A45B),
     accentOnPrimary: const Color(0xFFFFFDF8),
-    statusOk: const Color(0xFF3B9E8C),
-    statusOkSubtle: const Color(0xFF112824),
-    statusDanger: const Color(0xFFED3B52),
+    statusOk: const Color(0xFF22C55E),
+    statusOkSubtle: const Color(0xFF11281B),
+    statusDanger: const Color(0xFFEF4444),
   );
 
   factory PolyglotColors.light(AccentPreset accent) => PolyglotColors(
@@ -136,9 +143,9 @@ final class PolyglotColors extends ThemeExtension<PolyglotColors> {
     accentPrimary: accent.lightColor,
     accentSecondary: const Color(0xFFB58030),
     accentOnPrimary: const Color(0xFFFFFDF9),
-    statusOk: const Color(0xFF2A6F68),
-    statusOkSubtle: const Color(0xFFDFEFEA),
-    statusDanger: const Color(0xFFD91E3C),
+    statusOk: const Color(0xFF16803C),
+    statusOkSubtle: const Color(0xFFE2F5E9),
+    statusDanger: const Color(0xFFDC2626),
   );
 
   final Color bgCanvas;
