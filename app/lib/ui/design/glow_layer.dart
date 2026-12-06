@@ -96,10 +96,32 @@ final class PolyglotGlowLayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = PolyglotWindowScope.glowEnabledOf(context);
     final focused = PolyglotWindowScope.isFocusedOf(context);
+    final isDark = context.isDark;
     final showGlow = active && enabled && focused;
-    final targetOpacity = showGlow
-        ? (context.isDark ? darkOpacity : lightOpacity)
-        : 0.0;
+
+    // In Light Mode ("Flight Manual"), blurring dark ink behind hollow/stroked
+    // icons (`rimHalo`) reads as a graphite smudge or ink bleed past pill edges
+    // rather than luminescence. Keep `rimHalo` strictly dark-mode only, and for
+    // `pinpoint` telemetry LEDs in Light Mode lift chromatic hues to a tight,
+    // luminous tint (skipping near-neutral grays).
+    double targetOpacity = 0.0;
+    var effectiveColor = color;
+    var effectiveRadius = radius;
+    if (showGlow) {
+      if (isDark) {
+        targetOpacity = darkOpacity;
+      } else if (style == PolyglotGlowStyle.pinpoint) {
+        final hsl = HSLColor.fromColor(color);
+        if (hsl.saturation >= 0.18) {
+          effectiveColor = hsl
+              .withLightness(hsl.lightness < 0.56 ? 0.56 : hsl.lightness)
+              .withSaturation((hsl.saturation * 1.08).clamp(0.0, 1.0))
+              .toColor();
+          effectiveRadius = radius * 0.78;
+          targetOpacity = (lightOpacity * 0.55).clamp(0.0, 0.10);
+        }
+      }
+    }
 
     return Stack(
       alignment: Alignment.center,
@@ -114,9 +136,9 @@ final class PolyglotGlowLayer extends StatelessWidget {
                 curve: PolyglotMotion.easeOut,
                 child: CustomPaint(
                   painter: _SoftGlowPainter(
-                    color: color,
+                    color: effectiveColor,
                     style: style,
-                    radius: radius,
+                    radius: effectiveRadius,
                   ),
                 ),
               ),
