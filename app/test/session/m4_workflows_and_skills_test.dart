@@ -695,10 +695,24 @@ Always run `scripts/verify.sh` first.
       ctrl.text = '/';
       ctrl.selection = const TextSelection.collapsed(offset: 1);
       await tester.pumpAndSettle();
+      final popoverScroll = find.descendant(
+        of: find.byType(SlashCommandPopover),
+        matching: find.byType(Scrollable),
+      );
       expect(find.text('BUILT-IN WORKFLOWS'), findsOneWidget);
       expect(find.text('POLYGLOT UNIVERSAL COMMANDS'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Hub · Compat'),
+        80,
+        scrollable: popoverScroll,
+      );
       expect(find.text('SKILLS HUB · CROSS-PROVIDER'), findsOneWidget);
       expect(find.text('Hub · Compat'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('/usage'),
+        -80,
+        scrollable: popoverScroll,
+      );
 
       // 2. Clicking `/usage` invokes universal action directly.
       await tester.tap(find.text('/usage'));
