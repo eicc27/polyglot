@@ -966,7 +966,7 @@ void main() {
                   ContextPanel(
                     isOpen: true,
                     width: 280,
-                    activeTab: ContextPanelTab.preview,
+                    activeTab: ContextPanelTab.review,
                     showLogTab: true,
                     activeSession: session,
                     agentRegistry: agentReg,

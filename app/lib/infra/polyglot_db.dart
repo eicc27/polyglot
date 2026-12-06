@@ -641,6 +641,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final agentId,
           :final modelId,
           :final modelLabel,
+          :final turnUsage,
+          :final turnDurationMs,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -650,6 +652,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
             payload: <String, Object?>{
               'text': text,
               'messageId': ?messageId,
+              if (turnUsage != null) 'turnUsage': turnUsage.toJson(),
+              'turnDurationMs': ?turnDurationMs,
             },
           ),
         ToolCallEntry(
@@ -759,6 +763,17 @@ ON CONFLICT(agent_id) DO UPDATE SET
         agentId: agentId,
         modelId: modelId,
         modelLabel: modelLabel,
+        turnUsage: payload['turnUsage'] is Map<Object?, Object?>
+            ? TokenUsage.fromJson(
+                (payload['turnUsage']! as Map<Object?, Object?>)
+                    .cast<String, Object?>(),
+              )
+            : null,
+        turnDurationMs: payload['turnDurationMs'] is int
+            ? payload['turnDurationMs']! as int
+            : (payload['turnDurationMs'] is num
+                  ? (payload['turnDurationMs']! as num).toInt()
+                  : null),
       ),
       'tool_call' => ToolCallEntry(
         id: id,

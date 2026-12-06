@@ -9,6 +9,7 @@ import '../../../design/polyglot_icons.dart';
 import '../../../design/polyglot_theme.dart';
 import '../../transcript/markdown_view.dart';
 import '../preview_plugin.dart';
+import 'image_media_preview_plugin.dart';
 
 /// Rich Markdown preview plugin sharing Polyglot's unified
 /// [PolyglotMarkdownView] engine (GFM, LaTeX, 28 Mermaid diagram types, HTML,
@@ -85,8 +86,15 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
           onOpenImage: (urlOrPath) {
             final trimmed = urlOrPath.trim();
             final lower = trimmed.toLowerCase();
-            if (lower.startsWith('http://') || lower.startsWith('https://')) {
-              pluginContext.onOpenImageLightbox(trimmed);
+            if (lower.startsWith('http://') ||
+                lower.startsWith('https://') ||
+                lower.startsWith('data:')) {
+              pluginContext.onOpenImageLightbox(
+                trimmed,
+                displayName: lower.startsWith('data:')
+                    ? PolyglotImageCodec.displayNameForDataUri(trimmed)
+                    : null,
+              );
               return;
             }
             final docCandidate = DesktopWindow.resolveLocalPath(

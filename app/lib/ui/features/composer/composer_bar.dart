@@ -24,6 +24,7 @@ import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../transcript/markdown_view.dart';
+import 'composer_focus_dialog.dart';
 import 'composer_overlays.dart';
 import 'markdown_text_controller.dart';
 
@@ -168,6 +169,10 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
   bool _markdownPreviewMode = false;
+  bool _focusDialogOpen = false;
+  late final ValueNotifier<bool> _isBusyNotifier = ValueNotifier<bool>(
+    widget.isBusy,
+  );
 
   // Floating `@` workspace context picker state
   String? _activeMentionQuery;
@@ -223,6 +228,14 @@ final class _ComposerBarState extends State<ComposerBar> {
       oldWidget.controller.removeListener(_onTextChange);
       widget.controller.addListener(_onTextChange);
     }
+    if (oldWidget.isBusy != widget.isBusy) {
+      final nextBusy = widget.isBusy;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isBusyNotifier.value != nextBusy) {
+          _isBusyNotifier.value = nextBusy;
+        }
+      });
+    }
     if (_activeWorkflowMode != null &&
         !_supportsWorkflowMode(_activeWorkflowMode!)) {
       _activeWorkflowMode = null;
@@ -243,6 +256,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     widget.focusNode.removeListener(_onFocusChange);
     _previewFocusNode.removeListener(_onFocusChange);
     _previewFocusNode.dispose();
+    _isBusyNotifier.dispose();
     widget.controller.removeListener(_onTextChange);
     super.dispose();
   }
@@ -255,6 +269,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _onTextChange() {
+    if (_focusDialogOpen) return;
     _updateInlinePopovers();
     if (mounted) setState(() {});
     _syncPopoverOverlay();
@@ -262,7 +277,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   void _syncPopoverOverlay() {
     if (!mounted) return;
-    final shouldShow = _hasAnyPopover;
+    final shouldShow = _hasAnyPopover && !_focusDialogOpen;
     if (_popoverPortalController.isShowing == shouldShow) return;
     final phase = SchedulerBinding.instance.schedulerPhase;
     if (phase == SchedulerPhase.idle ||
@@ -276,7 +291,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final wantShow = _hasAnyPopover;
+      final wantShow = _hasAnyPopover && !_focusDialogOpen;
       if (wantShow && !_popoverPortalController.isShowing) {
         _popoverPortalController.show();
       } else if (!wantShow && _popoverPortalController.isShowing) {
@@ -327,6 +342,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _updateInlinePopovers({bool allowControllerMutation = true}) {
+    if (_focusDialogOpen) return;
     final text = widget.controller.text;
     // Automatically promote `/<workflow> <...>` into a crisp WorkflowModePill
     // when the active provider supports that workflow mode (or cross-provider
@@ -592,6 +608,63 @@ final class _ComposerBarState extends State<ComposerBar> {
     setState(() => _attachments.removeWhere((a) => a.id == id));
   }
 
+  Future<void> _openFocusMode() async {
+    if (_focusDialogOpen || !mounted) return;
+
+    // Hide any open `/` or `@` OverlayPortal popover before opening Focused
+    // Mode so popovers never float over the modal dialog.
+    _clearSlashState();
+    _clearMentionState();
+    if (_popoverPortalController.isShowing) {
+      _popoverPortalController.hide();
+    }
+    setState(() => _focusDialogOpen = true);
+
+    var submitted = false;
+    try {
+      submitted = await ComposerFocusDialog.show(
+        context,
+        controller: widget.controller,
+        agentName: widget.agentName,
+        providerKind: widget.providerKind,
+        modelLabel: widget.modelLabel ?? widget.modelConfigOption?.currentLabel,
+        workspacePath: widget.workspacePath,
+        attachments: _attachments,
+        onRemoveAttachment: _removeAttachment,
+        onTapAttachment: _openAttachmentPreview,
+        activeWorkflowMode: _activeWorkflowMode,
+        onClearWorkflowMode: () {
+          if (mounted) {
+            setState(() => _activeWorkflowMode = null);
+          }
+        },
+        isBusy: widget.isBusy,
+        isBusyListenable: _isBusyNotifier,
+        initialPreviewActive: _markdownPreviewMode,
+        onSubmit: () {
+          _focusDialogOpen = false;
+          _submitIfReady();
+        },
+        onStop: widget.onStop,
+      );
+    } finally {
+      _focusDialogOpen = false;
+    }
+
+    if (!mounted) return;
+    setState(() {});
+    if (!submitted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_markdownPreviewMode) {
+          _previewFocusNode.requestFocus();
+        } else {
+          widget.focusNode.requestFocus();
+        }
+      });
+    }
+  }
+
   void _submitIfReady() {
     if (widget.isBusy) return;
     final rawText = widget.controller.text.trim();
@@ -794,6 +867,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         MarkdownInputActions.wrapSelection(widget.controller, '`', '`');
         return KeyEventResult.handled;
       }
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyE) {
+        unawaited(_openFocusMode());
+        return KeyEventResult.handled;
+      }
       if (shift && event.logicalKey == LogicalKeyboardKey.keyK) {
         unawaited(MarkdownInputActions.insertLink(widget.controller));
         return KeyEventResult.handled;
@@ -844,6 +921,16 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   KeyEventResult _handlePreviewKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final primaryDown = Platform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    if (primaryDown &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        HardwareKeyboard.instance.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyE) {
+      unawaited(_openFocusMode());
+      return KeyEventResult.handled;
+    }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       setState(() => _markdownPreviewMode = false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2002,6 +2089,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                                 widget.controller.text,
                               ))
                             _buildMarkdownPreviewToggle(colors),
+                          _buildFocusModeButton(colors),
                           _buildHeroWorkspaceChip(colors),
                         ],
                       ),
@@ -2058,6 +2146,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                           widget.controller.text,
                         ))
                       _buildMarkdownPreviewToggle(colors),
+                    _buildFocusModeButton(colors),
                     if (widget.contextSize > 0) _buildContextRingMeter(colors),
                   ],
                 ),
@@ -2257,6 +2346,33 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     ),
   );
+
+  Widget _buildFocusModeButton(PolyglotColors colors) {
+    final text = widget.controller.text;
+    final isLongDraft = text.length >= 220 || '\n'.allMatches(text).length >= 3;
+    final tooltip = Platform.isMacOS
+        ? 'Focus mode — expand & live preview (⌘⇧E)'
+        : 'Focus mode — expand & live preview (Ctrl+Shift+E)';
+    return Semantics(
+      button: true,
+      label: 'Focus mode',
+      child: _GhostInlineTrigger(
+        onTap: _openFocusMode,
+        tooltip: tooltip,
+        restingBackground: _focusDialogOpen
+            ? colors.bgAccentSubtle
+            : (isLongDraft ? colors.bgHover.withValues(alpha: 0.72) : null),
+        padding: const EdgeInsets.all(5),
+        child: Icon(
+          Icons.open_in_full_rounded,
+          size: 13.5,
+          color: _focusDialogOpen
+              ? colors.accentPrimary
+              : (isLongDraft ? colors.textPrimary : colors.textSecondary),
+        ),
+      ),
+    );
+  }
 
   Widget _buildMarkdownPreviewToggle(PolyglotColors colors) => Tooltip(
     message: _markdownPreviewMode

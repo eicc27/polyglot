@@ -66,19 +66,24 @@ final class ChangesTab extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(10, 12, 10, 16),
       itemCount: changes.length,
       separatorBuilder: (_, _) => const SizedBox(height: 4),
-      itemBuilder: (context, index) => _FileChangeRow(
-        change: changes[index],
-        workspacePath: workspacePath,
-        settings: settings,
-        onInspectDiff: onInspectDiff,
-        onPreviewFile: onPreviewFile,
-      ),
+      itemBuilder: (context, index) {
+        final change = changes[index];
+        return _FileChangeRow(
+          key: ValueKey<String>(canonicalFileKey(change.path)),
+          change: change,
+          workspacePath: workspacePath,
+          settings: settings,
+          onInspectDiff: onInspectDiff,
+          onPreviewFile: onPreviewFile,
+        );
+      },
     );
   }
 }
 
 final class _FileChangeRow extends StatefulWidget {
   const _FileChangeRow({
+    super.key,
     required this.change,
     required this.workspacePath,
     required this.onInspectDiff,
@@ -102,12 +107,15 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
     final change = widget.change;
+    final isDeleted = change.isDeleted;
     final normalizedDisplayPath = change.displayPath.replaceAll(r'\', '/');
     final dir = p.posix.dirname(normalizedDisplayPath);
     final showDir = dir.isNotEmpty && dir != '.';
     final canOpenDiff = change.hasDiff && change.latestToolCallId != null;
     final canTap = canOpenDiff || widget.onPreviewFile != null;
+    final rowRadius = BorderRadius.circular(8);
 
     return MouseRegion(
       cursor: canTap ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -120,118 +128,195 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
             : (widget.onPreviewFile != null
                   ? () => widget.onPreviewFile!(change.path)
                   : null),
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          curve: PolyglotMotion.easeOut,
-          padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? colors.bgElevated.withValues(alpha: 0.85)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: [
-              PolyglotFileIcon(filePath: change.path, size: 16),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: _hovered ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgElevated.withValues(alpha: 0.85),
+                    borderRadius: rowRadius,
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
+              child: Row(
+                children: [
+                  Opacity(
+                    opacity: isDeleted ? 0.55 : 1.0,
+                    child: PolyglotFileIcon(filePath: change.path, size: 16),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Flexible(
-                          child: Text(
-                            change.fileName,
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                change.fileName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: isDeleted
+                                    ? PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 12.5,
+                                      ).copyWith(
+                                        decoration: TextDecoration.lineThrough,
+                                        decorationColor: colors.textMuted,
+                                      )
+                                    : PolyglotTypography.uiLabel(
+                                        colors.textPrimary,
+                                        size: 12.5,
+                                      ),
+                              ),
+                            ),
+                            if (isDeleted) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.statusDanger.withValues(
+                                    alpha: isDark ? 0.16 : 0.11,
+                                  ),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'Deleted',
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.statusDanger,
+                                    size: 9.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (!isDeleted &&
+                                (change.addedLines > 0 ||
+                                    change.removedLines > 0)) ...[
+                              const SizedBox(width: 6),
+                              if (change.addedLines > 0)
+                                Text(
+                                  '+${change.addedLines}',
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.statusOk,
+                                    size: 10.5,
+                                  ),
+                                ),
+                              if (change.addedLines > 0 &&
+                                  change.removedLines > 0)
+                                const SizedBox(width: 4),
+                              if (change.removedLines > 0)
+                                Text(
+                                  '-${change.removedLines}',
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.statusDanger,
+                                    size: 10.5,
+                                  ),
+                                ),
+                            ] else if (isDeleted &&
+                                change.removedLines > 0) ...[
+                              const SizedBox(width: 5),
+                              Text(
+                                '-${change.removedLines}',
+                                style: PolyglotTypography.monoBadge(
+                                  colors.statusDanger.withValues(alpha: 0.85),
+                                  size: 10,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (showDir) ...[
+                          const SizedBox(height: 1.5),
+                          Text(
+                            dir,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: PolyglotTypography.uiLabel(
-                              colors.textPrimary,
-                              size: 12.5,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                              weight: FontWeight.w400,
                             ),
                           ),
-                        ),
-                        if (change.addedLines > 0 ||
-                            change.removedLines > 0) ...[
-                          const SizedBox(width: 6),
-                          if (change.addedLines > 0)
-                            Text(
-                              '+${change.addedLines}',
-                              style: PolyglotTypography.monoBadge(
-                                colors.statusOk,
-                                size: 10.5,
-                              ),
-                            ),
-                          if (change.addedLines > 0 && change.removedLines > 0)
-                            const SizedBox(width: 4),
-                          if (change.removedLines > 0)
-                            Text(
-                              '-${change.removedLines}',
-                              style: PolyglotTypography.monoBadge(
-                                colors.statusDanger,
-                                size: 10.5,
-                              ),
-                            ),
                         ],
                       ],
                     ),
-                    if (showDir) ...[
-                      const SizedBox(height: 1.5),
-                      Text(
-                        dir,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
-                          size: 10,
-                          weight: FontWeight.w400,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              AnimatedOpacity(
-                opacity: _hovered ? 1.0 : 0.45,
-                duration: PolyglotMotion.fast(context),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (widget.onPreviewFile != null)
-                      PolyglotIconButton(
-                        icon: PolyglotIcons.file,
-                        tooltip: 'Open in built-in Preview',
-                        size: 13.5,
-                        padding: const EdgeInsets.all(4),
-                        onPressed: () => widget.onPreviewFile!(change.path),
-                      ),
-                    PolyglotIconButton(
-                      icon: PolyglotIcons.folderOpen,
-                      tooltip: 'Reveal in folder',
-                      size: 13.5,
-                      padding: const EdgeInsets.all(4),
-                      onPressed: () => DesktopWindow.revealInFileManager(
-                        change.path,
-                        workspacePath: widget.workspacePath,
-                      ),
+                  ),
+                  AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.45,
+                    duration: PolyglotMotion.fast(context),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (isDeleted) ...[
+                          if (canOpenDiff)
+                            PolyglotIconButton(
+                              icon: PolyglotIcons.diff,
+                              tooltip: 'Inspect deleted diff in Review',
+                              size: 13.5,
+                              padding: const EdgeInsets.all(4),
+                              onPressed: () =>
+                                  widget.onInspectDiff(change.latestToolCallId!),
+                            )
+                          else if (widget.onPreviewFile != null)
+                            PolyglotIconButton(
+                              icon: PolyglotIcons.file,
+                              tooltip: 'Open in Review',
+                              size: 13.5,
+                              padding: const EdgeInsets.all(4),
+                              onPressed: () =>
+                                  widget.onPreviewFile!(change.path),
+                            ),
+                        ] else ...[
+                          if (widget.onPreviewFile != null)
+                            PolyglotIconButton(
+                              icon: PolyglotIcons.file,
+                              tooltip: 'Open in Review & Preview',
+                              size: 13.5,
+                              padding: const EdgeInsets.all(4),
+                              onPressed: () =>
+                                  widget.onPreviewFile!(change.path),
+                            ),
+                          PolyglotIconButton(
+                            icon: PolyglotIcons.folderOpen,
+                            tooltip: 'Reveal in folder',
+                            size: 13.5,
+                            padding: const EdgeInsets.all(4),
+                            onPressed: () => DesktopWindow.revealInFileManager(
+                              change.path,
+                              workspacePath: widget.workspacePath,
+                            ),
+                          ),
+                          PolyglotIconButton(
+                            icon: PolyglotIcons.openInNew,
+                            tooltip:
+                                'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
+                            size: 13.5,
+                            padding: const EdgeInsets.all(4),
+                            onPressed: () => DesktopWindow.openInExternalEditor(
+                              change.path,
+                              workspacePath: widget.workspacePath,
+                              settings: widget.settings,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    PolyglotIconButton(
-                      icon: PolyglotIcons.openInNew,
-                      tooltip:
-                          'Open in ${widget.settings?.externalEditorLabel ?? 'editor'}',
-                      size: 13.5,
-                      padding: const EdgeInsets.all(4),
-                      onPressed: () => DesktopWindow.openInExternalEditor(
-                        change.path,
-                        workspacePath: widget.workspacePath,
-                        settings: widget.settings,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

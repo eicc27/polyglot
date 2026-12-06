@@ -366,6 +366,7 @@ abstract final class SessionReducer {
     SessionSnapshot state, {
     required SessionPromptResult result,
     required DateTime now,
+    int? turnDurationMs,
   }) {
     var finalized = _finalizeStreamingTail(state.entries, now);
     var pendingQ = state.pendingQuestion;
@@ -403,6 +404,30 @@ abstract final class SessionReducer {
           );
         }
         finalized = List<TranscriptEntry>.unmodifiable(mutable);
+      }
+    }
+
+    final effectiveDurationMs =
+        (turnDurationMs != null && turnDurationMs > 0) ? turnDurationMs : null;
+    if (result.usage != null || effectiveDurationMs != null) {
+      var lastUserIdx = -1;
+      for (var i = finalized.length - 1; i >= 0; i--) {
+        if (finalized[i] is UserPromptEntry) {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      for (var i = finalized.length - 1; i > lastUserIdx; i--) {
+        final entry = finalized[i];
+        if (entry is AssistantMessageEntry) {
+          final mutable = List<TranscriptEntry>.of(finalized);
+          mutable[i] = entry.copyWith(
+            turnUsage: result.usage,
+            turnDurationMs: effectiveDurationMs,
+          );
+          finalized = List<TranscriptEntry>.unmodifiable(mutable);
+          break;
+        }
       }
     }
 
@@ -468,6 +493,25 @@ abstract final class SessionReducer {
         clearPendingQuestion: result.stopReason == StopReason.cancelled,
       ),
       activityTransition: nextActivity,
+    );
+  }
+
+  /// Updates the set of canonical file paths confirmed deleted on disk,
+  /// returning [state] unchanged when the set contents have not changed.
+  static SessionSnapshot setDeletedFilePaths(
+    SessionSnapshot state,
+    Set<String> deletedKeys,
+  ) {
+    final normalized = <String>{
+      for (final raw in deletedKeys)
+        if (raw.trim().isNotEmpty) canonicalFileKey(raw),
+    };
+    if (state.deletedFilePaths.length == normalized.length &&
+        state.deletedFilePaths.containsAll(normalized)) {
+      return state;
+    }
+    return state.copyWith(
+      deletedFilePaths: Set<String>.unmodifiable(normalized),
     );
   }
 

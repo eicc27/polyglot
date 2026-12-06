@@ -27,6 +27,7 @@ import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
 import '../features/preview/image_lightbox_dialog.dart';
+import '../features/preview/plugins/image_media_preview_plugin.dart';
 import '../features/preview/preview_plugin.dart';
 import '../features/review/fork_review_dialog.dart';
 import '../features/settings/agent_auth_dialog.dart';
@@ -98,6 +99,7 @@ final class _AppShellState extends State<AppShell> {
   String? _focusedReviewToolCallId;
   int _reviewFocusRevision = 0;
   FilePreviewRequest? _activePreviewRequest;
+  int _previewRequestRevision = 0;
   bool _paletteOpen = false;
 
   FocusNode _focusNodeForSession(String sessionId) =>
@@ -348,7 +350,7 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'view.open_review',
-        title: 'Open Review tab (Diffs)',
+        title: 'Open Review & Preview',
         category: 'View',
         execute: () => _openContextTab(ContextPanelTab.review),
       ),
@@ -363,12 +365,6 @@ final class _AppShellState extends State<AppShell> {
         title: 'Open Changes tab',
         category: 'View',
         execute: () => _openContextTab(ContextPanelTab.changes),
-      ),
-      AppCommand(
-        id: 'view.open_preview',
-        title: 'Open File Preview tab',
-        category: 'View',
-        execute: () => _openContextTab(ContextPanelTab.preview),
       ),
       AppCommand(
         id: 'view.open_usage',
@@ -596,31 +592,55 @@ final class _AppShellState extends State<AppShell> {
     focusReviewToolCallId: toolCallId,
   );
 
+  static String _normalizeImageSource(String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('data:') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://')) {
+      return trimmed;
+    }
+    final dataIdx = lower.indexOf('data:image');
+    if (dataIdx > 0) {
+      return trimmed.substring(dataIdx).replaceAll('\\', '/');
+    }
+    return trimmed;
+  }
+
+  void _openInReviewPreview(FilePreviewRequest request) {
+    setState(() {
+      _activePreviewRequest = request;
+      _previewRequestRevision++;
+      _contextPanelTab = ContextPanelTab.review;
+      _contextPanelOpen = true;
+      _lastOpenedPanel = _PanelSide.context;
+      if (_lastShellWidth < _dockBothPanelsMinWidth) {
+        _sidebarOpen = false;
+      }
+    });
+  }
+
   void _openFileLink(FileLinkTarget target) {
     final settings = widget.settingsService.settings;
     final ws =
         widget.sessionManager.activeSession?.state.workspacePath ??
         widget.workspaceService.activeWorkspacePath;
-    final desc = FilePreviewDescriptor.fromPath(target.path);
+    final normalized = _normalizeImageSource(target.path);
+    final lower = normalized.toLowerCase();
+    final isRemoteOrData =
+        lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('data:');
+    final desc = FilePreviewDescriptor.fromPath(normalized);
+    final isImageTarget =
+        desc.isImage ||
+        desc.isSvg ||
+        lower.startsWith('data:image/') ||
+        PolyglotImageCodec.isSvgSource(normalized);
 
-    if (desc.isImage && !desc.isSvg && settings.showImageThumbnails) {
-      unawaited(
-        ImageLightboxDialog.show(
-          context,
-          items: [
-            LightboxImageItem(
-              displayName: desc.displayName,
-              path: target.path,
-            ),
-          ],
-          workspacePath: ws,
-          settings: settings,
-        ),
-      );
-      return;
-    }
-
-    if (!settings.openFileLinksInPreview) {
+    if (!settings.openFileLinksInPreview &&
+        !isRemoteOrData &&
+        !isImageTarget) {
       unawaited(
         DesktopWindow.openInExternalEditor(
           target.path,
@@ -632,36 +652,41 @@ final class _AppShellState extends State<AppShell> {
       return;
     }
 
-    setState(() {
-      _activePreviewRequest = FilePreviewRequest(
-        path: target.path,
+    _openInReviewPreview(
+      FilePreviewRequest(
+        path: normalized,
         workspacePath: ws,
         startLine: target.startLine,
         endLine: target.endLine,
-      );
-      _contextPanelTab = ContextPanelTab.preview;
-      _contextPanelOpen = true;
-      _lastOpenedPanel = _PanelSide.context;
-      if (_lastShellWidth < _dockBothPanelsMinWidth) {
-        _sidebarOpen = false;
-      }
-    });
+        displayNameOverride: PolyglotImageCodec.isDataUri(normalized)
+            ? PolyglotImageCodec.displayNameForDataUri(normalized)
+            : null,
+      ),
+    );
   }
 
   void _openImageLightboxItems(
     List<LightboxImageItem> items, {
     int initialIndex = 0,
   }) {
+    if (items.isEmpty) return;
     final ws =
         widget.sessionManager.activeSession?.state.workspacePath ??
         widget.workspaceService.activeWorkspacePath;
-    unawaited(
-      ImageLightboxDialog.show(
-        context,
-        items: items,
-        initialIndex: initialIndex,
+    final safeIndex = initialIndex.clamp(0, items.length - 1);
+    final item = items[safeIndex];
+    final rawSource = (item.url != null && item.url!.trim().isNotEmpty)
+        ? _normalizeImageSource(item.url!)
+        : (item.path != null && item.path!.trim().isNotEmpty)
+        ? _normalizeImageSource(item.path!)
+        : item.effectiveDisplayName;
+
+    _openInReviewPreview(
+      FilePreviewRequest(
+        path: rawSource,
         workspacePath: ws,
-        settings: widget.settingsService.settings,
+        inlineBytes: item.bytes,
+        displayNameOverride: item.effectiveDisplayName,
       ),
     );
   }
@@ -671,22 +696,38 @@ final class _AppShellState extends State<AppShell> {
     Uint8List? bytes,
     String? displayName,
   }) {
-    final isRemote =
-        pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://');
+    final normalized = _normalizeImageSource(pathOrUrl);
+    final isRemoteOrData =
+        PolyglotImageCodec.isRemoteUrl(normalized) ||
+        PolyglotImageCodec.isDataUri(normalized);
     final ws =
         widget.sessionManager.activeSession?.state.workspacePath ??
         widget.workspaceService.activeWorkspacePath;
-    _openImageLightboxItems([
-      LightboxImageItem(
-        displayName:
-            displayName ?? pathOrUrl.split(RegExp(r'[/\\]')).last,
-        path: isRemote
-            ? null
-            : DesktopWindow.resolveLocalPath(pathOrUrl, workspacePath: ws),
-        url: isRemote ? pathOrUrl : null,
-        bytes: bytes,
+    unawaited(
+      ImageLightboxDialog.show(
+        context,
+        items: [
+          LightboxImageItem(
+            displayName:
+                displayName ??
+                (PolyglotImageCodec.isDataUri(normalized)
+                    ? PolyglotImageCodec.displayNameForDataUri(normalized)
+                    : normalized.split(RegExp(r'[/\\]')).last),
+            path: isRemoteOrData
+                ? null
+                : DesktopWindow.resolveLocalPath(
+                    normalized,
+                    workspacePath: ws,
+                  ),
+            url: isRemoteOrData ? normalized : null,
+            bytes: bytes,
+          ),
+        ],
+        initialIndex: 0,
+        workspacePath: ws,
+        settings: widget.settingsService.settings,
       ),
-    ]);
+    );
   }
 
   void _handlePermissionNotification(PermissionRequest request) {
@@ -1044,7 +1085,7 @@ final class _AppShellState extends State<AppShell> {
       primary(LogicalKeyboardKey.digit4): () =>
           _openContextTab(ContextPanelTab.usage),
       primary(LogicalKeyboardKey.digit5): () =>
-          _openContextTab(ContextPanelTab.preview),
+          _openContextTab(ContextPanelTab.review),
       SingleActivator(
         LogicalKeyboardKey.keyL,
         meta: isMac,
@@ -1329,6 +1370,7 @@ final class _AppShellState extends State<AppShell> {
                           reviewFocusRevision: _reviewFocusRevision,
                           onInspectDiff: _openDiffInReview,
                           previewRequest: _activePreviewRequest,
+                          previewRequestRevision: _previewRequestRevision,
                           onOpenFileLink: _openFileLink,
                           onOpenImageLightbox: _openSingleImageLightbox,
                           settings: settings,
@@ -1659,7 +1701,7 @@ final class _PanelResizeHandleState extends State<_PanelResizeHandle> {
                     ? colors.accentPrimary.withValues(
                         alpha: _dragging ? 0.85 : 0.45,
                       )
-                    : Colors.transparent,
+                    : colors.accentPrimary.withValues(alpha: 0.0),
               ),
             ),
           ),

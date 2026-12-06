@@ -21,6 +21,10 @@ final class FilePreviewRequest {
     this.diffOldText,
     this.inlineBytes,
     this.mimeType,
+    this.isPendingReview = false,
+    this.addedLines = 0,
+    this.removedLines = 0,
+    this.displayNameOverride,
   });
 
   final String path;
@@ -33,6 +37,10 @@ final class FilePreviewRequest {
   final String? diffOldText;
   final Uint8List? inlineBytes;
   final String? mimeType;
+  final bool isPendingReview;
+  final int addedLines;
+  final int removedLines;
+  final String? displayNameOverride;
 
   String? get lineRangeLabel {
     final s = startLine;
@@ -53,6 +61,11 @@ final class PreviewPluginContext {
     required this.onDirtyChanged,
     required this.onSaved,
     this.showDiffMode = false,
+    this.externalNotice,
+    this.hasExternalConflict = false,
+    this.externallyDeleted = false,
+    this.onReloadFromDisk,
+    this.onKeepLocalEdits,
   });
 
   final FilePreviewRequest request;
@@ -63,6 +76,11 @@ final class PreviewPluginContext {
   final ValueChanged<bool> onDirtyChanged;
   final ValueChanged<String> onSaved;
   final bool showDiffMode;
+  final String? externalNotice;
+  final bool hasExternalConflict;
+  final bool externallyDeleted;
+  final VoidCallback? onReloadFromDisk;
+  final VoidCallback? onKeepLocalEdits;
 }
 
 /// Extension contract for plugging file-type previewers / editors into

@@ -83,9 +83,9 @@ abstract final class PolyglotMarkdownTheme {
           weight: FontWeight.w600,
         ),
       ),
-      latex: LatexStyle(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        backgroundColor: colors.bgSubtle,
+      latex: const LatexStyle(
+        padding: EdgeInsets.symmetric(vertical: 8),
+        scrollBlockHorizontally: true,
       ),
     ),
   );

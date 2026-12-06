@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -16,14 +17,12 @@ import '../design/primitives.dart';
 import '../features/changes/changes_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
-import '../features/preview/file_preview_pane.dart';
 import '../features/preview/preview_plugin.dart';
 import '../features/review/review_tab.dart';
 import '../features/usage/usage_widgets.dart';
-import 'dart:typed_data';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, changes, preview, usage, log }
+enum ContextPanelTab { review, plan, changes, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -42,6 +41,7 @@ final class ContextPanel extends StatefulWidget {
     this.reviewFocusRevision = 0,
     this.onInspectDiff,
     this.previewRequest,
+    this.previewRequestRevision = 0,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
@@ -66,6 +66,7 @@ final class ContextPanel extends StatefulWidget {
   final int reviewFocusRevision;
   final ValueChanged<String>? onInspectDiff;
   final FilePreviewRequest? previewRequest;
+  final int previewRequestRevision;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
@@ -89,6 +90,7 @@ final class _ContextPanelState extends State<ContextPanel> {
   void initState() {
     super.initState();
     _maybeRefreshActiveQuota();
+    _maybeRefreshTouchedFileStatuses();
   }
 
   @override
@@ -103,6 +105,19 @@ final class _ContextPanelState extends State<ContextPanel> {
                 widget.activeSession?.state.agentProfileId);
     if (openedUsage) {
       _maybeRefreshActiveQuota();
+    }
+
+    final isFileTab =
+        widget.activeTab == ContextPanelTab.review ||
+        widget.activeTab == ContextPanelTab.changes;
+    final openedOrSwitchedToFileTab =
+        widget.isOpen &&
+        isFileTab &&
+        (!oldWidget.isOpen ||
+            oldWidget.activeTab != widget.activeTab ||
+            oldWidget.activeSession != widget.activeSession);
+    if (openedOrSwitchedToFileTab) {
+      _maybeRefreshTouchedFileStatuses();
     }
   }
 
@@ -119,8 +134,86 @@ final class _ContextPanelState extends State<ContextPanel> {
     });
   }
 
+  void _maybeRefreshTouchedFileStatuses() {
+    if (!widget.isOpen) return;
+    if (widget.activeTab != ContextPanelTab.review &&
+        widget.activeTab != ContextPanelTab.changes) {
+      return;
+    }
+    final session = widget.activeSession;
+    if (session == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(session.refreshTouchedFileStatuses());
+    });
+  }
+
+  static int _computeExternalRefreshToken(
+    SessionSnapshot? state,
+    List<SessionDiffEntry> diffs,
+    List<SessionFileChange> changes,
+  ) {
+    if (state == null) return 0;
+    final latestDiff = diffs.isNotEmpty ? diffs.last : null;
+    final latestDiffHash = latestDiff == null
+        ? 0
+        : Object.hash(
+            latestDiff.toolCallId,
+            latestDiff.editCount,
+            latestDiff.isDeleted,
+            latestDiff.newText.hashCode,
+            latestDiff.oldText.hashCode,
+          );
+    var totalEdits = 0;
+    for (final diff in diffs) {
+      totalEdits += diff.editCount;
+    }
+    return Object.hash(
+      state.id,
+      diffs.length,
+      totalEdits,
+      changes.length,
+      state.deletedFilePaths.length,
+      state.isBusy,
+      latestDiffHash,
+    );
+  }
+
+  static String? _resolveFocusedReviewToolCallId(
+    SessionSnapshot? state,
+    List<SessionDiffEntry> consolidatedDiffs,
+    String? requestedToolCallId,
+  ) {
+    if (requestedToolCallId == null) return null;
+    for (final diff in consolidatedDiffs) {
+      if (diff.toolCallId == requestedToolCallId) {
+        return requestedToolCallId;
+      }
+    }
+    if (state == null) return requestedToolCallId;
+    final ws = state.workspacePath;
+    for (final rawDiff in state.allDiffs.reversed) {
+      if (rawDiff.toolCallId == requestedToolCallId) {
+        final targetKey = canonicalFileKey(
+          DesktopWindow.resolveLocalPath(rawDiff.path, workspacePath: ws),
+        );
+        for (final consolidated in consolidatedDiffs) {
+          final key = canonicalFileKey(
+            DesktopWindow.resolveLocalPath(
+              consolidated.path,
+              workspacePath: ws,
+            ),
+          );
+          if (key == targetKey) return consolidated.toolCallId;
+        }
+        break;
+      }
+    }
+    return requestedToolCallId;
+  }
+
   Future<void> _openViewSwitcher({
-    required int diffCount,
+    required String? reviewBadge,
     required PlanProgress progress,
     required int changeCount,
     required String? usageBadge,
@@ -200,7 +293,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                       _SwitcherRow(
                         tab: ContextPanelTab.review,
                         label: 'Review',
-                        badge: diffCount > 0 ? '$diffCount' : null,
+                        badge: reviewBadge,
                         shortcut: '${mod}1',
                         selected: widget.activeTab == ContextPanelTab.review,
                         onTap: () => Navigator.of(
@@ -228,16 +321,6 @@ final class _ContextPanelState extends State<ContextPanel> {
                         onTap: () => Navigator.of(
                           dialogContext,
                         ).pop(ContextPanelTab.changes),
-                      ),
-                      _SwitcherRow(
-                        tab: ContextPanelTab.preview,
-                        label: 'Preview',
-                        badge: widget.previewRequest != null ? '1' : null,
-                        shortcut: '${mod}5',
-                        selected: widget.activeTab == ContextPanelTab.preview,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.preview),
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.usage,
@@ -360,7 +443,7 @@ final class _ContextPanelState extends State<ContextPanel> {
     PolyglotColors colors,
     SessionSnapshot? state,
   ) {
-    final diffs = state?.allDiffs ?? const <SessionDiffEntry>[];
+    final diffs = state?.consolidatedDiffs ?? const <SessionDiffEntry>[];
     final plan = state?.plan ?? const [];
     final progress =
         state?.planProgress ??
@@ -383,11 +466,14 @@ final class _ContextPanelState extends State<ContextPanel> {
         ? ContextPanelTab.plan
         : widget.activeTab;
 
+    final String? reviewBadge = diffs.isNotEmpty
+        ? '${diffs.length}'
+        : (widget.previewRequest != null
+              ? (widget.previewRequest!.lineRangeLabel ?? '1')
+              : null);
+
     final (activeLabel, activeBadge) = switch (effectiveTab) {
-      ContextPanelTab.review => (
-        'Review',
-        diffs.isNotEmpty ? '${diffs.length}' : null,
-      ),
+      ContextPanelTab.review => ('Review', reviewBadge),
       ContextPanelTab.plan => (
         'Plan',
         progress.isNotEmpty ? '${progress.completed}/${progress.total}' : null,
@@ -396,13 +482,20 @@ final class _ContextPanelState extends State<ContextPanel> {
         'Changes',
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
-      ContextPanelTab.preview => (
-        'Preview',
-        widget.previewRequest?.lineRangeLabel,
-      ),
       ContextPanelTab.usage => ('Usage', usageBadge),
       ContextPanelTab.log => ('Log', null),
     };
+
+    final externalRefreshToken = _computeExternalRefreshToken(
+      state,
+      diffs,
+      changes,
+    );
+    final effectiveFocusedToolCallId = _resolveFocusedReviewToolCallId(
+      state,
+      diffs,
+      widget.focusedReviewToolCallId,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -428,9 +521,13 @@ final class _ContextPanelState extends State<ContextPanel> {
               );
 
               final quickJumps = <Widget>[
-                if (effectiveTab != ContextPanelTab.review && diffs.isNotEmpty)
+                if (effectiveTab != ContextPanelTab.review &&
+                    (diffs.isNotEmpty || widget.previewRequest != null))
                   _QuickJumpButton(
-                    tooltip: 'Review (${diffs.length} diffs)',
+                    key: const ValueKey<String>('qj-review'),
+                    tooltip: diffs.isNotEmpty
+                        ? 'Review (${diffs.length} ${diffs.length == 1 ? 'file' : 'files'})'
+                        : 'Review & Preview',
                     compact: compact,
                     icon: Icon(
                       PolyglotIcons.diff,
@@ -438,15 +535,18 @@ final class _ContextPanelState extends State<ContextPanel> {
                       color: colors.textMuted,
                     ),
                     trailing: StatusDot(
-                      color: diffs.any((d) => d.isPending)
-                          ? colors.accentSecondary
-                          : colors.statusOk,
+                      color: diffs.isNotEmpty
+                          ? (diffs.any((d) => d.isPending)
+                                ? colors.accentSecondary
+                                : colors.statusOk)
+                          : colors.accentPrimary,
                       size: 5,
                     ),
                     onTap: () => widget.onSelectTab(ContextPanelTab.review),
                   ),
                 if (effectiveTab != ContextPanelTab.plan && progress.isNotEmpty)
                   _QuickJumpButton(
+                    key: const ValueKey<String>('qj-plan'),
                     tooltip: 'Plan (${progress.completed}/${progress.total})',
                     compact: compact,
                     icon: PlanRouteIcon(color: colors.textMuted, size: 13.5),
@@ -465,6 +565,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                 if (effectiveTab != ContextPanelTab.changes &&
                     changes.isNotEmpty)
                   _QuickJumpButton(
+                    key: const ValueKey<String>('qj-changes'),
                     tooltip: 'Changes (${changes.length} files)',
                     compact: compact,
                     icon: Icon(
@@ -484,20 +585,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.changes),
                   ),
-                if (effectiveTab != ContextPanelTab.preview &&
-                    widget.previewRequest != null)
-                  _QuickJumpButton(
-                    tooltip: 'Preview',
-                    compact: compact,
-                    icon: Icon(
-                      PolyglotIcons.file,
-                      size: 13.5,
-                      color: colors.accentPrimary,
-                    ),
-                    onTap: () => widget.onSelectTab(ContextPanelTab.preview),
-                  ),
                 if (effectiveTab != ContextPanelTab.usage)
                   _QuickJumpButton(
+                    key: const ValueKey<String>('qj-usage'),
                     tooltip: usageBadge != null
                         ? 'Usage ($usageBadge)'
                         : 'Usage & subscription limits',
@@ -542,7 +632,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                           badge: activeBadge,
                           compact: compact,
                           onTap: () => _openViewSwitcher(
-                            diffCount: diffs.length,
+                            reviewBadge: reviewBadge,
                             progress: progress,
                             changeCount: changes.length,
                             usageBadge: usageBadge,
@@ -584,15 +674,8 @@ final class _ContextPanelState extends State<ContextPanel> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (effectiveTab != ContextPanelTab.preview)
+              if (effectiveTab != ContextPanelTab.review)
                 switch (effectiveTab) {
-                  ContextPanelTab.review => ReviewTab(
-                    diffs: diffs,
-                    workspacePath: state?.workspacePath,
-                    focusedToolCallId: widget.focusedReviewToolCallId,
-                    focusRevision: widget.reviewFocusRevision,
-                    settings: widget.settings,
-                  ),
                   ContextPanelTab.plan => PlanTab(
                     entries: plan,
                     progress: progress,
@@ -621,30 +704,27 @@ final class _ContextPanelState extends State<ContextPanel> {
                     logBuffer: widget.logBuffer,
                     showHeader: false,
                   ),
-                  ContextPanelTab.preview => const SizedBox.shrink(),
+                  ContextPanelTab.review => const SizedBox.shrink(),
                 },
-              if (widget.previewRequest != null ||
-                  effectiveTab == ContextPanelTab.preview)
-                Offstage(
-                  key: const ValueKey<String>('context-preview-pane'),
-                  offstage: effectiveTab != ContextPanelTab.preview,
-                  child: ExcludeFocus(
-                    excluding: effectiveTab != ContextPanelTab.preview,
-                    child: FilePreviewPane(
-                      request: widget.previewRequest,
-                      settings: widget.settings,
-                      onOpenFileLink: (target) =>
-                          widget.onOpenFileLink?.call(target),
-                      onOpenImageLightbox:
-                          (pathOrUrl, {bytes, displayName}) =>
-                              widget.onOpenImageLightbox?.call(
-                                pathOrUrl,
-                                bytes: bytes,
-                                displayName: displayName,
-                              ),
-                    ),
+              Offstage(
+                key: const ValueKey<String>('context-review-pane'),
+                offstage: effectiveTab != ContextPanelTab.review,
+                child: ExcludeFocus(
+                  excluding: effectiveTab != ContextPanelTab.review,
+                  child: ReviewTab(
+                    diffs: diffs,
+                    workspacePath: state?.workspacePath,
+                    previewRequest: widget.previewRequest,
+                    previewRequestRevision: widget.previewRequestRevision,
+                    focusedToolCallId: effectiveFocusedToolCallId,
+                    focusRevision: widget.reviewFocusRevision,
+                    externalRefreshToken: externalRefreshToken,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onOpenImageLightbox: widget.onOpenImageLightbox,
+                    settings: widget.settings,
                   ),
                 ),
+              ),
             ],
           ),
         ),
@@ -658,11 +738,6 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
-    size: size,
-    color: color,
-  ),
-  ContextPanelTab.preview => Icon(
-    PolyglotIcons.file,
     size: size,
     color: color,
   ),
@@ -700,6 +775,7 @@ final class _FocusViewTriggerState extends State<_FocusViewTrigger> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final radius = BorderRadius.circular(7);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -707,71 +783,89 @@ final class _FocusViewTriggerState extends State<_FocusViewTrigger> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          curve: PolyglotMotion.easeOut,
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.compact ? 6 : 8,
-            vertical: 5,
-          ),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? colors.bgHover
-                : colors.bgHover.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _tabIcon(widget.tab, colors.accentPrimary, 13.5),
-              SizedBox(width: widget.compact ? 5 : 7),
-              Flexible(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 12.5,
-                          weight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (widget.badge != null) ...[
-                      SizedBox(width: widget.compact ? 4 : 6),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: widget.compact ? 46 : 72,
-                        ),
-                        child: Text(
-                          widget.badge!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.monoBadge(
-                            colors.accentPrimary,
-                            size: 11,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.bgHover.withValues(alpha: 0.5),
+                  borderRadius: radius,
                 ),
               ),
-              const SizedBox(width: 4),
-              Icon(
-                PolyglotIcons.chevronDown,
-                size: 13.5,
-                color: colors.textMuted,
+            ),
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: _hovered ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover,
+                    borderRadius: radius,
+                  ),
+                ),
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.compact ? 6 : 8,
+                vertical: 5,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _tabIcon(widget.tab, colors.accentPrimary, 13.5),
+                  SizedBox(width: widget.compact ? 5 : 7),
+                  Flexible(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            widget.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (widget.badge != null) ...[
+                          SizedBox(width: widget.compact ? 4 : 6),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: widget.compact ? 46 : 72,
+                            ),
+                            child: Text(
+                              widget.badge!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.monoBadge(
+                                colors.accentPrimary,
+                                size: 11,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    PolyglotIcons.chevronDown,
+                    size: 13.5,
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -780,6 +874,7 @@ final class _FocusViewTriggerState extends State<_FocusViewTrigger> {
 
 final class _QuickJumpButton extends StatefulWidget {
   const _QuickJumpButton({
+    super.key,
     required this.tooltip,
     required this.icon,
     this.trailing,
@@ -803,6 +898,7 @@ final class _QuickJumpButtonState extends State<_QuickJumpButton> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final radius = BorderRadius.circular(6);
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -812,27 +908,39 @@ final class _QuickJumpButtonState extends State<_QuickJumpButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: PolyglotMotion.fast(context),
-            curve: PolyglotMotion.easeOut,
-            padding: EdgeInsets.symmetric(
-              horizontal: widget.compact ? 4 : 6,
-              vertical: 4,
-            ),
-            decoration: BoxDecoration(
-              color: _hovered ? colors.bgHover : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                widget.icon,
-                if (widget.trailing != null) ...[
-                  SizedBox(width: widget.compact ? 3 : 4),
-                  widget.trailing!,
-                ],
-              ],
-            ),
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.bgHover,
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: widget.compact ? 4 : 6,
+                  vertical: 4,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    widget.icon,
+                    if (widget.trailing != null) ...[
+                      SizedBox(width: widget.compact ? 3 : 4),
+                      widget.trailing!,
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -867,6 +975,7 @@ final class _SwitcherRowState extends State<_SwitcherRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final radius = BorderRadius.circular(8);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       child: MouseRegion(
@@ -876,64 +985,86 @@ final class _SwitcherRowState extends State<_SwitcherRow> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? colors.bgHover
-                  : (widget.selected
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: widget.selected
                         ? colors.bgAccentSubtle.withValues(alpha: 0.65)
-                        : Colors.transparent),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              children: [
-                _tabIcon(
-                  widget.tab,
-                  widget.selected ? colors.accentPrimary : colors.textSecondary,
-                  14,
-                ),
-                const SizedBox(width: 9),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(
-                      widget.label,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 12.5,
-                        weight: widget.selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
-                    ),
-                    if (widget.badge != null) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        widget.badge!,
-                        style: PolyglotTypography.monoBadge(
-                          widget.selected
-                              ? colors.accentPrimary
-                              : colors.textMuted,
-                          size: 11,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const Spacer(),
-                Text(
-                  widget.shortcut,
-                  style: PolyglotTypography.monoBadge(
-                    colors.textMuted,
-                    size: 10,
-                    weight: FontWeight.w400,
+                        : Colors.transparent,
+                    borderRadius: radius,
                   ),
                 ),
-              ],
-            ),
+              ),
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.bgHover,
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+                child: Row(
+                  children: [
+                    _tabIcon(
+                      widget.tab,
+                      widget.selected
+                          ? colors.accentPrimary
+                          : colors.textSecondary,
+                      14,
+                    ),
+                    const SizedBox(width: 9),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          widget.label,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: widget.selected
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
+                        ),
+                        if (widget.badge != null) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            widget.badge!,
+                            style: PolyglotTypography.monoBadge(
+                              widget.selected
+                                  ? colors.accentPrimary
+                                  : colors.textMuted,
+                              size: 11,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      widget.shortcut,
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),

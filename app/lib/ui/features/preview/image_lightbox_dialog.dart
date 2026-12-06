@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -12,7 +13,14 @@ import '../../../infra/desktop_window.dart';
 import '../../../services/app_settings.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/primitives.dart';
+import 'plugins/image_media_preview_plugin.dart';
+
+const _studioChromeBg = Color(0xFF131720);
+const _studioViewportBg = Color(0xFF0B0E14);
+const _studioButtonBg = Color(0xFF1F2536);
+const _studioButtonHoverBg = Color(0xFF2A3248);
+const _studioTextPrimary = Color(0xFFF3EFE6);
+const _studioTextSecondary = Color(0xFFA3ABB9);
 
 /// Single gallery item rendered inside [ImageLightboxDialog].
 @immutable
@@ -31,7 +39,31 @@ final class LightboxImageItem {
 
   bool get isSvg =>
       displayName.toLowerCase().endsWith('.svg') ||
-      (path?.toLowerCase().endsWith('.svg') ?? false);
+      PolyglotImageCodec.isSvgSource(path) ||
+      PolyglotImageCodec.isSvgSource(url);
+
+  bool get hasLocalDiskPath {
+    final pth = path?.trim();
+    if (pth == null || pth.isEmpty) return false;
+    return !PolyglotImageCodec.isDataUri(pth) &&
+        !PolyglotImageCodec.isRemoteUrl(pth);
+  }
+
+  String get effectiveDisplayName {
+    final trimmed = displayName.trim();
+    if (trimmed.isEmpty ||
+        PolyglotImageCodec.isDataUri(trimmed) ||
+        trimmed.startsWith('svg+xml;') ||
+        trimmed.contains(';base64,')) {
+      final rawUri = PolyglotImageCodec.isDataUri(url)
+          ? url!
+          : PolyglotImageCodec.isDataUri(path)
+          ? path!
+          : trimmed;
+      return PolyglotImageCodec.displayNameForDataUri(rawUri);
+    }
+    return displayName;
+  }
 }
 
 /// Centered Aerospace Lightbox modal (`900×600` responsive) matching Figma
@@ -136,61 +168,133 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
     _photoController.rotation = _quarterTurns * (math.pi / 2);
   }
 
-  Widget _buildErrorFallback(
-    PolyglotColors colors, {
-    String message = 'Unable to decode image.',
-  }) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.broken_image_outlined,
-            size: 26,
-            color: colors.textMuted,
+  Widget _buildErrorFallback({String message = 'Unable to decode image.'}) =>
+      Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.broken_image_outlined,
+                size: 26,
+                color: _studioTextSecondary,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: PolyglotTypography.uiLabel(
+                  _studioTextSecondary,
+                  size: 12.5,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 10),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: PolyglotTypography.uiLabel(colors.textMuted, size: 12.5),
-          ),
-        ],
-      ),
-    ),
-  );
+        ),
+      );
 
-  Widget? _svgWidgetFor(
-    LightboxImageItem item,
-    PolyglotColors colors, {
+  ({Widget widget, Size displaySize})? _svgContentFor(
+    LightboxImageItem item, {
     required Widget fallback,
+    bool sizedForStage = true,
   }) {
+    String? svgSource;
+    String? remoteUrl;
+    File? localFile;
+
     if (item.bytes != null && item.bytes!.isNotEmpty) {
-      return SvgPicture.memory(
-        item.bytes!,
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => fallback,
+      svgSource = utf8.decode(item.bytes!, allowMalformed: true);
+    } else if (PolyglotImageCodec.isDataUri(item.url)) {
+      svgSource = PolyglotImageCodec.decodeDataUri(item.url!)?.svgText;
+    } else if (PolyglotImageCodec.isDataUri(item.path)) {
+      svgSource = PolyglotImageCodec.decodeDataUri(item.path!)?.svgText;
+    } else if (PolyglotImageCodec.isRemoteUrl(item.url)) {
+      remoteUrl = item.url!.trim();
+    } else if (PolyglotImageCodec.isRemoteUrl(item.path)) {
+      remoteUrl = item.path!.trim();
+    } else if (item.hasLocalDiskPath) {
+      final candidate = File(item.path!.trim());
+      if (candidate.existsSync()) {
+        localFile = candidate;
+        try {
+          final text = candidate.readAsStringSync();
+          if (text.trim().isNotEmpty) {
+            svgSource = text;
+          }
+        } catch (_) {
+          // Fall back to SvgPicture.file below.
+        }
+      }
+    }
+
+    final displaySize = PolyglotImageCodec.normalizedSvgCanvasSize(svgSource);
+    final w = sizedForStage ? displaySize.width : null;
+    final h = sizedForStage ? displaySize.height : null;
+
+    if (svgSource != null && svgSource.trim().isNotEmpty) {
+      return (
+        widget: SvgPicture.string(
+          svgSource,
+          width: w,
+          height: h,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+        displaySize: displaySize,
       );
     }
-    if (item.path != null && File(item.path!).existsSync()) {
-      return SvgPicture.file(
-        File(item.path!),
-        fit: BoxFit.contain,
-        errorBuilder: (_, _, _) => fallback,
+    if (remoteUrl != null) {
+      return (
+        widget: SvgPicture.network(
+          remoteUrl,
+          width: w,
+          height: h,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+        displaySize: displaySize,
+      );
+    }
+    if (localFile != null) {
+      return (
+        widget: SvgPicture.file(
+          localFile,
+          width: w,
+          height: h,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => fallback,
+        ),
+        displaySize: displaySize,
       );
     }
     return null;
   }
 
   ImageProvider? _providerFor(LightboxImageItem item) {
-    if (item.bytes != null) return MemoryImage(item.bytes!);
-    if (item.url != null &&
-        (item.url!.startsWith('http://') || item.url!.startsWith('https://'))) {
-      return NetworkImage(item.url!);
+    if (item.bytes != null && item.bytes!.isNotEmpty) {
+      return MemoryImage(item.bytes!);
     }
-    if (item.path != null && File(item.path!).existsSync()) {
-      return FileImage(File(item.path!));
+    if (PolyglotImageCodec.isDataUri(item.url)) {
+      final decoded = PolyglotImageCodec.decodeDataUri(item.url!);
+      if (decoded?.rasterBytes != null && decoded!.rasterBytes!.isNotEmpty) {
+        return MemoryImage(decoded.rasterBytes!);
+      }
+    }
+    if (PolyglotImageCodec.isDataUri(item.path)) {
+      final decoded = PolyglotImageCodec.decodeDataUri(item.path!);
+      if (decoded?.rasterBytes != null && decoded!.rasterBytes!.isNotEmpty) {
+        return MemoryImage(decoded.rasterBytes!);
+      }
+    }
+    if (PolyglotImageCodec.isRemoteUrl(item.url)) {
+      return NetworkImage(item.url!.trim());
+    }
+    if (PolyglotImageCodec.isRemoteUrl(item.path)) {
+      return NetworkImage(item.path!.trim());
+    }
+    if (item.hasLocalDiskPath && File(item.path!.trim()).existsSync()) {
+      return FileImage(File(item.path!.trim()));
     }
     return null;
   }
@@ -201,14 +305,10 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
     final hasMultiple = widget.items.length > 1;
     final current = _current;
     final provider = current.isSvg ? null : _providerFor(current);
-    final svgWidget = current.isSvg
-        ? _svgWidgetFor(
+    final svgContent = current.isSvg
+        ? _svgContentFor(
             current,
-            colors,
-            fallback: _buildErrorFallback(
-              colors,
-              message: 'Unable to render SVG.',
-            ),
+            fallback: _buildErrorFallback(message: 'Unable to render SVG.'),
           )
         : null;
 
@@ -243,12 +343,14 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
             constraints: const BoxConstraints(maxWidth: 920, maxHeight: 640),
             child: Container(
               decoration: BoxDecoration(
-                color: colors.bgElevated,
+                color: _studioChromeBg,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: colors.borderStrong),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.45),
+                    color: Colors.black.withValues(alpha: 0.55),
                     offset: const Offset(0, 22),
                     blurRadius: 48,
                     spreadRadius: -8,
@@ -259,11 +361,11 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Top control bar
+                  // Top control bar (cohesive dark-studio Aerospace chrome)
                   Container(
                     height: 46,
                     padding: const EdgeInsets.symmetric(horizontal: 14),
-                    color: colors.bgSubtle,
+                    color: _studioChromeBg,
                     child: Row(
                       children: [
                         Icon(
@@ -274,11 +376,11 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            current.displayName,
+                            current.effectiveDisplayName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.monoBadge(
-                              colors.textPrimary,
+                              _studioTextPrimary,
                               size: 12,
                             ),
                           ),
@@ -294,7 +396,7 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                               '${((val.scale ?? 1.0) * 100).round()}%',
                               textAlign: TextAlign.center,
                               style: PolyglotTypography.monoBadge(
-                                colors.textSecondary,
+                                _studioTextSecondary,
                                 size: 11,
                               ),
                             ),
@@ -305,14 +407,12 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                         const SizedBox(width: 6),
                         _LightboxBtn(label: 'Fit', onTap: _resetFit),
                         const SizedBox(width: 4),
-                        PolyglotIconButton(
+                        _LightboxIconBtn(
                           icon: Icons.rotate_right_rounded,
                           tooltip: 'Rotate 90°',
-                          size: 14,
-                          padding: const EdgeInsets.all(5),
                           onPressed: _rotate,
                         ),
-                        if (current.path != null) ...[
+                        if (current.hasLocalDiskPath) ...[
                           const SizedBox(width: 6),
                           _LightboxBtn(
                             label: 'Open',
@@ -335,11 +435,9 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                           ),
                         ],
                         const SizedBox(width: 8),
-                        PolyglotIconButton(
+                        _LightboxIconBtn(
                           icon: PolyglotIcons.close,
                           tooltip: 'Close (Esc)',
-                          size: 14,
-                          padding: const EdgeInsets.all(5),
                           onPressed: () => Navigator.of(context).pop(),
                         ),
                       ],
@@ -348,80 +446,84 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                   Divider(
                     height: 1,
                     thickness: 1,
-                    color: colors.borderSubtle.withValues(alpha: 0.45),
+                    color: Colors.white.withValues(alpha: 0.08),
                   ),
-                  // Main viewport with prev/next gallery arrows
+                  // Main viewport wrapped in ClipRect so zoomed layers never
+                  // bleed over the top control bar or bottom filmstrip.
                   Expanded(
-                    child: Container(
-                      color: const Color(0xFF0E1117),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (current.isSvg && svgWidget != null)
-                            PhotoView.customChild(
-                              key: ValueKey<String>(
-                                'lb-svg:$_index:${current.displayName}',
+                    child: ClipRect(
+                      child: ColoredBox(
+                        color: _studioViewportBg,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (current.isSvg && svgContent != null)
+                              PhotoView.customChild(
+                                key: ValueKey<String>(
+                                  'lb-svg:$_index:${current.displayName}',
+                                ),
+                                controller: _photoController,
+                                childSize: svgContent.displaySize,
+                                backgroundDecoration: const BoxDecoration(
+                                  color: Colors.transparent,
+                                ),
+                                minScale: PhotoViewComputedScale.contained * 0.4,
+                                maxScale: PhotoViewComputedScale.covered * 4.0,
+                                initialScale:
+                                    PhotoViewComputedScale.contained * 0.9,
+                                enableRotation: true,
+                                child: SizedBox.fromSize(
+                                  size: svgContent.displaySize,
+                                  child: svgContent.widget,
+                                ),
+                              )
+                            else if (provider != null)
+                              PhotoView(
+                                key: ValueKey<String>(
+                                  'lb:$_index:${current.displayName}',
+                                ),
+                                imageProvider: provider,
+                                controller: _photoController,
+                                backgroundDecoration: const BoxDecoration(
+                                  color: Colors.transparent,
+                                ),
+                                minScale: PhotoViewComputedScale.contained * 0.5,
+                                maxScale: PhotoViewComputedScale.covered * 4.0,
+                                initialScale: PhotoViewComputedScale.contained,
+                                enableRotation: true,
+                                errorBuilder: (_, _, _) =>
+                                    _buildErrorFallback(),
+                              )
+                            else
+                              _buildErrorFallback(
+                                message: 'Image preview unavailable.',
                               ),
-                              controller: _photoController,
-                              backgroundDecoration: const BoxDecoration(
-                                color: Colors.transparent,
-                              ),
-                              minScale: PhotoViewComputedScale.contained * 0.5,
-                              maxScale: PhotoViewComputedScale.covered * 4.0,
-                              initialScale: PhotoViewComputedScale.contained,
-                              enableRotation: true,
-                              child: Padding(
-                                padding: const EdgeInsets.all(28),
-                                child: svgWidget,
-                              ),
-                            )
-                          else if (provider != null)
-                            PhotoView(
-                              key: ValueKey<String>(
-                                'lb:$_index:${current.displayName}',
-                              ),
-                              imageProvider: provider,
-                              controller: _photoController,
-                              backgroundDecoration: const BoxDecoration(
-                                color: Colors.transparent,
-                              ),
-                              minScale: PhotoViewComputedScale.contained * 0.5,
-                              maxScale: PhotoViewComputedScale.covered * 4.0,
-                              initialScale: PhotoViewComputedScale.contained,
-                              enableRotation: true,
-                              errorBuilder: (_, _, _) =>
-                                  _buildErrorFallback(colors),
-                            )
-                          else
-                            _buildErrorFallback(
-                              colors,
-                              message: 'Image preview unavailable.',
-                            ),
-                          if (hasMultiple && _index > 0)
-                            Positioned(
-                              left: 14,
-                              top: 0,
-                              bottom: 0,
-                              child: Center(
-                                child: _NavArrowButton(
-                                  icon: Icons.chevron_left_rounded,
-                                  onTap: () => _selectIndex(_index - 1),
+                            if (hasMultiple && _index > 0)
+                              Positioned(
+                                left: 14,
+                                top: 0,
+                                bottom: 0,
+                                child: Center(
+                                  child: _NavArrowButton(
+                                    icon: Icons.chevron_left_rounded,
+                                    onTap: () => _selectIndex(_index - 1),
+                                  ),
                                 ),
                               ),
-                            ),
-                          if (hasMultiple && _index < widget.items.length - 1)
-                            Positioned(
-                              right: 14,
-                              top: 0,
-                              bottom: 0,
-                              child: Center(
-                                child: _NavArrowButton(
-                                  icon: Icons.chevron_right_rounded,
-                                  onTap: () => _selectIndex(_index + 1),
+                            if (hasMultiple && _index < widget.items.length - 1)
+                              Positioned(
+                                right: 14,
+                                top: 0,
+                                bottom: 0,
+                                child: Center(
+                                  child: _NavArrowButton(
+                                    icon: Icons.chevron_right_rounded,
+                                    onTap: () => _selectIndex(_index + 1),
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -430,18 +532,18 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                     Divider(
                       height: 1,
                       thickness: 1,
-                      color: colors.borderSubtle.withValues(alpha: 0.45),
+                      color: Colors.white.withValues(alpha: 0.08),
                     ),
                     Container(
                       height: 60,
                       padding: const EdgeInsets.symmetric(horizontal: 14),
-                      color: colors.bgSubtle,
+                      color: _studioChromeBg,
                       child: Row(
                         children: [
                           Text(
                             '${_index + 1} of ${widget.items.length}',
                             style: PolyglotTypography.monoBadge(
-                              colors.textMuted,
+                              _studioTextSecondary,
                               size: 11,
                             ),
                           ),
@@ -456,26 +558,27 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                               itemBuilder: (_, i) {
                                 final item = widget.items[i];
                                 final selected = i == _index;
-                                final thumbProvider =
-                                    item.isSvg ? null : _providerFor(item);
+                                final thumbProvider = item.isSvg
+                                    ? null
+                                    : _providerFor(item);
                                 final extFallback = Center(
                                   child: Text(
                                     p
-                                        .extension(item.displayName)
+                                        .extension(item.effectiveDisplayName)
                                         .replaceFirst('.', '')
                                         .toUpperCase(),
                                     style: PolyglotTypography.monoBadge(
-                                      colors.textMuted,
+                                      _studioTextSecondary,
                                       size: 9.5,
                                     ),
                                   ),
                                 );
                                 final svgThumb = item.isSvg
-                                    ? _svgWidgetFor(
+                                    ? _svgContentFor(
                                         item,
-                                        colors,
                                         fallback: extFallback,
-                                      )
+                                        sizedForStage: false,
+                                      )?.widget
                                     : null;
                                 return MouseRegion(
                                   cursor: SystemMouseCursors.click,
@@ -484,12 +587,14 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                                     child: Container(
                                       width: 56,
                                       decoration: BoxDecoration(
-                                        color: colors.bgCanvas,
+                                        color: _studioViewportBg,
                                         borderRadius: BorderRadius.circular(6),
                                         border: Border.all(
                                           color: selected
                                               ? colors.accentPrimary
-                                              : colors.borderSubtle,
+                                              : Colors.white.withValues(
+                                                  alpha: 0.14,
+                                                ),
                                           width: selected ? 1.8 : 1,
                                         ),
                                       ),
@@ -503,13 +608,16 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
                                           ? Image(
                                               image: thumbProvider,
                                               fit: BoxFit.cover,
-                                              errorBuilder: (_, _, _) => Center(
-                                                child: Icon(
-                                                  Icons.broken_image_outlined,
-                                                  size: 16,
-                                                  color: colors.textMuted,
-                                                ),
-                                              ),
+                                              errorBuilder: (_, _, _) =>
+                                                  const Center(
+                                                    child: Icon(
+                                                      Icons
+                                                          .broken_image_outlined,
+                                                      size: 16,
+                                                      color:
+                                                          _studioTextSecondary,
+                                                    ),
+                                                  ),
                                             )
                                           : extFallback,
                                     ),
@@ -532,26 +640,90 @@ final class _ImageLightboxDialogState extends State<ImageLightboxDialog> {
   }
 }
 
-final class _LightboxBtn extends StatelessWidget {
+final class _LightboxBtn extends StatefulWidget {
   const _LightboxBtn({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return PolyglotChip(
-      onTap: onTap,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      borderRadius: 6,
-      backgroundColor: colors.bgHover,
-      child: Text(
-        label,
-        style: PolyglotTypography.uiLabel(colors.textPrimary, size: 11),
+  State<_LightboxBtn> createState() => _LightboxBtnState();
+}
+
+final class _LightboxBtnState extends State<_LightboxBtn> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.click,
+    onEnter: (_) => setState(() => _hovered = true),
+    onExit: (_) => setState(() => _hovered = false),
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.onTap,
+      child: AnimatedContainer(
+        duration: PolyglotMotion.fast(context),
+        curve: PolyglotMotion.easeOut,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: _hovered ? _studioButtonHoverBg : _studioButtonBg,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        ),
+        child: Text(
+          widget.label,
+          style: PolyglotTypography.uiLabel(_studioTextPrimary, size: 11),
+        ),
       ),
-    );
-  }
+    ),
+  );
+}
+
+final class _LightboxIconBtn extends StatefulWidget {
+  const _LightboxIconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  State<_LightboxIconBtn> createState() => _LightboxIconBtnState();
+}
+
+final class _LightboxIconBtnState extends State<_LightboxIconBtn> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: widget.tooltip,
+    child: MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onPressed,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          curve: PolyglotMotion.easeOut,
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: _hovered ? _studioButtonHoverBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Icon(
+            widget.icon,
+            size: 14,
+            color: _hovered ? _studioTextPrimary : _studioTextSecondary,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 final class _NavArrowButton extends StatelessWidget {
@@ -573,7 +745,7 @@ final class _NavArrowButton extends StatelessWidget {
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
         ),
-        child: Icon(icon, size: 20, color: Colors.white),
+        child: Icon(icon, size: 20, color: _studioTextPrimary),
       ),
     ),
   );

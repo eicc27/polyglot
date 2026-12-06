@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_connection.dart';
@@ -104,7 +105,11 @@ final class SessionController extends ChangeNotifier {
            _profile,
          ).normalizeConfigOptions(snapshot.configOptions),
        ),
-       _entryCounter = snapshot.entries.length;
+       _entryCounter = snapshot.entries.length {
+    if (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty) {
+      unawaited(refreshTouchedFileStatuses());
+    }
+  }
 
   AgentProfile _profile;
   String? _executableOverride;
@@ -129,6 +134,8 @@ final class SessionController extends ChangeNotifier {
   int _entryCounter = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
+  DateTime? _activeTurnStartedAt;
+  int _fileStatusRefreshSeq = 0;
   final Set<String> _suppressedPlanToolIds = <String>{};
   final Set<String> _suppressedQuestionToolIds = <String>{};
 
@@ -438,6 +445,86 @@ final class SessionController extends ChangeNotifier {
     return (result: created, resumed: false);
   }
 
+  /// Probes the local filesystem for every unique file path referenced by
+  /// [SessionSnapshot.touchedFiles] and [SessionSnapshot.allDiffs], updating
+  /// [SessionSnapshot.deletedFilePaths] with canonical keys that no longer
+  /// exist on disk.
+  ///
+  /// Only checks disk existence when the session workspace directory exists on
+  /// disk or the target file's parent directory exists on disk, so synthetic
+  /// test paths (e.g. `/repo/...`) are never falsely flagged as deleted.
+  Future<void> refreshTouchedFileStatuses() async {
+    if (_disposed) return;
+    final seq = ++_fileStatusRefreshSeq;
+    final snapshot = _state;
+    final candidatePaths = <String>{
+      for (final file in snapshot.touchedFiles) file.path,
+      for (final diff in snapshot.allDiffs) diff.path,
+    };
+    if (candidatePaths.isEmpty) {
+      if (snapshot.deletedFilePaths.isNotEmpty) {
+        final next = SessionReducer.setDeletedFilePaths(
+          _state,
+          const <String>{},
+        );
+        if (!identical(next, _state)) {
+          _updateState(next, persist: false);
+        }
+      }
+      return;
+    }
+
+    final workspacePath = snapshot.workspacePath.trim();
+    final workspaceExists =
+        snapshot.hasWorkspace && Directory(workspacePath).existsSync();
+
+    final deletedKeys = <String>{};
+    for (final rawPath in candidatePaths) {
+      if (_disposed || seq != _fileStatusRefreshSeq) return;
+      final norm = normalizeAcpPath(rawPath);
+      if (norm.isEmpty) continue;
+      final isAbs =
+          p.isAbsolute(norm) ||
+          norm.startsWith('/') ||
+          RegExp(r'^[A-Za-z]:/').hasMatch(norm);
+      final String resolved;
+      if (isAbs) {
+        resolved = norm;
+      } else if (snapshot.hasWorkspace) {
+        resolved = p.normalize(p.join(workspacePath, norm));
+      } else {
+        continue;
+      }
+
+      final file = File(resolved);
+      var canVerify = workspaceExists;
+      if (!canVerify) {
+        try {
+          canVerify = await file.parent.exists();
+        } catch (_) {
+          canVerify = false;
+        }
+      }
+      if (!canVerify) continue;
+
+      try {
+        final exists = await file.exists();
+        if (!exists) {
+          deletedKeys.add(canonicalFileKey(norm));
+          deletedKeys.add(canonicalFileKey(resolved));
+        }
+      } catch (_) {
+        // Ignore transient filesystem errors when probing existence.
+      }
+    }
+
+    if (_disposed || seq != _fileStatusRefreshSeq) return;
+    final next = SessionReducer.setDeletedFilePaths(_state, deletedKeys);
+    if (!identical(next, _state)) {
+      _updateState(next, persist: false);
+    }
+  }
+
   /// Applies a live execution plan update pushed directly from Polyglot's
   /// built-in loopback MCP `polyglot_plan:update_plan` tool.
   void applyExternalPlan(List<PlanEntry> entries) {
@@ -518,6 +605,26 @@ final class SessionController extends ChangeNotifier {
         update is ToolCallPatchUpdate ||
         update is GoalUpdate) {
       _persistNow();
+    }
+    if ((update is ToolCallPatchUpdate &&
+            update.status == ToolCallStatus.completed) ||
+        (update is ToolCallStartUpdate &&
+            update.status == ToolCallStatus.completed)) {
+      final tcId = update is ToolCallPatchUpdate
+          ? update.toolCallId
+          : (update as ToolCallStartUpdate).toolCallId;
+      ToolCallEntry? matchedTool;
+      for (var i = _state.entries.length - 1; i >= 0; i--) {
+        final entry = _state.entries[i];
+        if (entry is ToolCallEntry && entry.toolCallId == tcId) {
+          matchedTool = entry;
+          break;
+        }
+      }
+      if (matchedTool != null &&
+          (matchedTool.isEditKind || matchedTool.isExecuteKind)) {
+        unawaited(refreshTouchedFileStatuses());
+      }
     }
   }
 
@@ -698,12 +805,14 @@ final class SessionController extends ChangeNotifier {
         .map(PromptAttachmentSummary.fromAttachment)
         .toList(growable: false);
 
+    final turnStartedAt = _clock();
+    _activeTurnStartedAt = turnStartedAt;
     _applyReduceResult(
       SessionReducer.startPrompt(
         _state,
         text: displayText,
         entryId: _nextEntryId(),
-        now: _clock(),
+        now: turnStartedAt,
         attachments: attSummaries,
         invokedSkillLabel: invokedSkillLabel,
         compatNotice: compatNotice,
@@ -740,12 +849,28 @@ final class SessionController extends ChangeNotifier {
         sessionId: acpSessionId,
         prompt: blocks,
       );
-      if (_disposed) return;
+      if (_disposed) {
+        _activeTurnStartedAt = null;
+        return;
+      }
+      final finishedAt = _clock();
+      final startedAt = _activeTurnStartedAt;
+      _activeTurnStartedAt = null;
+      final turnDurationMs = startedAt != null
+          ? finishedAt.difference(startedAt).inMilliseconds
+          : null;
       _applyReduceResult(
-        SessionReducer.finishPrompt(_state, result: result, now: _clock()),
+        SessionReducer.finishPrompt(
+          _state,
+          result: result,
+          now: finishedAt,
+          turnDurationMs: turnDurationMs,
+        ),
       );
       _persistNow();
+      unawaited(refreshTouchedFileStatuses());
     } catch (error) {
+      _activeTurnStartedAt = null;
       if (_disposed) return;
       // Preserve unsent handoff context if the turn failed before completion.
       if (handoff != null && handoff.isNotEmpty && _pendingHandoffContext == null) {
@@ -758,6 +883,7 @@ final class SessionController extends ChangeNotifier {
       );
       _persistNow();
     } finally {
+      _activeTurnStartedAt = null;
       if (!_disposed) {
         if (restoreCollabPlanAfterTurn) {
           await setCollaborationPlanMode(false);
@@ -1008,6 +1134,7 @@ final class SessionController extends ChangeNotifier {
 
   /// Cancels the currently running turn via `session/cancel`.
   void cancelTurn() {
+    _activeTurnStartedAt = null;
     if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
       _elicitationCompleter!.complete(const ElicitationResponse.cancel());
       _elicitationCompleter = null;
@@ -1414,6 +1541,7 @@ final class SessionController extends ChangeNotifier {
   Future<void> close() async {
     if (_disposed) return;
     _disposed = true;
+    _activeTurnStartedAt = null;
     planMcpServer?.unregisterSession(_state.id);
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
       _permissionCompleter!.complete(const PermissionCancelled());
@@ -1647,6 +1775,12 @@ final class SessionManager extends ChangeNotifier {
   void selectSession(String? sessionId) {
     if (_activeSessionId == sessionId) return;
     _activeSessionId = sessionId;
+    final selected = activeSession;
+    if (selected != null &&
+        (selected.state.touchedFiles.isNotEmpty ||
+            selected.state.allDiffs.isNotEmpty)) {
+      unawaited(selected.refreshTouchedFileStatuses());
+    }
     notifyListeners();
   }
 
