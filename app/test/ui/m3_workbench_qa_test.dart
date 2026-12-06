@@ -402,8 +402,16 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
 
         // Open Sidebar and Context Panel via title bar icons
-        await tester.tap(find.byTooltip('Toggle sidebar (Ctrl+B)'));
-        await tester.tap(find.byTooltip('Toggle context panel (Ctrl+J)'));
+        await tester.tap(
+          find.byTooltip(
+            'Toggle sidebar (${DefaultShortcuts.toggleSidebar.platformLabel})',
+          ),
+        );
+        await tester.tap(
+          find.byTooltip(
+            'Toggle context panel (${DefaultShortcuts.toggleContextPanel.platformLabel})',
+          ),
+        );
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 350));
 
