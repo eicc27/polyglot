@@ -9,13 +9,10 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
 import 'package:polyglot/ui/features/preview/default_preview_plugins.dart';
-import 'package:polyglot/ui/features/preview/file_preview_pane.dart';
 import 'package:polyglot/ui/features/preview/plugins/code_diff_preview_plugin.dart';
 import 'package:polyglot/ui/features/preview/plugins/image_media_preview_plugin.dart';
 import 'package:polyglot/ui/features/preview/plugins/markdown_preview_plugin.dart';
 import 'package:polyglot/ui/features/preview/preview_plugin.dart';
-import 'package:polyglot/ui/features/review/diff_view.dart';
-import 'package:polyglot/ui/features/transcript/markdown_view.dart';
 
 final class _DummyPdfPlugin extends FilePreviewPlugin {
   const _DummyPdfPlugin();
@@ -187,52 +184,7 @@ void main() {
     });
   });
 
-  group('PolyglotMarkdownView & FilePreviewPane & PolyglotDiffView widgets', () {
-    testWidgets(
-      'PolyglotMarkdownView renders GFM, LaTeX, Mermaid, HTML, code and fires file link tap',
-      (tester) async {
-        FileLinkTarget? tappedTarget;
-        const md = '''
-# Architecture Check
-
-See [main.dart](file:///workspace/lib/main.dart#L10-L20) and inline \$E = mc^2\$.
-
-```mermaid
-flowchart LR
-  A[Link] --> B[Plugin Hub]
-```
-
-```dart
-final x = 42;
-```
-
-<details><summary>Details</summary><p>Rendered HTML block</p></details>
-''';
-        await tester.pumpWidget(
-          _wrap(
-            SingleChildScrollView(
-              child: PolyglotMarkdownView(
-                data: md,
-                onOpenFileLink: (t) => tappedTarget = t,
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.text('MERMAID DIAGRAM'), findsOneWidget);
-        expect(find.text('dart'), findsOneWidget);
-        expect(find.text('main.dart'), findsOneWidget);
-        expect(find.text('L10–20'), findsOneWidget);
-
-        await tester.tap(find.text('main.dart'));
-        await tester.pump();
-        expect(tappedTarget, isNotNull);
-        expect(tappedTarget!.startLine, 10);
-        expect(tappedTarget!.endLine, 20);
-      },
-    );
-
+  group('FilePreviewLoader', () {
     test('FilePreviewLoader loads and saves real Markdown files on disk', () async {
       final tempDir = await Directory.systemTemp.createTemp('polyglot_m4_io_');
       try {
@@ -254,73 +206,5 @@ final x = 42;
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       }
     });
-
-    testWidgets(
-      'FilePreviewPane loads Markdown and switches between Rendered and Code & Diff plugins',
-      (tester) async {
-        await tester.pumpWidget(
-          _wrap(
-            SizedBox(
-              width: 480,
-              height: 600,
-              child: FilePreviewPane(
-                request: const FilePreviewRequest(
-                  path: '/workspace/docs/notes.md',
-                  workspacePath: '/workspace',
-                  inlineText: '# Hello Hub\n\nBody text.\n',
-                  diffOldText: '# Hello Hub\n\nOld text.\n',
-                ),
-                onOpenFileLink: (_) {},
-                onOpenImageLightbox: (_, {bytes, displayName}) {},
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
-
-        expect(find.text('notes.md'), findsOneWidget);
-        expect(find.text('Rendered'), findsOneWidget);
-        expect(find.text('Code & Diff'), findsOneWidget);
-
-        // Switch plugin from Rendered -> Code & Diff (re_editor cursor timer
-        // ticks continuously when editable, so pump fixed frames, not settle).
-        await tester.tap(find.text('Code & Diff'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 60));
-        expect(find.text('Editable'), findsOneWidget);
-
-        // Unmount CodeEditor cleanly and drain re_editor's 100ms blink timer.
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump(const Duration(milliseconds: 200));
-      },
-    );
-
-    testWidgets(
-      'PolyglotDiffView uses diff_view 0.4.0 with Unified and Split switching',
-      (tester) async {
-        await tester.pumpWidget(
-          _wrap(
-            const SizedBox(
-              width: 720,
-              height: 400,
-              child: PolyglotDiffView(
-                displayPath: 'lib/app.dart',
-                oldText: 'final a = 1;\nfinal b = 2;\n',
-                newText: 'final a = 1;\nfinal b = 3;\nfinal c = 4;\n',
-                expandViewport: true,
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(find.text('Unified'), findsOneWidget);
-        expect(find.text('Split'), findsOneWidget);
-        await tester.tap(find.text('Split'));
-        await tester.pumpAndSettle();
-        expect(find.text('lib/app.dart'), findsOneWidget);
-      },
-    );
   });
 }

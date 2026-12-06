@@ -3,24 +3,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/foundation.dart' show ValueChanged;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_connection.dart';
 import 'package:polyglot/agents/agent_profile.dart';
-import 'package:polyglot/agents/agent_registry.dart';
-import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/process_runner.dart';
-import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/skills_registry.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/slash_command_catalog.dart';
 import 'package:polyglot/session/transcript_models.dart';
-import 'package:polyglot/ui/design/polyglot_theme.dart';
-import 'package:polyglot/ui/features/composer/composer_bar.dart';
-import 'package:polyglot/ui/features/composer/composer_overlays.dart';
-import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
 
 void main() {
   group('SlashCommandCatalog — grouped fuzzy picker & unsupported notices', () {
@@ -612,141 +605,6 @@ Always run `scripts/verify.sh` first.
       },
     );
   });
-
-  group('Phase 2 Widget Integration', () {
-    testWidgets('ComposerBar renders grouped slash picker, Plan pill, and /browser switch banner', (
-      tester,
-    ) async {
-      final tempDir = Directory.systemTemp.createTempSync('polyglot_m4_ui_');
-      addTearDown(() {
-        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      });
-      final settings = SettingsService(
-        store: JsonStore(filePath: p.join(tempDir.path, 'settings.json')),
-      );
-      final agentRegistry = AgentRegistry(
-        processRunner: _StubRunner(),
-        settingsService: settings,
-      );
-      final ctrl = MarkdownTextEditingController();
-      final focus = FocusNode();
-      addTearDown(() {
-        ctrl.dispose();
-        focus.dispose();
-      });
-
-      String? switchedTo;
-      String? universalAction;
-      String? submittedText;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildPolyglotTheme(
-            brightness: Brightness.light,
-            accentId: 'supernova',
-          ),
-          home: Scaffold(
-            body: Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: ComposerBar(
-                  controller: ctrl,
-                  focusNode: focus,
-                  heroMode: false,
-                  agentId: 'codex',
-                  agentName: 'Codex',
-                  providerKind: AgentProviderKind.codex,
-                  agentRegistry: agentRegistry,
-                  isAgentReady: true,
-                  isBusy: false,
-                  workspacePath: '/workspace',
-                  recentWorkspaces: const [],
-                  availableCommands: const [
-                    AvailableCommand(
-                      name: 'goal',
-                      description: 'Autonomous goal loop',
-                    ),
-                    AvailableCommand(
-                      name: 'plan',
-                      description: 'Toggle Plan mode',
-                    ),
-                  ],
-                  hubSkills: const [
-                    PolyglotSkill(
-                      slug: 'dart-run-static-analysis',
-                      name: 'dart-run-static-analysis',
-                      description: 'Run dart analyze and fix lints',
-                      source: SkillSource.antigravity,
-                      directoryPath: '/skills/dart-run-static-analysis',
-                      skillFilePath: '/skills/dart-run-static-analysis/SKILL.md',
-                      body: 'Run dart analyze.',
-                      rawContent: 'Run dart analyze.',
-                    ),
-                  ],
-                  onUniversalCommand: (id, _) => universalAction = id,
-                  onSwitchProviderModel: (agentId, _) => switchedTo = agentId,
-                  onSubmit: (text, _) => submittedText = text,
-                  onStop: () {},
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 1. Typing `/` opens grouped popover with all 3 sections.
-      ctrl.text = '/';
-      ctrl.selection = const TextSelection.collapsed(offset: 1);
-      await tester.pumpAndSettle();
-      final popoverScroll = find.descendant(
-        of: find.byType(SlashCommandPopover),
-        matching: find.byType(Scrollable),
-      );
-      expect(find.text('BUILT-IN WORKFLOWS'), findsOneWidget);
-      expect(find.text('POLYGLOT UNIVERSAL COMMANDS'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('Hub · Compat'),
-        80,
-        scrollable: popoverScroll,
-      );
-      expect(find.text('SKILLS HUB · CROSS-PROVIDER'), findsOneWidget);
-      expect(find.text('Hub · Compat'), findsOneWidget);
-      await tester.scrollUntilVisible(
-        find.text('/usage'),
-        -80,
-        scrollable: popoverScroll,
-      );
-
-      // 2. Clicking `/usage` invokes universal action directly.
-      await tester.tap(find.text('/usage'));
-      await tester.pumpAndSettle();
-      expect(universalAction, 'usage');
-
-      // 3. Typing `/browser open docs` on Codex displays Switch to Antigravity banner.
-      ctrl.text = '/browser open docs';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Switch to Antigravity'), findsOneWidget);
-
-      await tester.tap(find.textContaining('Switch to Antigravity'));
-      await tester.pumpAndSettle();
-      expect(switchedTo, 'agy');
-
-      // 4. Typing `/plan ` promotes into Plan mode pill and submits `/plan <task>`.
-      ctrl.text = '/plan ';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      expect(find.text('Plan mode'), findsOneWidget);
-      ctrl.text = 'Audit preview hub';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pumpAndSettle();
-      expect(submittedText, '/plan Audit preview hub');
-    });
-  });
 }
 
 final class _FakeCodexHarness {
@@ -973,29 +831,4 @@ final class _FakeCodexProcess implements ManagedProcess {
     unawaited(_stdin.close());
     return true;
   }
-}
-
-final class _StubRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => '/usr/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
 }

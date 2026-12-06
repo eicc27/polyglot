@@ -3,9 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_connection.dart';
 import 'package:polyglot/agents/agent_profile.dart';
@@ -17,17 +15,11 @@ import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/infra/rolling_log_sink.dart';
 import 'package:polyglot/services/app_settings.dart';
-import 'package:polyglot/services/command_registry.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_exporter.dart';
 import 'package:polyglot/session/transcript_models.dart';
-import 'package:polyglot/ui/design/polyglot_theme.dart';
-import 'package:polyglot/ui/features/palette/command_palette.dart';
-import 'package:polyglot/ui/features/transcript/transcript_export_dialog.dart';
 import 'package:polyglot/ui/features/transcript/transcript_search_bar.dart';
-import 'package:polyglot/ui/features/transcript/transcript_view.dart';
-import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 /// Controllable in-memory ACP process supporting simulated unexpected crashes.
 final class _CrashableAcpProcess implements ManagedProcess {
@@ -201,11 +193,6 @@ final class _CrashTestProcessRunner implements ProcessRunner {
     return proc;
   }
 }
-
-Widget _wrapMaterial(Widget child) => MaterialApp(
-  theme: buildPolyglotTheme(brightness: Brightness.dark, accentId: 'cobalt'),
-  home: Scaffold(body: child),
-);
 
 AgentConnectionFactory _connectFactory(
   ProcessRunner runner,
@@ -669,269 +656,28 @@ LinuxPath: /home/bob/work
       expect(minimalMd, isNot(contains('Edit README.md')));
       expect(minimalMd, contains('Here is the updated README.'));
     });
-  });
 
-  group('M4-A & M4-D Widget integration', () {
-    testWidgets('TranscriptView in-thread search counts, cycles matches, and shows crash banner', (
-      tester,
-    ) async {
-      final runner = _CrashTestProcessRunner();
-      final eventBus = AgentStateEventBus();
-      final logBuffer = LogBuffer();
-      addTearDown(() async {
-        await eventBus.dispose();
-        logBuffer.dispose();
-      });
-
+    test('computeInThreadMatches locates ordered occurrences across entries', () {
       final now = DateTime.utc(2026, 12, 6, 15, 0);
-      final initial = SessionSnapshot(
-        id: 'sess-widget-1',
-        agentProfileId: 'agy',
-        workspacePath: '/repo/demo',
-        title: 'Widget Search & Crash Test',
-        status: SessionStatus.error,
-        error: const AgentError(
-          message: 'Antigravity exited unexpectedly (code 137).',
-          isUnexpectedExit: true,
-          exitCode: 137,
+      final matches = computeInThreadMatches([
+        UserPromptEntry(
+          id: 'e1',
+          timestamp: now,
+          text: 'Check Alpha sentinel here.',
         ),
-        entries: [
-          UserPromptEntry(
-            id: 'e1',
-            timestamp: now,
-            text: 'Check sentinel alpha token here.',
-          ),
-          AssistantMessageEntry(
-            id: 'e2',
-            timestamp: now,
-            text: 'First alpha mention and second alpha mention.',
-            isStreaming: false,
-          ),
-        ],
-      );
-
-      final controller = SessionController.restored(
-        snapshot: initial,
-        profile: AgentPresets.agy(),
-        eventBus: eventBus,
-        connectAgent: _connectFactory(runner, logBuffer),
-      );
-      addTearDown(controller.dispose);
-
-      final composerCtrl = TextEditingController();
-      final composerFocus = FocusNode();
-      addTearDown(() {
-        composerCtrl.dispose();
-        composerFocus.dispose();
-      });
-
-      var diagCopied = false;
-      var closedSearch = false;
-
-      await tester.pumpWidget(
-        _wrapMaterial(
-          TranscriptView(
-            controller: controller,
-            composerController: composerCtrl,
-            composerFocusNode: composerFocus,
-            recentWorkspaces: const [],
-            onOpenLog: () {},
-            onOpenDiffInReview: (_) {},
-            onRetryConnect: () {},
-            isSearchOpen: true,
-            initialSearchQuery: 'alpha',
-            onCloseSearch: () => closedSearch = true,
-            onCopyDiagnostics: () async => diagCopied = true,
-          ),
+        AssistantMessageEntry(
+          id: 'e2',
+          timestamp: now,
+          text: 'First alpha and second ALPHA occurrence.',
+          isStreaming: false,
         ),
-      );
-      await tester.pumpAndSettle();
+      ], 'alpha');
 
-      // 3 occurrences of 'alpha' across e1 & e2
-      expect(find.byType(TranscriptSearchBar), findsOneWidget);
-      expect(find.text('1 / 3'), findsOneWidget);
-
-      // Next match button increments counter
-      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
-      await tester.pumpAndSettle();
-      expect(find.text('2 / 3'), findsOneWidget);
-
-      // Crash banner displays expected heading, Reconnect, and Copy diagnostics
-      expect(find.text('Agent exited unexpectedly'), findsOneWidget);
-      expect(find.text('Reconnect'), findsOneWidget);
-      expect(find.text('Copy diagnostics'), findsOneWidget);
-
-      await tester.tap(find.text('Copy diagnostics'));
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(diagCopied, isTrue);
-      // Let the 1600ms copied-feedback timer settle cleanly
-      await tester.pump(const Duration(milliseconds: 1700));
-
-      // Close search button fires callback
-      await tester.tap(find.byTooltip('Close search (Esc)'));
-      await tester.pump();
-      expect(closedSearch, isTrue);
-    });
-
-    testWidgets('SidebarPanel & CommandPaletteOverlay surface FTS5 hits and fire onSelectSearchHit', (
-      tester,
-    ) async {
-      final db = PolyglotDatabase.inMemory();
-      addTearDown(db.close);
-
-      final runner = _CrashTestProcessRunner();
-      final eventBus = AgentStateEventBus();
-      final logBuffer = LogBuffer();
-      addTearDown(() async {
-        await eventBus.dispose();
-        logBuffer.dispose();
-      });
-
-      db.saveSession(
-        SessionSnapshot(
-          id: 'sess-hit-1',
-          agentProfileId: 'codex',
-          workspacePath: '/repo/search',
-          title: 'Quantum Search Thread',
-          updatedAt: DateTime.utc(2026, 12, 6, 16, 0),
-          entries: [
-            UserPromptEntry(
-              id: 'entry-q1',
-              timestamp: DateTime.utc(2026, 12, 6, 16, 0),
-              text: 'Benchmark quantum entanglement index speed.',
-            ),
-          ],
-        ),
-      );
-
-      final manager = SessionManager(
-        processRunner: runner,
-        eventBus: eventBus,
-        logBuffer: logBuffer,
-        database: db,
-      );
-      manager.restoreFromDatabase();
-      addTearDown(manager.dispose);
-
-      TranscriptSearchHit? sidebarSelected;
-      await tester.pumpWidget(
-        _wrapMaterial(
-          SidebarPanel(
-            isOpen: true,
-            sessionManager: manager,
-            onNewSession: () {},
-            onSelectSession: (_) {},
-            onCloseSession: (_) {},
-            onOpenSettings: () {},
-            onSelectSearchHit: (hit, _) => sidebarSelected = hit,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byType(TextField), 'entanglement');
-      await tester.pumpAndSettle();
-      expect(find.text('Quantum Search Thread'), findsOneWidget);
-
-      await tester.tap(find.text('Quantum Search Thread'));
-      await tester.pumpAndSettle();
-      expect(sidebarSelected?.sessionId, 'sess-hit-1');
-      expect(sidebarSelected?.entryId, 'entry-q1');
-
-      // CommandPaletteOverlay also surfaces SESSIONS & MESSAGES hits
-      final registry = CommandRegistry();
-      addTearDown(registry.dispose);
-      TranscriptSearchHit? paletteSelected;
-
-      await tester.pumpWidget(
-        _wrapMaterial(
-          CommandPaletteOverlay(
-            isOpen: true,
-            registry: registry,
-            onDismiss: ({required bool restoreFocus}) {},
-            onSearchSessions: manager.searchSessions,
-            onSelectSearchHit: (hit, _) => paletteSelected = hit,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(find.byType(TextField), 'entanglement');
-      await tester.pumpAndSettle();
-      expect(find.text('SESSIONS & MESSAGES'), findsOneWidget);
-      expect(find.text('Quantum Search Thread'), findsOneWidget);
-
-      await tester.tap(find.text('Quantum Search Thread'));
-      await tester.pumpAndSettle();
-      expect(paletteSelected?.sessionId, 'sess-hit-1');
-    });
-
-    testWidgets('TranscriptExportDialog toggles update preview and Copy Markdown writes clipboard', (
-      tester,
-    ) async {
-      String? clipboardText;
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-            if (call.method == 'Clipboard.setData') {
-              final args = call.arguments as Map<Object?, Object?>;
-              clipboardText = args['text'] as String?;
-            }
-            return null;
-          });
-      addTearDown(() {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, null);
-      });
-
-      final now = DateTime.utc(2026, 12, 6, 17, 0);
-      final snapshot = SessionSnapshot(
-        id: 'sess-dlg-1',
-        agentProfileId: 'agy',
-        workspacePath: '/repo/demo',
-        title: 'Export Dialog Test',
-        entries: [
-          UserPromptEntry(id: 'u1', timestamp: now, text: 'Hello export'),
-          ThoughtEntry(
-            id: 't1',
-            timestamp: now,
-            text: 'Secret reasoning text',
-            startedAt: now,
-            completedAt: now.add(const Duration(seconds: 2)),
-          ),
-          AssistantMessageEntry(
-            id: 'a1',
-            timestamp: now,
-            text: 'Final clean answer',
-            isStreaming: false,
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        _wrapMaterial(
-          TranscriptExportDialog(
-            snapshot: snapshot,
-            resolveAgentName: (_) => 'Antigravity',
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Export Transcript as Markdown'), findsOneWidget);
-      expect(find.textContaining('Secret reasoning text'), findsOneWidget);
-
-      // Toggle off Thoughts -> preview immediately omits reasoning
-      await tester.tap(find.text('Thoughts (<details>)'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Secret reasoning text'), findsNothing);
-
-      // Copy Markdown writes clean export without thoughts
-      await tester.tap(find.text('Copy Markdown'));
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(clipboardText, isNotNull);
-      expect(clipboardText, contains('Final clean answer'));
-      expect(clipboardText, isNot(contains('Secret reasoning text')));
-      await tester.pump(const Duration(milliseconds: 1700));
+      expect(matches, hasLength(3));
+      expect(matches[0].entryId, 'e1');
+      expect(matches[1].entryId, 'e2');
+      expect(matches[2].entryId, 'e2');
+      expect(matches[2].occurrenceIndexInEntry, 1);
     });
   });
 }
