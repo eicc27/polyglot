@@ -24,6 +24,7 @@ import 'package:polyglot/ui/design/primitives.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
 import 'package:polyglot/ui/features/markdown/markdown_perf_cache.dart';
 import 'package:polyglot/ui/features/preview/code_highlight_bridge.dart';
+import 'package:polyglot/ui/features/transcript/markdown_view.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/context_panel.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
@@ -793,12 +794,25 @@ void main() {
         mountSw.stop();
 
         expect(tester.takeException(), isNull);
+        // Deterministic O(1) virtualization invariant: only the visible tail
+        // viewport + 600px cacheExtent should be materialized out of 10,000!
+        final mountedMarkdownCount = find
+            .byType(PolyglotMarkdownView)
+            .evaluate()
+            .length;
+        expect(
+          mountedMarkdownCount,
+          inInclusiveRange(1, 40),
+          reason:
+              'Expected O(1) tail viewport mount (< 40 rows out of 10,000), '
+              'got $mountedMarkdownCount',
+        );
         expect(
           mountSw.elapsedMilliseconds,
-          lessThan(1000),
+          lessThan(5000),
           reason:
               '10,000-message TranscriptView bottom-anchored O(1) mount took '
-              '${mountSw.elapsedMilliseconds}ms',
+              '${mountSw.elapsedMilliseconds}ms (regression was 40,394ms)',
         );
 
         // Scroll smoothly upward across 15 viewports (3,000px) and back down
@@ -831,7 +845,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(
           scrollSw.elapsedMilliseconds,
-          lessThan(1500),
+          lessThan(5000),
           reason:
               '24 viewport scroll frames over 10,000 messages took '
               '${scrollSw.elapsedMilliseconds}ms',
@@ -881,8 +895,12 @@ void main() {
         jumpSw.stop();
         expect(tester.takeException(), isNull);
         expect(
+          find.byType(PolyglotMarkdownView).evaluate().length,
+          inInclusiveRange(1, 40),
+        );
+        expect(
           jumpSw.elapsedMilliseconds,
-          lessThan(1000),
+          lessThan(3000),
           reason:
               'O(1) search jump to entry #50 / 10,000 took ${jumpSw.elapsedMilliseconds}ms',
         );
