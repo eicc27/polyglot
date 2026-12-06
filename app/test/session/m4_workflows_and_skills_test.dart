@@ -372,6 +372,240 @@ Always run `scripts/verify.sh` first.
       expect(promptEntry.invokedSkillLabel, 'code-check');
       expect(promptEntry.compatNotice, isNotNull);
     });
+
+    test(
+      'Codex advertises _meta.jetbrains.air and cleanly finalizes unsolicited autonomous Turn 2 goal completion',
+      () async {
+        final harness = _FakeCodexHarness();
+        final eventBus = AgentStateEventBus();
+        final controller = SessionController(
+          id: 'sess-codex-goal-multi',
+          profile: AgentPresets.codex(),
+          workspacePath: '/workspace',
+          eventBus: eventBus,
+          connectAgent: harness.connect,
+        );
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          await eventBus.dispose();
+        });
+
+        await controller.connect();
+        // Codex handshake must advertise `_meta.jetbrains.air` so `codex-acp`
+        // emits `session_info_update._meta.jetbrains.air.goal`.
+        final initMeta =
+            (harness.lastInitializeParams?['clientCapabilities']
+                    as Map<Object?, Object?>?)?['_meta']
+                as Map<Object?, Object?>?;
+        expect(initMeta?['terminal_output_delta'], isTrue);
+        expect(
+          (initMeta?['jetbrains'] as Map<Object?, Object?>?)?.containsKey('air'),
+          isTrue,
+        );
+
+        // Turn 1 starts goal and returns `end_turn` while goal stays active.
+        await controller.sendPrompt('/goal Finish on turn 2');
+        expect(controller.state.status, SessionStatus.idle);
+        expect(controller.state.activeGoal?.status, GoalStatus.active);
+
+        // Unsolicited autonomous Turn 2 starts via Codex threadStatus=active.
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'session_info_update',
+            '_meta': <String, Object?>{
+              'codex': <String, Object?>{
+                'threadStatus': <String, Object?>{'type': 'active'},
+              },
+            },
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.state.status, SessionStatus.running);
+
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'agent_message_chunk',
+            'messageId': 'msg-turn-2',
+            'content': <String, Object?>{
+              'type': 'text',
+              'text': 'Marking goal complete.',
+            },
+          },
+        });
+
+        // Codex emits AIR goal completion, then streams the final summary text,
+        // then signals exact turn completion via threadStatus=idle!
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'session_info_update',
+            '_meta': <String, Object?>{
+              'jetbrains': <String, Object?>{
+                'air': <String, Object?>{
+                  'goal': <String, Object?>{
+                    'status': 'complete',
+                    'objective': 'Finish on turn 2',
+                    'tokensUsed': 10588,
+                    'timeUsedSeconds': 8,
+                  },
+                },
+              },
+            },
+          },
+        });
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'agent_message_chunk',
+            'messageId': 'msg-turn-2-final',
+            'content': <String, Object?>{
+              'type': 'text',
+              'text': 'Goal complete! Elapsed time: 8 seconds.',
+            },
+            '_meta': <String, Object?>{
+              'jetbrains': <String, Object?>{
+                'air': <String, Object?>{'phase': 'final_answer'},
+              },
+            },
+          },
+        });
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'session_info_update',
+            '_meta': <String, Object?>{
+              'codex': <String, Object?>{
+                'threadStatus': <String, Object?>{'type': 'idle'},
+              },
+            },
+          },
+        });
+
+        // Exact threadStatus=idle finalizes immediately without waiting for timer!
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(controller.state.status, SessionStatus.idle);
+        expect(controller.state.activeGoal?.status, GoalStatus.complete);
+        expect(controller.state.activeGoal?.tokensUsed, 10588);
+        expect(controller.state.activeGoal?.timeUsedSeconds, 8);
+        final lastAssistant = controller.state.entries
+            .whereType<AssistantMessageEntry>()
+            .last;
+        expect(lastAssistant.text, contains('Goal complete!'));
+        expect(lastAssistant.isStreaming, isFalse);
+      },
+    );
+
+    test(
+      'Grok _x.ai/session/update surfaces planning subagent, live phase, and per-turn token usage',
+      () async {
+        final harness = _FakeCodexHarness();
+        final eventBus = AgentStateEventBus();
+        final controller = SessionController(
+          id: 'sess-grok-goal',
+          profile: AgentPresets.grok(),
+          workspacePath: '/workspace',
+          eventBus: eventBus,
+          connectAgent: harness.connect,
+        );
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          await eventBus.dispose();
+        });
+
+        await controller.connect();
+        // Grok should NOT receive Codex-only `_meta.jetbrains.air`.
+        final initMeta =
+            (harness.lastInitializeParams?['clientCapabilities']
+                    as Map<Object?, Object?>?)?['_meta']
+                as Map<Object?, Object?>?;
+        expect(initMeta?.containsKey('jetbrains'), isFalse);
+
+        await controller.sendPrompt('/goal Smoke test');
+        harness.emitNotification('_x.ai/session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'goal_updated',
+            'objective': 'Smoke test',
+            'status': 'active',
+            'phase': 'executing',
+            'planning': true,
+            'tokens_used': 51311,
+            'elapsed_ms': 58000,
+          },
+        });
+        harness.emitNotification('_x.ai/session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'subagent_spawned',
+            'subagent_id': 'sub-plan',
+            'description': 'goal plan writer',
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.state.activeGoal?.phase, 'planning');
+        expect(controller.state.activeGoal?.activeSubagent, 'goal plan writer');
+        expect(controller.state.activeGoal?.tokensUsed, 51311);
+
+        harness.emitNotification('_x.ai/session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'subagent_finished',
+            'subagent_id': 'sub-plan',
+            'tokens_used': 52000,
+          },
+        });
+        harness.emitNotification('session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'agent_message_chunk',
+            'content': <String, Object?>{
+              'type': 'text',
+              'text': 'The smoke test is complete.',
+            },
+          },
+        });
+        harness.emitNotification('_x.ai/session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'turn_completed',
+            'stop_reason': 'end_turn',
+            'elapsed_ms': 108089,
+            'usage': <String, Object?>{
+              'inputTokens': 327602,
+              'outputTokens': 2072,
+              'cachedReadTokens': 280832,
+              'reasoningTokens': 1264,
+              'totalTokens': 329674,
+            },
+          },
+        });
+        harness.emitNotification('_x.ai/session/update', <String, Object?>{
+          'sessionId': 'codex-sess-1',
+          'update': <String, Object?>{
+            'sessionUpdate': 'goal_updated',
+            'status': 'completed',
+            'tokens_used': 55772,
+            'elapsed_ms': 108032,
+          },
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        expect(controller.state.activeGoal?.status, GoalStatus.complete);
+        expect(controller.state.activeGoal?.activeSubagent, isNull);
+        expect(controller.state.usage.lastTurnUsage?.inputTokens, 327602);
+        expect(controller.state.usage.lastTurnUsage?.thoughtTokens, 1264);
+        final assistant = controller.state.entries
+            .whereType<AssistantMessageEntry>()
+            .last;
+        expect(assistant.turnUsage?.outputTokens, 2072);
+        expect(assistant.turnDurationMs, 108089);
+        expect(assistant.isStreaming, isFalse);
+      },
+    );
   });
 
   group('Phase 2 Widget Integration & 2x DPI Visual QA', () {
@@ -773,6 +1007,12 @@ final class _FakeCodexHarness {
   final List<(String, String)> configCalls = [];
   final List<String> promptTexts = [];
   final List<String> goalControlActions = [];
+  Map<String, Object?>? lastInitializeParams;
+  _FakeCodexProcess? _activeProcess;
+
+  void emitNotification(String method, Map<String, Object?> params) {
+    _activeProcess?.emitNotification(method, params);
+  }
 
   Future<AgentConnection> connect({
     required AgentProfile profile,
@@ -786,6 +1026,8 @@ final class _FakeCodexHarness {
       configCalls: configCalls,
       promptTexts: promptTexts,
       goalControlActions: goalControlActions,
+      onInitialize: (params) => lastInitializeParams = params,
+      onProcessCreated: (proc) => _activeProcess = proc,
     ),
     onPermissionRequest: onPermissionRequest,
   );
@@ -796,11 +1038,15 @@ final class _FakeCodexRunner implements ProcessRunner {
     required this.configCalls,
     required this.promptTexts,
     required this.goalControlActions,
+    this.onInitialize,
+    this.onProcessCreated,
   });
 
   final List<(String, String)> configCalls;
   final List<String> promptTexts;
   final List<String> goalControlActions;
+  final ValueChanged<Map<String, Object?>>? onInitialize;
+  final ValueChanged<_FakeCodexProcess>? onProcessCreated;
 
   @override
   Future<String?> findExecutable(
@@ -823,11 +1069,16 @@ final class _FakeCodexRunner implements ProcessRunner {
     List<String> arguments, {
     String? workingDirectory,
     Map<String, String>? environment,
-  }) async => _FakeCodexProcess(
-    configCalls: configCalls,
-    promptTexts: promptTexts,
-    goalControlActions: goalControlActions,
-  );
+  }) async {
+    final proc = _FakeCodexProcess(
+      configCalls: configCalls,
+      promptTexts: promptTexts,
+      goalControlActions: goalControlActions,
+      onInitialize: onInitialize,
+    );
+    onProcessCreated?.call(proc);
+    return proc;
+  }
 }
 
 final class _FakeCodexProcess implements ManagedProcess {
@@ -835,6 +1086,7 @@ final class _FakeCodexProcess implements ManagedProcess {
     required this.configCalls,
     required this.promptTexts,
     required this.goalControlActions,
+    this.onInitialize,
   }) {
     _stdin.stream
         .transform(utf8.decoder)
@@ -845,11 +1097,21 @@ final class _FakeCodexProcess implements ManagedProcess {
   final List<(String, String)> configCalls;
   final List<String> promptTexts;
   final List<String> goalControlActions;
+  final ValueChanged<Map<String, Object?>>? onInitialize;
 
   final _stdout = StreamController<List<int>>();
   final _stderr = StreamController<List<int>>();
   final _stdin = StreamController<List<int>>();
   final _exit = Completer<int>();
+
+  void emitNotification(String method, Map<String, Object?> params) {
+    if (_stdout.isClosed) return;
+    _stdout.add(
+      utf8.encode(
+        '${jsonEncode(<String, Object?>{'jsonrpc': '2.0', 'method': method, 'params': params})}\n',
+      ),
+    );
+  }
 
   @override
   int get pid => 9999;
@@ -883,6 +1145,7 @@ final class _FakeCodexProcess implements ManagedProcess {
 
     switch (method) {
       case 'initialize':
+        if (params != null) onInitialize?.call(params);
         reply(<String, Object?>{
           'protocolVersion': 1,
           'agentInfo': <String, Object?>{'name': 'codex-acp', 'version': '2.13.0'},

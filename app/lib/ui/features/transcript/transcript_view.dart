@@ -290,6 +290,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             entry,
                             state.workspacePath,
                             isSessionBusy: state.isBusy,
+                            activeGoal: state.activeGoal,
                           );
                           revealKey = ValueKey<String>('entry-${entry.id}');
                           shouldReveal = !_knownEntryIds.contains(entry.id);
@@ -298,7 +299,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           item = _StreamingIndicator(
                             isConnecting:
                                 state.status == SessionStatus.connecting,
-                            isGoalRun: _isActiveTurnGoalRun(entries),
+                            isGoalRun:
+                                _isActiveTurnGoalRun(entries) ||
+                                state.activeGoal?.status == GoalStatus.active,
+                            activeGoal: state.activeGoal,
                           );
                           revealKey = const ValueKey<String>('__streaming__');
                         } else {
@@ -547,6 +551,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     TranscriptEntry entry,
     String workspacePath, {
     required bool isSessionBusy,
+    GoalSnapshot? activeGoal,
   }) => switch (entry) {
     final UserPromptEntry prompt => _UserPromptCard(
       entry: prompt,
@@ -568,6 +573,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       message,
       workspacePath,
       isSessionBusy: isSessionBusy,
+      activeGoal: activeGoal,
     ),
     final ToolCallEntry tool => ToolCallRow(
       key: ValueKey<String>(tool.id),
@@ -595,6 +601,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     AssistantMessageEntry message,
     String workspacePath, {
     required bool isSessionBusy,
+    GoalSnapshot? activeGoal,
   }) {
     String? prevAgentId;
     String? prevModelId;
@@ -656,9 +663,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
         (changedFromPrev || isFirstInMultiModelThread) &&
         message.agentId != null;
 
-    final goalOutcome = message.isStreaming
+    final detectedOutcome = message.isStreaming
         ? null
         : GoalPromptFormat.detectOutcome(message.text);
+    final goalOutcome =
+        detectedOutcome ??
+        (!message.isStreaming &&
+                isLastAssistantInTurn &&
+                !hasNextTurn &&
+                !isSessionBusy &&
+                activeGoal?.status == GoalStatus.complete &&
+                _isActiveTurnGoalRun(entries)
+            ? GoalOutcome.completed
+            : null);
     final md = PolyglotMarkdownView(
       key: ValueKey<String>(message.id),
       data: message.text,
@@ -1839,10 +1856,34 @@ final class _StreamingIndicator extends StatelessWidget {
   const _StreamingIndicator({
     required this.isConnecting,
     this.isGoalRun = false,
+    this.activeGoal,
   });
 
   final bool isConnecting;
   final bool isGoalRun;
+  final GoalSnapshot? activeGoal;
+
+  String _label() {
+    if (isConnecting) return 'Connecting to agent…';
+    final stop = DefaultShortcuts.stopAgent.platformLabel;
+    if (isGoalRun) {
+      final goal = activeGoal;
+      final phase = goal?.phase?.trim().toLowerCase() ?? '';
+      final sub = goal?.activeSubagent?.trim();
+      final subSuffix = (sub != null && sub.isNotEmpty) ? ' ($sub)' : '';
+      if (phase.contains('plan')) {
+        return 'Planning goal$subSuffix… ($stop to stop)';
+      }
+      if (phase.contains('verif')) {
+        return 'Verifying goal completion$subSuffix… ($stop to stop)';
+      }
+      if (sub != null && sub.isNotEmpty) {
+        return 'Running goal$subSuffix… ($stop to stop)';
+      }
+      return 'Running goal autonomously… ($stop to stop)';
+    }
+    return 'Streaming response… ($stop to stop)';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1863,11 +1904,7 @@ final class _StreamingIndicator extends StatelessWidget {
           const SizedBox(width: 7),
           Flexible(
             child: Text(
-              isConnecting
-                  ? 'Connecting to agent…'
-                  : (isGoalRun
-                        ? 'Running goal autonomously… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'
-                        : 'Streaming response… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'),
+              _label(),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.mono(colors.textMuted, size: 11),

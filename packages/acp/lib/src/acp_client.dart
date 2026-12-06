@@ -340,7 +340,8 @@ final class AcpClient {
       }
       return;
     }
-    if (notification.method == '_x.ai/session_notification') {
+    if (notification.method == '_x.ai/session/update' ||
+        notification.method == '_x.ai/session_notification') {
       final params = notification.params;
       if (params != null && params['update'] is Map<Object?, Object?>) {
         try {
@@ -351,7 +352,7 @@ final class AcpClient {
         } on FormatException catch (error) {
           _emitParseError(
             AcpTransportException(
-              'Failed to parse _x.ai/session_notification: ${error.message}',
+              'Failed to parse ${notification.method}: ${error.message}',
               cause: error,
             ),
           );

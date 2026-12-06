@@ -134,7 +134,10 @@ final class SessionController extends ChangeNotifier {
   int _entryCounter = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
+  bool _promptRpcInFlight = false;
   DateTime? _activeTurnStartedAt;
+  DateTime? _autonomousTurnStartedAt;
+  Timer? _autonomousTurnSettleTimer;
   int _fileStatusRefreshSeq = 0;
   final Set<String> _suppressedPlanToolIds = <String>{};
   final Set<String> _suppressedQuestionToolIds = <String>{};
@@ -603,8 +606,12 @@ final class SessionController extends ChangeNotifier {
     if (update is PlanUpdate ||
         update is SessionInfoUpdate ||
         update is ToolCallPatchUpdate ||
-        update is GoalUpdate) {
+        update is GoalUpdate ||
+        update is TurnCompletedUpdate) {
       _persistNow();
+    }
+    if (!_promptRpcInFlight) {
+      _trackAutonomousTurnUpdate(update);
     }
     if ((update is ToolCallPatchUpdate &&
             update.status == ToolCallStatus.completed) ||
@@ -805,8 +812,10 @@ final class SessionController extends ChangeNotifier {
         .map(PromptAttachmentSummary.fromAttachment)
         .toList(growable: false);
 
+    _cancelAutonomousTurnTimer();
     final turnStartedAt = _clock();
     _activeTurnStartedAt = turnStartedAt;
+    _promptRpcInFlight = true;
     _applyReduceResult(
       SessionReducer.startPrompt(
         _state,
@@ -883,6 +892,7 @@ final class SessionController extends ChangeNotifier {
       );
       _persistNow();
     } finally {
+      _promptRpcInFlight = false;
       _activeTurnStartedAt = null;
       if (!_disposed) {
         if (restoreCollabPlanAfterTurn) {
@@ -1132,9 +1142,135 @@ final class SessionController extends ChangeNotifier {
     _persistNow();
   }
 
+  void _cancelAutonomousTurnTimer() {
+    _autonomousTurnSettleTimer?.cancel();
+    _autonomousTurnSettleTimer = null;
+    _autonomousTurnStartedAt = null;
+  }
+
+  void _trackAutonomousTurnUpdate(SessionUpdate update) {
+    final isContentStream =
+        update is AgentMessageChunkUpdate ||
+        update is AgentThoughtChunkUpdate ||
+        update is ToolCallStartUpdate;
+
+    if (isContentStream) {
+      _autonomousTurnStartedAt ??= _clock();
+    }
+
+    if (update is TurnCompletedUpdate) {
+      if (_state.status == SessionStatus.running ||
+          _hasOpenStreamingTail(_state.entries)) {
+        _finalizeAutonomousTurn(
+          stopReason: update.stopReason,
+          usage: update.usage,
+          durationMs: update.elapsedMs,
+        );
+      }
+      return;
+    }
+
+    final goalStatus = _state.activeGoal?.status;
+    final goalIsTerminalOrStopped =
+        goalStatus == null || goalStatus != GoalStatus.active;
+    final hasStreamingWork =
+        _state.status == SessionStatus.running ||
+        _hasOpenStreamingTail(_state.entries);
+
+    if (update is SessionInfoUpdate && update.threadStatus != null) {
+      if (update.threadStatus == 'active') {
+        _autonomousTurnSettleTimer?.cancel();
+        _autonomousTurnSettleTimer = null;
+        _autonomousTurnStartedAt ??= _clock();
+      } else if (update.threadStatus == 'idle') {
+        if (_state.status == SessionStatus.running ||
+            _hasOpenStreamingTail(_state.entries)) {
+          _finalizeAutonomousTurn();
+        }
+      }
+      return;
+    }
+
+    if (update is GoalUpdate ||
+        (update is SessionInfoUpdate && update.hasGoalMeta)) {
+      if (goalIsTerminalOrStopped && hasStreamingWork) {
+        // Give providers like Codex a short window to stream the final
+        // "Goal complete: ..." message right after `tools.update_goal`.
+        _scheduleAutonomousTurnSettle(const Duration(milliseconds: 900));
+      }
+      return;
+    }
+
+    if (isContentStream && hasStreamingWork) {
+      if (goalIsTerminalOrStopped ||
+          (update is AgentMessageChunkUpdate &&
+              update.phase == 'final_answer')) {
+        _scheduleAutonomousTurnSettle(const Duration(milliseconds: 700));
+      } else if (_autonomousTurnSettleTimer != null) {
+        // Active goal is still streaming new chunks — cancel any pending settle.
+        _autonomousTurnSettleTimer?.cancel();
+        _autonomousTurnSettleTimer = null;
+      }
+      return;
+    }
+
+    if (update is UsageUpdate &&
+        hasStreamingWork &&
+        goalIsTerminalOrStopped) {
+      _scheduleAutonomousTurnSettle(const Duration(milliseconds: 450));
+    }
+  }
+
+  static bool _hasOpenStreamingTail(List<TranscriptEntry> entries) {
+    if (entries.isEmpty) return false;
+    final last = entries.last;
+    return (last is AssistantMessageEntry && last.isStreaming) ||
+        (last is ThoughtEntry && !last.isCompleted);
+  }
+
+  void _scheduleAutonomousTurnSettle(Duration delay) {
+    _autonomousTurnSettleTimer?.cancel();
+    _autonomousTurnSettleTimer = Timer(delay, () {
+      if (_disposed || _promptRpcInFlight) return;
+      _finalizeAutonomousTurn();
+    });
+  }
+
+  void _finalizeAutonomousTurn({
+    StopReason stopReason = StopReason.endTurn,
+    TokenUsage? usage,
+    int? durationMs,
+  }) {
+    _autonomousTurnSettleTimer?.cancel();
+    _autonomousTurnSettleTimer = null;
+    final now = _clock();
+    final startedAt = _autonomousTurnStartedAt;
+    _autonomousTurnStartedAt = null;
+    final computedDurationMs =
+        durationMs ??
+        (startedAt != null ? now.difference(startedAt).inMilliseconds : null);
+    _applyReduceResult(
+      SessionReducer.finishAutonomousTurn(
+        _state,
+        now: now,
+        stopReason: stopReason,
+        usage: usage,
+        turnDurationMs: computedDurationMs,
+      ),
+    );
+    _persistNow();
+    unawaited(refreshTouchedFileStatuses());
+  }
+
   /// Cancels the currently running turn via `session/cancel`.
   void cancelTurn() {
     _activeTurnStartedAt = null;
+    final wasAutonomousRunning =
+        !_promptRpcInFlight &&
+        (_state.status == SessionStatus.running ||
+            _hasOpenStreamingTail(_state.entries));
+    _autonomousTurnSettleTimer?.cancel();
+    _autonomousTurnSettleTimer = null;
     if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
       _elicitationCompleter!.complete(const ElicitationResponse.cancel());
       _elicitationCompleter = null;
@@ -1150,6 +1286,9 @@ final class SessionController extends ChangeNotifier {
     }
 
     conn.client.cancel(sessionId: acpSessionId);
+    if (wasAutonomousRunning) {
+      _finalizeAutonomousTurn(stopReason: StopReason.cancelled);
+    }
   }
 
   /// Updates an ACP session configuration option (`model`, `thought_level`,
@@ -1542,6 +1681,7 @@ final class SessionController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _activeTurnStartedAt = null;
+    _cancelAutonomousTurnTimer();
     planMcpServer?.unregisterSession(_state.id);
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
       _permissionCompleter!.complete(const PermissionCancelled());

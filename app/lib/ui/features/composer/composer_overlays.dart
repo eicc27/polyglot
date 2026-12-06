@@ -952,7 +952,10 @@ final class ActiveGoalControlStrip extends StatelessWidget {
     if (goal.status == GoalStatus.idle) return const SizedBox.shrink();
     final colors = context.colors;
     final (String statusLabel, Color statusColor) = switch (goal.status) {
-      GoalStatus.active => ('Goal active', colors.accentPrimary),
+      GoalStatus.active => (
+        _activePhaseLabel(goal.phase),
+        colors.accentPrimary,
+      ),
       GoalStatus.paused => ('Goal paused', colors.accentSecondary),
       GoalStatus.blocked => ('Goal blocked', colors.accentSecondary),
       GoalStatus.complete => ('Goal complete', colors.statusOk),
@@ -961,13 +964,19 @@ final class ActiveGoalControlStrip extends StatelessWidget {
     };
 
     final progress = goal.tokenProgress;
-    final budgetText =
-        goal.tokensUsed != null && goal.tokenBudget != null && goal.tokenBudget! > 0
-        ? '${_compactTokens(goal.tokensUsed!)} / ${_compactTokens(goal.tokenBudget!)}'
-        : (goal.timeUsedSeconds != null ? '${goal.timeUsedSeconds}s' : null);
+    final budgetText = _formatTelemetry(goal);
 
-    final hasObjective =
-        goal.objective != null && goal.objective!.trim().isNotEmpty;
+    final trimmedSubagent = goal.status == GoalStatus.active
+        ? goal.activeSubagent?.trim()
+        : null;
+    final trimmedObjective = goal.objective?.trim();
+    final detailText = <String>[
+      if (trimmedSubagent != null && trimmedSubagent.isNotEmpty)
+        trimmedSubagent,
+      if (trimmedObjective != null && trimmedObjective.isNotEmpty)
+        trimmedObjective,
+    ].join(' · ');
+    final hasObjective = detailText.isNotEmpty;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1025,7 +1034,7 @@ final class ActiveGoalControlStrip extends StatelessWidget {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              goal.objective!,
+                              detailText,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.uiLabel(
@@ -1080,6 +1089,29 @@ final class ActiveGoalControlStrip extends StatelessWidget {
         );
       },
     );
+  }
+
+  static String _activePhaseLabel(String? phase) {
+    final norm = phase?.trim().toLowerCase();
+    if (norm == null || norm.isEmpty) return 'Goal active';
+    if (norm.contains('plan')) return 'Planning goal';
+    if (norm.contains('verif')) return 'Verifying goal';
+    return 'Goal active';
+  }
+
+  static String? _formatTelemetry(GoalSnapshot goal) {
+    if (goal.tokensUsed != null &&
+        goal.tokenBudget != null &&
+        goal.tokenBudget! > 0) {
+      return '${_compactTokens(goal.tokensUsed!)} / ${_compactTokens(goal.tokenBudget!)}';
+    }
+    final parts = <String>[
+      if (goal.tokensUsed != null && goal.tokensUsed! > 0)
+        '${_compactTokens(goal.tokensUsed!)} tok',
+      if (goal.timeUsedSeconds != null && goal.timeUsedSeconds! > 0)
+        '${goal.timeUsedSeconds}s',
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
   }
 
   static String _compactTokens(int count) {
