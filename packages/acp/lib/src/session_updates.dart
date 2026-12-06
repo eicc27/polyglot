@@ -291,6 +291,7 @@ sealed class SessionUpdate {
         updatedAt: optionalString(json, 'updatedAt'),
       ),
       'usage_update' => _parseUsageUpdate(json),
+      'goal_update' || 'goal' => GoalUpdate(goal: GoalSnapshot.fromJson(json)),
       _ => UnknownSessionUpdate(
         kind: kind,
         raw: Map<String, Object?>.unmodifiable(json),
@@ -501,6 +502,118 @@ final class UsageUpdate extends SessionUpdate {
   final int size;
   final double? costAmount;
   final String? costCurrency;
+}
+
+/// Lifecycle state of a session-level autonomous `/goal` run (Codex AIR
+/// `_session/goal`, Antigravity `/goal`, Grok `/goal`).
+enum GoalStatus {
+  idle('idle'),
+  active('active'),
+  paused('paused'),
+  blocked('blocked'),
+  complete('complete'),
+  limited('limited');
+
+  const GoalStatus(this.wireValue);
+  final String wireValue;
+
+  static GoalStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'active' || 'running' || 'in_progress' => GoalStatus.active,
+    'paused' => GoalStatus.paused,
+    'blocked' || 'needs_input' => GoalStatus.blocked,
+    'complete' || 'completed' || 'done' => GoalStatus.complete,
+    'limited' || 'budget_exceeded' || 'cancelled' || 'canceled' =>
+      GoalStatus.limited,
+    _ => GoalStatus.idle,
+  };
+}
+
+/// Immutable snapshot of an active or completed autonomous goal on a session.
+final class GoalSnapshot {
+  const GoalSnapshot({
+    required this.status,
+    this.objective,
+    this.tokenBudget,
+    this.tokensUsed,
+    this.timeBudgetSeconds,
+    this.timeUsedSeconds,
+    this.reason,
+  });
+
+  factory GoalSnapshot.fromJson(Map<String, Object?> raw) {
+    final map = optionalJsonMap(raw['goal'], context: 'goal') ?? raw;
+    return GoalSnapshot(
+      status: GoalStatus.fromWire(
+        optionalString(map, 'status') ?? optionalString(map, 'state'),
+      ),
+      objective:
+          optionalString(map, 'objective') ??
+          optionalString(map, 'goal') ??
+          optionalString(map, 'description'),
+      tokenBudget:
+          optionalInt(map, 'tokenBudget') ?? optionalInt(map, 'token_budget'),
+      tokensUsed:
+          optionalInt(map, 'tokensUsed') ?? optionalInt(map, 'tokens_used'),
+      timeBudgetSeconds:
+          optionalInt(map, 'timeBudgetSeconds') ??
+          optionalInt(map, 'time_budget_seconds'),
+      timeUsedSeconds:
+          optionalInt(map, 'timeUsedSeconds') ??
+          optionalInt(map, 'time_used_seconds'),
+      reason: optionalString(map, 'reason') ?? optionalString(map, 'message'),
+    );
+  }
+
+  final GoalStatus status;
+  final String? objective;
+  final int? tokenBudget;
+  final int? tokensUsed;
+  final int? timeBudgetSeconds;
+  final int? timeUsedSeconds;
+  final String? reason;
+
+  /// Normalized token budget progress (`0.0` to `1.0`) when both budget & usage
+  /// are reported by the agent.
+  double? get tokenProgress {
+    final budget = tokenBudget;
+    final used = tokensUsed;
+    if (budget == null || budget <= 0 || used == null) return null;
+    return (used / budget).clamp(0.0, 1.0);
+  }
+
+  GoalSnapshot copyWith({
+    GoalStatus? status,
+    String? objective,
+    int? tokenBudget,
+    int? tokensUsed,
+    int? timeBudgetSeconds,
+    int? timeUsedSeconds,
+    String? reason,
+  }) => GoalSnapshot(
+    status: status ?? this.status,
+    objective: objective ?? this.objective,
+    tokenBudget: tokenBudget ?? this.tokenBudget,
+    tokensUsed: tokensUsed ?? this.tokensUsed,
+    timeBudgetSeconds: timeBudgetSeconds ?? this.timeBudgetSeconds,
+    timeUsedSeconds: timeUsedSeconds ?? this.timeUsedSeconds,
+    reason: reason ?? this.reason,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'status': status.wireValue,
+    if (objective != null) 'objective': objective,
+    if (tokenBudget != null) 'tokenBudget': tokenBudget,
+    if (tokensUsed != null) 'tokensUsed': tokensUsed,
+    if (timeBudgetSeconds != null) 'timeBudgetSeconds': timeBudgetSeconds,
+    if (timeUsedSeconds != null) 'timeUsedSeconds': timeUsedSeconds,
+    if (reason != null) 'reason': reason,
+  };
+}
+
+/// Autonomous goal status / budget update (`goal_update`).
+final class GoalUpdate extends SessionUpdate {
+  const GoalUpdate({required this.goal});
+  final GoalSnapshot goal;
 }
 
 /// Forward-compatible fallback for unrecognized `sessionUpdate` kinds.

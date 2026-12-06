@@ -10,6 +10,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../services/command_registry.dart';
+import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
 import '../../../session/session_controller.dart';
@@ -51,6 +52,8 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.showImageThumbnails = true,
+    this.skillsRegistry,
+    this.onUniversalCommand,
   });
 
   final SessionController controller;
@@ -75,6 +78,8 @@ final class TranscriptView extends StatefulWidget {
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
   final bool showImageThumbnails;
+  final SkillsRegistry? skillsRegistry;
+  final void Function(String actionId, String args)? onUniversalCommand;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -295,6 +300,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           widget.controller.sendPrompt(
                             text,
                             attachments: attachments,
+                            skillsRegistry: widget.skillsRegistry,
                           ),
                         ),
                         onStop: widget.controller.cancelTurn,
@@ -346,6 +352,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                     ))
                                 .call(enabled),
                         availableCommands: state.availableCommands,
+                        hubSkills: widget.skillsRegistry?.skills ?? const [],
+                        onUniversalCommand: widget.onUniversalCommand,
+                        activeGoal: state.activeGoal,
+                        onControlGoal: (action) => unawaited(
+                          widget.controller.controlGoal(action),
+                        ),
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
                         onOpenUsage: widget.onOpenUsage,
@@ -851,6 +863,48 @@ final class _UserPromptCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
+                  ],
+                  if (entry.invokedSkillLabel != null) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgSubtle,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            PolyglotIcons.spark,
+                            size: 11.5,
+                            color: colors.accentSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'SKILL · ${entry.invokedSkillLabel}',
+                            style: PolyglotTypography.mono(
+                              colors.accentSecondary,
+                              size: 10,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                          if (entry.compatNotice != null) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              'Compat',
+                              style: PolyglotTypography.mono(
+                                colors.textMuted,
+                                size: 9.5,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                   if (GoalPromptFormat.parseGoalTask(entry.text)
                       case final String goalTask) ...[

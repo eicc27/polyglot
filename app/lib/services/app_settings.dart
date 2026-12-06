@@ -72,6 +72,7 @@ final class AppSettings {
     this.externalEditorPreset = ExternalEditorPreset.vscode,
     this.externalEditorCustomCommand,
     this.showImageThumbnails = true,
+    this.disabledSkillSources = const [],
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -195,6 +196,13 @@ final class AppSettings {
           ? extCustomCmd.trim()
           : null,
       showImageThumbnails: showThumbnails is bool ? showThumbnails : true,
+      disabledSkillSources: json['disabledSkillSources'] is List<Object?>
+          ? (json['disabledSkillSources']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : const [],
     );
   }
 
@@ -269,6 +277,10 @@ final class AppSettings {
   /// Whether image attachments render thumbnails & open in the centered lightbox.
   final bool showImageThumbnails;
 
+  /// Optional list of federated skill source IDs (`antigravity`, `codex`,
+  /// `grok`, `claude`, `agents`) explicitly disabled in `Settings -> Skills`.
+  final List<String> disabledSkillSources;
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -321,6 +333,7 @@ final class AppSettings {
     String? externalEditorCustomCommand,
     bool clearExternalEditorCustomCommand = false,
     bool? showImageThumbnails,
+    List<String>? disabledSkillSources,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -365,6 +378,7 @@ final class AppSettings {
         ? null
         : (externalEditorCustomCommand ?? this.externalEditorCustomCommand),
     showImageThumbnails: showImageThumbnails ?? this.showImageThumbnails,
+    disabledSkillSources: disabledSkillSources ?? this.disabledSkillSources,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -396,6 +410,7 @@ final class AppSettings {
     'externalEditorPreset': externalEditorPreset.wireValue,
     'externalEditorCustomCommand': ?externalEditorCustomCommand,
     'showImageThumbnails': showImageThumbnails,
+    'disabledSkillSources': disabledSkillSources,
   };
 }
 
@@ -567,4 +582,18 @@ final class SettingsService extends ChangeNotifier {
   Future<void> setShowImageThumbnails(bool enabled) => update(
     (current) => current.copyWith(showImageThumbnails: enabled),
   );
+
+  Future<void> setSkillSourceEnabled(String sourceId, bool enabled) => update((
+    current,
+  ) {
+    final next = Set<String>.of(current.disabledSkillSources);
+    if (enabled) {
+      next.remove(sourceId);
+    } else {
+      next.add(sourceId);
+    }
+    return current.copyWith(
+      disabledSkillSources: List<String>.unmodifiable(next.toList()..sort()),
+    );
+  });
 }

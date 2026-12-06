@@ -15,8 +15,10 @@ import '../infra/platform_browser.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
+import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
 import 'session_reducer.dart';
+import 'slash_command_catalog.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
 
@@ -520,10 +522,19 @@ final class SessionController extends ChangeNotifier {
 
   /// Sends a user prompt (plus optional image/`@` file/folder attachments),
   /// connecting or resuming first if necessary.
+  ///
+  /// Automatically applies cross-provider workflow bridges:
+  /// - `/plan <task>`: toggles Codex `collaboration_mode=plan` first (avoiding
+  ///   Codex's no-arg `/plan` error) or Antigravity `mode=plan`, then sends `<task>`.
+  /// - `/goal <task>`: activates live goal tracking across Antigravity, Codex,
+  ///   and Grok.
+  /// - Skills Hub `/<slug>`: Tier-1 native pass-through or Tier-3 embedded
+  ///   `SKILL.md` compatibility injection via [skillsRegistry].
   Future<void> sendPrompt(
     String text, {
     List<ComposerAttachment> attachments = const [],
     String? systemPrefix,
+    SkillsRegistry? skillsRegistry,
   }) async {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
@@ -537,6 +548,96 @@ final class SessionController extends ChangeNotifier {
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || _disposed) return;
 
+    var displayText = trimmed.isNotEmpty
+        ? trimmed
+        : 'Inspect attached context (${attachments.length})';
+    var wireText = trimmed;
+    var effectiveSystemPrefix = systemPrefix;
+    String? invokedSkillLabel;
+    String? compatNotice;
+    GoalSnapshot? optimisticGoal;
+
+    final parsedSlash = SlashCommandCatalog.parseLeadingSlash(trimmed);
+    if (parsedSlash != null) {
+      final cmdName = parsedSlash.command.toLowerCase();
+      final args = parsedSlash.args;
+
+      // 1. Cross-provider `/plan [<task>]` bridge
+      if (cmdName == 'plan') {
+        final hasCollabPlan = _state.collaborationModeConfigOption != null;
+        final modeOpt = _state.modeConfigOption;
+        String? planModeValue;
+        if (modeOpt != null) {
+          for (final choice in modeOpt.options) {
+            if (choice.value.toLowerCase().contains('plan')) {
+              planModeValue = choice.value;
+              break;
+            }
+          }
+        }
+        if (hasCollabPlan) {
+          await setCollaborationPlanMode(true);
+          if (args.isEmpty) {
+            // Bare `/plan` on Codex simply toggles Plan mode cleanly.
+            return;
+          }
+          // Codex rejects `/plan <args>`; send the task directly in Plan mode!
+          wireText = args;
+        } else if (planModeValue != null) {
+          await selectMode(planModeValue);
+          if (args.isEmpty) return;
+          final nativelyAdvertisesPlan = _state.availableCommands.any(
+            (c) => c.name.toLowerCase() == 'plan',
+          );
+          wireText = nativelyAdvertisesPlan ? '/plan $args' : args;
+        } else if (args.isNotEmpty) {
+          effectiveSystemPrefix = [
+            if (effectiveSystemPrefix != null &&
+                effectiveSystemPrefix.trim().isNotEmpty)
+              effectiveSystemPrefix.trim(),
+            'Plan mode: draft a clear step-by-step plan and ask for confirmation before modifying files.',
+          ].join('\n\n');
+          wireText = args;
+        }
+      }
+      // 2. Cross-provider `/goal` lifecycle tracking
+      else if (cmdName == 'goal') {
+        final sub = args.toLowerCase();
+        if (sub == 'clear' || sub == 'cancel' || sub == 'stop') {
+          _applyReduceResult(SessionReducer.setActiveGoal(_state, null));
+        } else if (sub == 'pause') {
+          optimisticGoal =
+              (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.paused))
+                  .copyWith(status: GoalStatus.paused);
+        } else if (sub == 'resume') {
+          optimisticGoal =
+              (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.active))
+                  .copyWith(status: GoalStatus.active);
+        } else if (args.isNotEmpty) {
+          optimisticGoal = GoalSnapshot(
+            status: GoalStatus.active,
+            objective: args,
+          );
+        }
+      }
+      // 3. Centralized Cross-Provider Skills Hub (Tier 1 native vs Tier 3 compat)
+      else if (skillsRegistry != null) {
+        final skill = skillsRegistry.bySlug(parsedSlash.command);
+        if (skill != null) {
+          final plan = SkillCompatibilityBridge.buildInvocation(
+            skill: skill,
+            userArgs: args,
+            providerKind: _profile.providerKind,
+            advertisedCommands: _state.availableCommands,
+          );
+          wireText = plan.wirePrompt;
+          displayText = plan.displayPrompt;
+          invokedSkillLabel = skill.slug;
+          compatNotice = plan.compatNotice;
+        }
+      }
+    }
+
     final attSummaries = attachments
         .map(PromptAttachmentSummary.fromAttachment)
         .toList(growable: false);
@@ -544,12 +645,13 @@ final class SessionController extends ChangeNotifier {
     _applyReduceResult(
       SessionReducer.startPrompt(
         _state,
-        text: trimmed.isNotEmpty
-            ? trimmed
-            : 'Inspect attached context (${attachments.length})',
+        text: displayText,
         entryId: _nextEntryId(),
         now: _clock(),
         attachments: attSummaries,
+        invokedSkillLabel: invokedSkillLabel,
+        compatNotice: compatNotice,
+        activeGoal: optimisticGoal,
       ),
     );
     _persistNow();
@@ -558,8 +660,9 @@ final class SessionController extends ChangeNotifier {
     _pendingHandoffContext = null;
 
     final promptBody = StringBuffer();
-    if (systemPrefix != null && systemPrefix.trim().isNotEmpty) {
-      promptBody.writeln(systemPrefix.trim());
+    if (effectiveSystemPrefix != null &&
+        effectiveSystemPrefix.trim().isNotEmpty) {
+      promptBody.writeln(effectiveSystemPrefix.trim());
       promptBody.writeln();
     }
     if (handoff != null && handoff.isNotEmpty) {
@@ -568,7 +671,7 @@ final class SessionController extends ChangeNotifier {
       );
       promptBody.writeln();
     }
-    promptBody.write(trimmed);
+    promptBody.write(wireText);
 
     try {
       final adapter = AgentAdapterFactory.forProfile(_profile);
@@ -598,6 +701,82 @@ final class SessionController extends ChangeNotifier {
         errorDetail: classified.message,
       );
       _persistNow();
+    }
+  }
+
+  /// Sends a live autonomous goal control command (`pause`, `resume`, `clear`,
+  /// `set`) via AIR `_session/goal` RPC when supported, falling back cleanly to
+  /// `/goal <action>` slash dispatch or local state update.
+  Future<void> controlGoal(
+    String action, {
+    String? objective,
+    int? tokenBudget,
+  }) async {
+    if (_disposed) return;
+    final norm = action.trim().toLowerCase();
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+
+    if (conn != null && acpSessionId != null && _state.isConnected) {
+      try {
+        final updated = await conn.client.controlGoal(
+          sessionId: acpSessionId,
+          action: norm,
+          objective: objective,
+          tokenBudget: tokenBudget,
+        );
+        if (_disposed) return;
+        if (updated != null) {
+          _applyReduceResult(SessionReducer.setActiveGoal(_state, updated));
+          return;
+        }
+      } catch (_) {
+        // Provider does not expose AIR `_session/goal`; fall back gracefully.
+      }
+    }
+
+    if (norm == 'clear') {
+      _applyReduceResult(SessionReducer.setActiveGoal(_state, null));
+      if (!_state.isBusy &&
+          _state.availableCommands.any(
+            (c) => c.name.toLowerCase() == 'goal',
+          ) &&
+          _profile.providerKind != AgentProviderKind.antigravity) {
+        unawaited(sendPrompt('/goal clear'));
+      }
+      return;
+    }
+
+    if (norm == 'pause') {
+      _applyReduceResult(
+        SessionReducer.setActiveGoal(
+          _state,
+          (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.paused))
+              .copyWith(status: GoalStatus.paused),
+        ),
+      );
+      if (!_state.isBusy &&
+          _profile.providerKind != AgentProviderKind.antigravity) {
+        unawaited(sendPrompt('/goal pause'));
+      }
+      return;
+    }
+
+    if (norm == 'resume') {
+      _applyReduceResult(
+        SessionReducer.setActiveGoal(
+          _state,
+          (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.active))
+              .copyWith(status: GoalStatus.active),
+        ),
+      );
+      if (!_state.isBusy) {
+        final goalPrompt =
+            _profile.providerKind == AgentProviderKind.antigravity
+            ? '/goal Continue working on: ${_state.activeGoal?.objective ?? 'the active goal'}'
+            : '/goal resume';
+        unawaited(sendPrompt(goalPrompt));
+      }
     }
   }
 

@@ -4,6 +4,7 @@ import 'package:acp/acp.dart';
 
 import '../agents/agent_connection.dart';
 import 'agent_state_event.dart';
+import 'goal_format.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
 
@@ -71,6 +72,9 @@ abstract final class SessionReducer {
     required String entryId,
     required DateTime now,
     List<PromptAttachmentSummary> attachments = const [],
+    String? invokedSkillLabel,
+    String? compatNotice,
+    GoalSnapshot? activeGoal,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -80,6 +84,8 @@ abstract final class SessionReducer {
         timestamp: now,
         text: text,
         attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
+        invokedSkillLabel: invokedSkillLabel,
+        compatNotice: compatNotice,
       ),
     ]);
     return SessionReduceResult(
@@ -87,6 +93,7 @@ abstract final class SessionReducer {
         status: SessionStatus.running,
         activityState: AgentActivityState.thinking,
         entries: updated,
+        activeGoal: activeGoal,
         participatingAgentIds: state.effectiveParticipatingAgentIds,
         updatedAt: now,
         clearPendingQuestion: true,
@@ -95,6 +102,16 @@ abstract final class SessionReducer {
       activityTransition: AgentActivityState.thinking,
     );
   }
+
+  /// Updates or clears the active autonomous `/goal` status snapshot.
+  static SessionReduceResult setActiveGoal(
+    SessionSnapshot state,
+    GoalSnapshot? goal,
+  ) => SessionReduceResult(
+    goal == null || goal.status == GoalStatus.idle
+        ? state.copyWith(clearActiveGoal: true)
+        : state.copyWith(activeGoal: goal),
+  );
 
   /// Switches the active provider mid-thread (in-thread cross-provider relay)
   /// and manages the pending trailing [ProviderHandoffEntry] divider:
@@ -330,6 +347,7 @@ abstract final class SessionReducer {
         ),
       ),
     ),
+    final GoalUpdate goalUpdate => setActiveGoal(state, goalUpdate.goal),
     UnknownSessionUpdate() => SessionReduceResult(state),
   };
 
@@ -405,11 +423,28 @@ abstract final class SessionReducer {
       );
     }
 
+    // Detect Antigravity HTML goal outcome sentinels (`<!-- GOAL_COMPLETE -->`)
+    // on the finalized assistant reply so the Goal Control Strip updates cleanly.
+    GoalSnapshot? nextGoal = state.activeGoal;
+    if (finalized.isNotEmpty && finalized.last is AssistantMessageEntry) {
+      final outcome = GoalPromptFormat.detectOutcome(
+        (finalized.last as AssistantMessageEntry).text,
+      );
+      if (outcome != null) {
+        final nextStatus = outcome == GoalOutcome.completed
+            ? GoalStatus.complete
+            : GoalStatus.limited;
+        nextGoal = (state.activeGoal ?? const GoalSnapshot(status: GoalStatus.active))
+            .copyWith(status: nextStatus);
+      }
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
         activityState: nextActivity,
         entries: finalized,
+        activeGoal: nextGoal,
         providerSessions: nextProviderSessions,
         usage: result.usage != null
             ? state.usage.copyWith(lastTurnUsage: result.usage)

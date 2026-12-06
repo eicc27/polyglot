@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../services/workspace_file_indexer.dart';
-import '../../../session/goal_format.dart';
+import '../../../session/slash_command_catalog.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -420,29 +419,34 @@ final class _OverflowAttachmentsPillState
   }
 }
 
-/// Border-diet floating `/` slash-command popover rendered cleanly above the composer.
+/// Grouped, fuzzy-ranked floating `/` slash-command popover matching Figma `05B`:
+/// - `BUILT-IN WORKFLOWS`
+/// - `POLYGLOT UNIVERSAL COMMANDS`
+/// - `SKILLS HUB · CROSS-PROVIDER`
+/// with category badges, keyboard navigation skipping headers, and bottom hint bar.
 final class SlashCommandPopover extends StatefulWidget {
   const SlashCommandPopover({
     super.key,
-    required this.commands,
+    required this.catalog,
     required this.selectedIndex,
     required this.providerKind,
     required this.providerName,
     required this.onSelect,
   });
 
-  final List<AvailableCommand> commands;
+  final SlashCommandCatalogResult catalog;
   final int selectedIndex;
   final AgentProviderKind providerKind;
   final String providerName;
-  final ValueChanged<AvailableCommand> onSelect;
+  final ValueChanged<SlashCommandEntry> onSelect;
 
   @override
   State<SlashCommandPopover> createState() => _SlashCommandPopoverState();
 }
 
 final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
-  static const double _rowHeight = 34;
+  static const double _rowHeight = 33;
+  static const double _headerHeight = 24;
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -454,7 +458,8 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
   @override
   void didUpdateWidget(covariant SlashCommandPopover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final listChanged = widget.commands.length != oldWidget.commands.length;
+    final listChanged =
+        widget.catalog.entries.length != oldWidget.catalog.entries.length;
     if (listChanged) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _ensureSelectedVisible(),
@@ -470,41 +475,67 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
     super.dispose();
   }
 
-  void _ensureSelectedVisible() {
-    if (!mounted || widget.commands.isEmpty) return;
-    if (!_scrollController.hasClients) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scrollController.hasClients) {
-          _scrollIndexIntoView(
-            _scrollController,
-            widget.selectedIndex.clamp(0, widget.commands.length - 1),
-            _rowHeight,
-          );
-        }
-      });
-      return;
+  double _offsetForSelectableIndex(int idx) {
+    if (idx <= 0) return 0.0;
+    var y = 0.0;
+    for (final group in widget.catalog.sections) {
+      y += _headerHeight;
+      final end = group.startIndex + group.entries.length;
+      if (idx < end) {
+        return y + (idx - group.startIndex) * _rowHeight;
+      }
+      y += group.entries.length * _rowHeight;
     }
-    _scrollIndexIntoView(
-      _scrollController,
-      widget.selectedIndex.clamp(0, widget.commands.length - 1),
-      _rowHeight,
-    );
+    return y;
+  }
+
+  void _ensureSelectedVisible() {
+    if (!mounted || widget.catalog.isEmpty) return;
+    void jump() {
+      if (!mounted || !_scrollController.hasClients) return;
+      final clamped = widget.selectedIndex.clamp(
+        0,
+        widget.catalog.entries.length - 1,
+      );
+      final rowTop = _offsetForSelectableIndex(clamped);
+      final rowBottom = rowTop + _rowHeight;
+      final pos = _scrollController.position;
+      if (rowTop < pos.pixels) {
+        _scrollController.jumpTo(rowTop.clamp(0.0, pos.maxScrollExtent));
+      } else if (rowBottom > pos.pixels + pos.viewportDimension) {
+        final target = (rowBottom - pos.viewportDimension).clamp(
+          0.0,
+          pos.maxScrollExtent,
+        );
+        _scrollController.jumpTo(target);
+      }
+    }
+
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => jump());
+    } else {
+      jump();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.commands.isEmpty) return const SizedBox.shrink();
+    if (widget.catalog.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
     final isDark = context.isDark;
+    final clampedIdx = widget.selectedIndex.clamp(
+      0,
+      widget.catalog.entries.length - 1,
+    );
+    final selectedEntry = widget.catalog.entries[clampedIdx];
 
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      constraints: const BoxConstraints(maxHeight: 240, maxWidth: 520),
-      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+      constraints: const BoxConstraints(maxHeight: 420, maxWidth: 560),
       decoration: BoxDecoration(
         color: colors.bgElevated,
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.65)),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.7)),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.12),
@@ -514,23 +545,25 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
           ),
         ],
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Header bar
           Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: Row(
               children: [
                 ProviderIcon(
                   kind: widget.providerKind,
-                  size: 11.5,
+                  size: 12,
                   color: colors.textMuted,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 7),
                 Expanded(
                   child: Text(
-                    'SLASH COMMANDS · ${widget.providerName.toUpperCase()}',
+                    'SLASH COMMANDS · ${widget.providerName.toUpperCase()} + POLYGLOT',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.mono(
@@ -542,7 +575,7 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  '↑↓ · ↵ insert · Esc',
+                  '↑↓ · Tab/Enter · Esc',
                   style: PolyglotTypography.mono(
                     colors.textMuted.withValues(alpha: 0.8),
                     size: 10,
@@ -551,98 +584,413 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
               ],
             ),
           ),
+          // Grouped command rows
           Flexible(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final available = constraints.maxWidth.isFinite
-                    ? constraints.maxWidth
-                    : 506.0;
-                // Subtract _TonalPopoverRow horizontal padding (9 * 2) and row gaps (6 + 10).
-                final innerWidth = math.max(0.0, available - 18.0);
-                final usable = math.max(0.0, innerWidth - 16.0);
-                final maxNameWidth = math.min(200.0, usable * 0.44);
-                final maxHintWidth = math.min(180.0, usable * 0.36);
-
-                return ListView.builder(
-                  controller: _scrollController,
-                  padding: EdgeInsets.zero,
-                  shrinkWrap: true,
-                  itemExtent: _rowHeight,
-                  itemCount: widget.commands.length,
-                  itemBuilder: (context, index) {
-                    final cmd = widget.commands[index];
-                    final active = index == widget.selectedIndex;
-                    final argHint = GoalPromptFormat.slashCommandHint(
-                      cmd.name,
-                      advertisedHint: cmd.inputHint,
-                    );
-                    final hasDesc = cmd.description.trim().isNotEmpty;
-                    return _TonalPopoverRow(
-                      selected: active,
-                      onTap: () => widget.onSelect(cmd),
+            child: ListView(
+              controller: _scrollController,
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 4),
+              shrinkWrap: true,
+              children: [
+                for (final group in widget.catalog.sections) ...[
+                  SizedBox(
+                    height: _headerHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
                       child: Row(
                         children: [
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: maxNameWidth),
+                          Expanded(
                             child: Text(
-                              '/${cmd.name}',
+                              group.section.headerLabel,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
-                                active
-                                    ? colors.accentPrimary
-                                    : colors.textPrimary,
-                                size: 11.5,
+                                colors.textMuted,
+                                size: 9.5,
                                 weight: FontWeight.w600,
                               ),
                             ),
                           ),
-                          if (argHint != null) ...[
-                            const SizedBox(width: 6),
-                            if (hasDesc)
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: maxHintWidth,
-                                ),
-                                child: _SlashArgHintPill(
-                                  text: argHint,
-                                  colors: colors,
-                                ),
-                              )
-                            else
-                              Flexible(
-                                child: _SlashArgHintPill(
-                                  text: argHint,
-                                  colors: colors,
-                                ),
-                              ),
-                          ],
-                          if (hasDesc) ...[
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                cmd.description,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: PolyglotTypography.uiLabel(
-                                  active
-                                      ? colors.textPrimary
-                                      : colors.textSecondary,
-                                  size: 11.5,
-                                  weight: FontWeight.w400,
-                                ),
-                              ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${group.entries.length}',
+                            style: PolyglotTypography.mono(
+                              colors.textMuted.withValues(alpha: 0.75),
+                              size: 9.5,
                             ),
-                          ],
+                          ),
                         ],
                       ),
-                    );
-                  },
-                );
-              },
+                    ),
+                  ),
+                  for (var i = 0; i < group.entries.length; i++)
+                    _buildCommandRow(
+                      colors,
+                      entry: group.entries[i],
+                      active: group.startIndex + i == clampedIdx,
+                    ),
+                ],
+              ],
+            ),
+          ),
+          // Bottom hint footer (matches Figma 05B)
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: colors.borderSubtle.withValues(alpha: 0.5),
+          ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 7, 12, 8),
+            color: colors.bgSubtle.withValues(alpha: 0.55),
+            child: Text(
+              '↵ ${selectedEntry.footerHint}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                colors.textSecondary,
+                size: 11,
+                weight: FontWeight.w400,
+              ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCommandRow(
+    PolyglotColors colors, {
+    required SlashCommandEntry entry,
+    required bool active,
+  }) {
+    final badge = entry.badgeLabel;
+    final (Color badgeBg, Color badgeFg) = switch (entry.origin) {
+      SlashCommandOrigin.polyglotUniversal => (
+        colors.bgAccentSubtle,
+        colors.accentPrimary,
+      ),
+      SlashCommandOrigin.skillCompat => (
+        colors.bgSubtle,
+        colors.accentSecondary,
+      ),
+      SlashCommandOrigin.skillNative => (
+        colors.statusOkSubtle,
+        colors.statusOk,
+      ),
+      SlashCommandOrigin.providerNative => (
+        colors.bgSubtle,
+        colors.textMuted,
+      ),
+    };
+
+    return SizedBox(
+      height: _rowHeight,
+      child: _TonalPopoverRow(
+        selected: active,
+        selectedColor: colors.bgAccentSubtle,
+        onTap: () => widget.onSelect(entry),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxW = constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : 500.0;
+            final compact = maxW < 340;
+            final maxNameW = (maxW * (compact ? 0.44 : 0.36)).clamp(64.0, 185.0);
+            final maxHintW = (maxW * (compact ? 0.28 : 0.26)).clamp(48.0, 145.0);
+            return Row(
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxNameW),
+                  child: Text(
+                    '/${entry.name}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      active ? colors.accentPrimary : colors.textPrimary,
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (entry.argHint != null) ...[
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxHintW),
+                    child: _SlashArgHintPill(
+                      text: entry.argHint!,
+                      colors: colors,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    entry.description,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      active ? colors.textPrimary : colors.textSecondary,
+                      size: 11.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ),
+                if (badge != null && !compact) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      badge,
+                      style: PolyglotTypography.mono(
+                        badgeFg,
+                        size: 9.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Non-blocking inline suggestion banner shown when a user types a
+/// provider-specific command not supported on the active provider (Figma `06A`).
+final class UnsupportedCommandBanner extends StatelessWidget {
+  const UnsupportedCommandBanner({
+    super.key,
+    required this.notice,
+    required this.onSwitchProvider,
+  });
+
+  final UnsupportedCommandNotice notice;
+  final VoidCallback onSwitchProvider;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.75)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              notice.message,
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 12,
+                weight: FontWeight.w400,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: onSwitchProvider,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ProviderIcon(
+                      kind: AgentProviderKind.antigravity,
+                      size: 12,
+                      color: colors.accentPrimary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Switch to ${notice.suggestedProviderName} →',
+                      style: PolyglotTypography.uiLabel(
+                        colors.accentPrimary,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Calm live status & Pause/Resume/Clear strip shown above the docked composer
+/// whenever an autonomous `/goal` run is active, paused, blocked, or complete.
+final class ActiveGoalControlStrip extends StatelessWidget {
+  const ActiveGoalControlStrip({
+    super.key,
+    required this.goal,
+    required this.onAction,
+  });
+
+  final GoalSnapshot goal;
+  final ValueChanged<String> onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    if (goal.status == GoalStatus.idle) return const SizedBox.shrink();
+    final colors = context.colors;
+    final (String statusLabel, Color statusColor) = switch (goal.status) {
+      GoalStatus.active => ('Goal active', colors.accentPrimary),
+      GoalStatus.paused => ('Goal paused', colors.accentSecondary),
+      GoalStatus.blocked => ('Goal blocked', colors.accentSecondary),
+      GoalStatus.complete => ('Goal complete', colors.statusOk),
+      GoalStatus.limited => ('Goal stopped', colors.statusDanger),
+      GoalStatus.idle => ('Goal', colors.textMuted),
+    };
+
+    final progress = goal.tokenProgress;
+    final budgetText =
+        goal.tokensUsed != null && goal.tokenBudget != null && goal.tokenBudget! > 0
+        ? '${_compactTokens(goal.tokensUsed!)} / ${_compactTokens(goal.tokenBudget!)}'
+        : (goal.timeUsedSeconds != null ? '${goal.timeUsedSeconds}s' : null);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(11, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: statusColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 7),
+          Text(
+            statusLabel,
+            style: PolyglotTypography.uiLabel(
+              statusColor,
+              size: 11,
+              weight: FontWeight.w600,
+            ),
+          ),
+          if (goal.objective != null && goal.objective!.trim().isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                goal.objective!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11.5,
+                  weight: FontWeight.w400,
+                ),
+              ),
+            ),
+          ] else
+            const Spacer(),
+          if (progress != null) ...[
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 56,
+              height: 4,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  backgroundColor: colors.bgHover,
+                  valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+                ),
+              ),
+            ),
+          ],
+          if (budgetText != null) ...[
+            const SizedBox(width: 6),
+            Text(
+              budgetText,
+              style: PolyglotTypography.mono(colors.textMuted, size: 10),
+            ),
+          ],
+          const SizedBox(width: 8),
+          if (goal.status == GoalStatus.active)
+            _GoalMiniAction(label: 'Pause', onTap: () => onAction('pause'))
+          else if (goal.status == GoalStatus.paused ||
+              goal.status == GoalStatus.blocked)
+            _GoalMiniAction(
+              label: 'Resume',
+              accent: true,
+              onTap: () => onAction('resume'),
+            ),
+          const SizedBox(width: 4),
+          _GoalMiniAction(label: 'Clear', onTap: () => onAction('clear')),
+        ],
+      ),
+    );
+  }
+
+  static String _compactTokens(int count) {
+    if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(1)}M';
+    if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}k';
+    return '$count';
+  }
+}
+
+final class _GoalMiniAction extends StatelessWidget {
+  const _GoalMiniAction({
+    required this.label,
+    required this.onTap,
+    this.accent = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: accent ? colors.bgAccentSubtle : colors.bgSubtle,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Text(
+            label,
+            style: PolyglotTypography.uiLabel(
+              accent ? colors.accentPrimary : colors.textSecondary,
+              size: 10.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -929,11 +1277,13 @@ final class _TonalPopoverRow extends StatefulWidget {
     required this.child,
     required this.onTap,
     this.selected = false,
+    this.selectedColor,
   });
 
   final Widget child;
   final VoidCallback onTap;
   final bool selected;
+  final Color? selectedColor;
 
   @override
   State<_TonalPopoverRow> createState() => _TonalPopoverRowState();
@@ -956,9 +1306,9 @@ final class _TonalPopoverRowState extends State<_TonalPopoverRow> {
           alignment: Alignment.centerLeft,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            color: widget.selected || _hovered
-                ? colors.bgHover
-                : Colors.transparent,
+            color: widget.selected
+                ? (widget.selectedColor ?? colors.bgHover)
+                : (_hovered ? colors.bgHover : Colors.transparent),
             borderRadius: BorderRadius.circular(7),
           ),
           child: widget.child,

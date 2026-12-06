@@ -284,6 +284,37 @@ final class AcpClient {
     Map<String, Object?> params = const <String, Object?>{},
   ]) => _peer.sendRequest(method, params);
 
+  /// Sends a structured autonomous goal control action (`set`, `pause`,
+  /// `resume`, `clear`) via the AIR `_session/goal` RPC, falling back cleanly
+  /// to `_codex/session/goal_control` if the server uses the legacy alias.
+  Future<GoalSnapshot?> controlGoal({
+    required String sessionId,
+    required String action,
+    String? objective,
+    int? tokenBudget,
+  }) async {
+    final params = <String, Object?>{
+      'sessionId': sessionId,
+      'action': action,
+      'objective': ?objective,
+      'tokenBudget': ?tokenBudget,
+    };
+    Map<String, Object?> raw;
+    try {
+      raw = await _peer.sendRequest('_session/goal', params);
+    } on AcpRpcException catch (err) {
+      if (err.error.code != AcpErrorCodes.methodNotFound) rethrow;
+      raw = await _peer.sendRequest('_codex/session/goal_control', params);
+    }
+    if (raw.isEmpty) return null;
+    if (raw.containsKey('goal') ||
+        raw.containsKey('status') ||
+        raw.containsKey('state')) {
+      return GoalSnapshot.fromJson(raw);
+    }
+    return null;
+  }
+
   void _handleNotification(JsonRpcNotification notification) {
     if (notification.method == 'elicitation/complete') {
       final params = notification.params;

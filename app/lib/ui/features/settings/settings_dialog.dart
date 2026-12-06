@@ -9,6 +9,7 @@ import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../infra/polyglot_db.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/skills_registry.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -16,9 +17,10 @@ import '../../design/provider_icon.dart';
 import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
 import 'custom_agent_dialog.dart';
+import 'skills_hub_tab.dart';
 
-/// Top-level tabs inside the M3 Settings dialog.
-enum SettingsTab { appearance, agents, usage, workspace }
+/// Top-level tabs inside the Settings dialog.
+enum SettingsTab { appearance, agents, skills, usage, workspace }
 
 /// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Usage` | `Workspace`).
 ///
@@ -31,12 +33,16 @@ final class SettingsDialog extends StatefulWidget {
     super.key,
     required this.settingsService,
     required this.agentRegistry,
+    this.skillsRegistry,
+    this.onPreviewSkill,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
 
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
+  final SkillsRegistry? skillsRegistry;
+  final ValueChanged<PolyglotSkill>? onPreviewSkill;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -44,6 +50,8 @@ final class SettingsDialog extends StatefulWidget {
     BuildContext context, {
     required SettingsService settingsService,
     required AgentRegistry agentRegistry,
+    SkillsRegistry? skillsRegistry,
+    ValueChanged<PolyglotSkill>? onPreviewSkill,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -57,6 +65,8 @@ final class SettingsDialog extends StatefulWidget {
       pageBuilder: (_, _, _) => SettingsDialog(
         settingsService: settingsService,
         agentRegistry: agentRegistry,
+        skillsRegistry: skillsRegistry,
+        onPreviewSkill: onPreviewSkill,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -255,6 +265,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             listenable: Listenable.merge([
               widget.settingsService,
               widget.agentRegistry,
+              if (widget.skillsRegistry != null) widget.skillsRegistry!,
             ]),
             builder: (context, _) {
               _ensureExecControllers();
@@ -300,6 +311,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           onTap: () =>
                               setState(() => _activeTab = SettingsTab.agents),
                         ),
+                        if (widget.skillsRegistry != null) ...[
+                          const SizedBox(width: 6),
+                          _TabButton(
+                            label: 'Skills',
+                            badgeCount: widget.skillsRegistry!.skills.length,
+                            selected: _activeTab == SettingsTab.skills,
+                            onTap: () =>
+                                setState(() => _activeTab = SettingsTab.skills),
+                          ),
+                        ],
                         const SizedBox(width: 6),
                         _TabButton(
                           label: 'Usage',
@@ -337,6 +358,19 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           settings,
                         ),
                         SettingsTab.agents => _buildAgentsTab(colors, settings),
+                        SettingsTab.skills => widget.skillsRegistry != null
+                            ? SkillsHubTab(
+                                skillsRegistry: widget.skillsRegistry!,
+                                settingsService: widget.settingsService,
+                                workingDirectory: widget.workingDirectory,
+                                onPreviewSkill: widget.onPreviewSkill != null
+                                    ? (skill) {
+                                        Navigator.of(context).pop();
+                                        widget.onPreviewSkill!(skill);
+                                      }
+                                    : null,
+                              )
+                            : const SizedBox.shrink(),
                         SettingsTab.usage => _buildUsageTab(colors),
                         SettingsTab.workspace => _buildWorkspaceTab(
                           colors,

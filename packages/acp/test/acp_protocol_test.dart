@@ -633,5 +633,83 @@ void main() {
         await incoming.close();
       },
     );
+
+    test(
+      'parses goal_update notifications and routes controlGoal with legacy fallback',
+      () async {
+        final goalUpdate =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'goal_update',
+                  'goal': <String, Object?>{
+                    'status': 'active',
+                    'objective': 'Ship M4 preview hub',
+                    'tokenBudget': 100000,
+                    'tokensUsed': 25000,
+                    'timeUsedSeconds': 42,
+                  },
+                })
+                as GoalUpdate;
+        expect(goalUpdate.goal.status, equals(GoalStatus.active));
+        expect(goalUpdate.goal.objective, equals('Ship M4 preview hub'));
+        expect(goalUpdate.goal.tokenProgress, closeTo(0.25, 0.001));
+
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final client = AcpClient(
+          peer: JsonRpcPeer(
+            incomingLines: incoming.stream,
+            writeLine: (line) {
+              final msg = jsonDecode(line) as Map<String, Object?>;
+              outgoing.add(msg);
+              final id = msg['id'];
+              final method = msg['method'];
+              if (method == '_session/goal') {
+                // Simulate older Codex server only implementing legacy alias.
+                incoming.add(
+                  jsonEncode(<String, Object?>{
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'error': <String, Object?>{
+                      'code': AcpErrorCodes.methodNotFound,
+                      'message': 'Method not found',
+                    },
+                  }),
+                );
+              } else if (method == '_codex/session/goal_control') {
+                incoming.add(
+                  jsonEncode(<String, Object?>{
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': <String, Object?>{
+                      'goal': <String, Object?>{
+                        'status': 'paused',
+                        'objective': 'Ship M4 preview hub',
+                        'tokens_used': 30000,
+                        'token_budget': 100000,
+                      },
+                    },
+                  }),
+                );
+              }
+            },
+          ),
+        );
+
+        final snapshot = await client.controlGoal(
+          sessionId: 'sess-goal',
+          action: 'pause',
+        );
+        expect(outgoing.map((m) => m['method']), [
+          '_session/goal',
+          '_codex/session/goal_control',
+        ]);
+        expect(snapshot?.status, equals(GoalStatus.paused));
+        expect(snapshot?.tokensUsed, equals(30000));
+        expect(snapshot?.tokenProgress, closeTo(0.30, 0.001));
+
+        await client.close();
+        await incoming.close();
+      },
+    );
   });
 }

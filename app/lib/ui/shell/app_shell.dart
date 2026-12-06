@@ -17,6 +17,7 @@ import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
+import '../../services/skills_registry.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -48,6 +49,7 @@ final class AppShell extends StatefulWidget {
     required this.commandRegistry,
     required this.agentRegistry,
     required this.logBuffer,
+    this.skillsRegistry,
     this.autoDetectOnInit = true,
   });
 
@@ -57,6 +59,7 @@ final class AppShell extends StatefulWidget {
   final CommandRegistry commandRegistry;
   final AgentRegistry agentRegistry;
   final LogBuffer logBuffer;
+  final SkillsRegistry? skillsRegistry;
   final bool autoDetectOnInit;
 
   @override
@@ -70,6 +73,10 @@ final class _AppShellState extends State<AppShell> {
   final TextEditingController _composerController =
       MarkdownTextEditingController();
   final FocusNode _composerFocusNode = FocusNode();
+  late final SkillsRegistry _skillsRegistry;
+  late final bool _ownsSkillsRegistry;
+  String? _lastSkillsWorkspace;
+  List<String> _lastDisabledSkillSources = const [];
 
   ListenerId? _windowListenerId;
   bool _isMaximized = false;
@@ -103,6 +110,8 @@ final class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     final s = widget.settingsService.settings;
+    _skillsRegistry = widget.skillsRegistry ?? SkillsRegistry();
+    _ownsSkillsRegistry = widget.skillsRegistry == null;
     _draftAgentId = s.defaultAgentId;
     _draftModelId = s.preferredModelId;
     _draftThoughtLevel = s.preferredThoughtLevel;
@@ -127,9 +136,32 @@ final class _AppShellState extends State<AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (widget.autoDetectOnInit) {
         unawaited(widget.agentRegistry.detectAll());
+        unawaited(_refreshSkillsHub());
       }
       if (mounted) _composerFocusNode.requestFocus();
     });
+    widget.workspaceService.addListener(_onSkillsTriggerChanged);
+    widget.settingsService.addListener(_onSkillsTriggerChanged);
+  }
+
+  void _onSkillsTriggerChanged() {
+    final ws = widget.workspaceService.activeWorkspacePath;
+    final disabled = widget.settingsService.settings.disabledSkillSources;
+    if (ws != _lastSkillsWorkspace ||
+        disabled.join(',') != _lastDisabledSkillSources.join(',')) {
+      unawaited(_refreshSkillsHub());
+    }
+  }
+
+  Future<void> _refreshSkillsHub() async {
+    final ws = widget.workspaceService.activeWorkspacePath;
+    final disabled = widget.settingsService.settings.disabledSkillSources;
+    _lastSkillsWorkspace = ws;
+    _lastDisabledSkillSources = List<String>.of(disabled);
+    await _skillsRegistry.refresh(
+      workspacePath: ws,
+      disabledSourceIds: disabled.toSet(),
+    );
   }
 
   void _onWindowEvent(WindowEvent event) {
@@ -161,6 +193,11 @@ final class _AppShellState extends State<AppShell> {
       } catch (_) {
         // Ignore cleanup errors on exit.
       }
+    }
+    widget.workspaceService.removeListener(_onSkillsTriggerChanged);
+    widget.settingsService.removeListener(_onSkillsTriggerChanged);
+    if (_ownsSkillsRegistry) {
+      _skillsRegistry.dispose();
     }
     _composerController.dispose();
     _composerFocusNode.dispose();
@@ -346,6 +383,12 @@ final class _AppShellState extends State<AppShell> {
         category: 'Appearance',
         execute: () =>
             widget.settingsService.setThemePreference(ThemePreference.dark),
+      ),
+      AppCommand(
+        id: 'settings.skills',
+        title: 'Skills Hub: Manage cross-provider skills',
+        category: 'Skills',
+        execute: () => _openSettings(initialTab: SettingsTab.skills),
       ),
       AppCommand(
         id: 'theme.light',
@@ -656,6 +699,65 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _handleUniversalSlashCommand(
+    String actionId,
+    String args,
+    SessionController? activeSession,
+  ) {
+    switch (actionId) {
+      case 'fork':
+        if (activeSession != null) {
+          unawaited(_openForkReview(activeSession));
+        }
+      case 'usage':
+        _openContextTab(ContextPanelTab.usage);
+      case 'changes':
+        _openContextTab(ContextPanelTab.changes);
+      case 'new':
+        _startNewSessionView();
+      case 'switch':
+        _switchByQuery(args, activeSession);
+    }
+  }
+
+  void _switchByQuery(String rawQuery, SessionController? activeSession) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return;
+    // Match either a provider name/id (e.g. `codex`, `antigravity`) or a model
+    // ID/name across all registered providers.
+    for (final adapter in widget.agentRegistry.adapters) {
+      if (adapter.id.toLowerCase() == q ||
+          adapter.name.toLowerCase().contains(q)) {
+        if (activeSession != null) {
+          _switchSessionProviderModel(activeSession, adapter.id, null);
+        } else {
+          _selectDraftProviderModel(adapter.id, null);
+        }
+        return;
+      }
+      final modelOpt = widget.agentRegistry
+          .capabilitiesFor(adapter.id)
+          ?.optionForSlot(AgentConfigSlot.model);
+      if (modelOpt != null) {
+        for (final choice in modelOpt.options) {
+          if (choice.value.toLowerCase().contains(q) ||
+              choice.name.toLowerCase().contains(q)) {
+            if (activeSession != null) {
+              _switchSessionProviderModel(
+                activeSession,
+                adapter.id,
+                choice.value,
+              );
+            } else {
+              _selectDraftProviderModel(adapter.id, choice.value);
+            }
+            return;
+          }
+        }
+      }
+    }
+  }
+
   Future<void> _submitFromEmptyState(
     String text,
     List<ComposerAttachment> attachments,
@@ -679,7 +781,11 @@ final class _AppShellState extends State<AppShell> {
       preferredModeId: _draftModeId ?? settings.preferredModeId,
       onPermissionRequested: _handlePermissionNotification,
     );
-    await controller.sendPrompt(text, attachments: attachments);
+    await controller.sendPrompt(
+      text,
+      attachments: attachments,
+      skillsRegistry: _skillsRegistry,
+    );
   }
 
   Future<void> _openForkReview(SessionController session) async {
@@ -768,6 +874,10 @@ final class _AppShellState extends State<AppShell> {
         context,
         settingsService: widget.settingsService,
         agentRegistry: widget.agentRegistry,
+        skillsRegistry: _skillsRegistry,
+        onPreviewSkill: (skill) => _openFileLink(
+          FileLinkTarget(path: skill.skillFilePath),
+        ),
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),
@@ -826,6 +936,7 @@ final class _AppShellState extends State<AppShell> {
               widget.workspaceService,
               widget.settingsService,
               widget.agentRegistry,
+              _skillsRegistry,
             ]),
             builder: (context, _) {
               final activeSession = widget.sessionManager.activeSession;
@@ -973,6 +1084,13 @@ final class _AppShellState extends State<AppShell> {
                                             ),
                                         onAddCustomAgent: () =>
                                             unawaited(_openAddCustomAgent()),
+                                        hubSkills: _skillsRegistry.skills,
+                                        onUniversalCommand: (actionId, args) =>
+                                            _handleUniversalSlashCommand(
+                                              actionId,
+                                              args,
+                                              null,
+                                            ),
                                       )
                                     : TranscriptView(
                                         key: ValueKey<String>(
@@ -1040,6 +1158,13 @@ final class _AppShellState extends State<AppShell> {
                                             _openImageLightboxItems,
                                         showImageThumbnails:
                                             settings.showImageThumbnails,
+                                        skillsRegistry: _skillsRegistry,
+                                        onUniversalCommand: (actionId, args) =>
+                                            _handleUniversalSlashCommand(
+                                              actionId,
+                                              args,
+                                              activeSession,
+                                            ),
                                       ),
                               );
 

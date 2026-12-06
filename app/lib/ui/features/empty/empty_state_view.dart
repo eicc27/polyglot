@@ -5,6 +5,7 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../design/atmosphere_backdrop.dart';
 import '../../design/polyglot_icons.dart';
@@ -36,6 +37,8 @@ final class EmptyStateView extends StatelessWidget {
     required this.onOpenSettings,
     required this.onOpenAgentsSettings,
     required this.onAddCustomAgent,
+    this.hubSkills = const [],
+    this.onUniversalCommand,
   });
 
   final TextEditingController composerController;
@@ -57,6 +60,8 @@ final class EmptyStateView extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenAgentsSettings;
   final VoidCallback onAddCustomAgent;
+  final List<PolyglotSkill> hubSkills;
+  final void Function(String actionId, String args)? onUniversalCommand;
 
   @override
   Widget build(BuildContext context) {
@@ -181,6 +186,8 @@ final class EmptyStateView extends StatelessWidget {
                               onSelectMode: onSelectMode,
                               availableCommands:
                                   cached?.commands ?? const <AvailableCommand>[],
+                              hubSkills: hubSkills,
+                              onUniversalCommand: onUniversalCommand,
                               onSubmit: onSubmitPrompt,
                               onStop: () {},
                             ),

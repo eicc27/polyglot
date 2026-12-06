@@ -121,10 +121,14 @@ final class UserPromptEntry extends TranscriptEntry {
     required super.timestamp,
     required this.text,
     this.attachments = const [],
+    this.invokedSkillLabel,
+    this.compatNotice,
   });
 
   final String text;
   final List<PromptAttachmentSummary> attachments;
+  final String? invokedSkillLabel;
+  final String? compatNotice;
 }
 
 /// Inline cross-provider handoff marker rendered when switching providers mid-thread.
@@ -502,6 +506,7 @@ final class SessionSnapshot {
     this.configOptions = const [],
     this.availableCommands = const [],
     this.plan = const [],
+    this.activeGoal,
     this.usage = const SessionUsage(),
     this.pendingPermission,
     this.pendingQuestion,
@@ -533,6 +538,7 @@ final class SessionSnapshot {
   final List<ConfigOption> configOptions;
   final List<AvailableCommand> availableCommands;
   final List<PlanEntry> plan;
+  final GoalSnapshot? activeGoal;
   final SessionUsage usage;
   final PendingPermission? pendingPermission;
   final PendingQuestionPrompt? pendingQuestion;
@@ -952,6 +958,8 @@ final class SessionSnapshot {
     List<ConfigOption>? configOptions,
     List<AvailableCommand>? availableCommands,
     List<PlanEntry>? plan,
+    GoalSnapshot? activeGoal,
+    bool clearActiveGoal = false,
     SessionUsage? usage,
     PendingPermission? pendingPermission,
     bool clearPendingPermission = false,
@@ -984,6 +992,7 @@ final class SessionSnapshot {
     configOptions: configOptions ?? this.configOptions,
     availableCommands: availableCommands ?? this.availableCommands,
     plan: plan ?? this.plan,
+    activeGoal: clearActiveGoal ? null : (activeGoal ?? this.activeGoal),
     usage: usage ?? this.usage,
     pendingPermission: clearPendingPermission
         ? null
