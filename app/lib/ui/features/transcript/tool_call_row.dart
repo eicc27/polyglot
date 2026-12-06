@@ -12,6 +12,7 @@ import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/website_favicon.dart';
 import '../review/diff_view.dart';
 import 'ansi_text.dart';
 
@@ -585,11 +586,18 @@ final class _ToolCallRowState extends State<ToolCallRow> {
               children: [
                 Padding(
                   padding: const EdgeInsets.only(top: 1.5),
-                  child: Icon(
-                    PolyglotIcons.search,
-                    size: 13,
-                    color: colors.accentPrimary,
-                  ),
+                  child: details.query == null && details.targetUrl != null
+                      ? WebsiteFavicon(
+                          urlOrHost: details.targetUrl!,
+                          size: 13,
+                          fallbackIcon: PolyglotIcons.search,
+                          fallbackColor: colors.accentPrimary,
+                        )
+                      : Icon(
+                          PolyglotIcons.search,
+                          size: 13,
+                          color: colors.accentPrimary,
+                        ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -705,12 +713,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Icon(
-                                        PolyglotIcons.openInNew,
-                                        size: 11,
-                                        color: colors.accentPrimary,
+                                      WebsiteFavicon(
+                                        urlOrHost: url,
+                                        size: 12.5,
+                                        fallbackColor: colors.accentPrimary,
                                       ),
-                                      const SizedBox(width: 5),
+                                      const SizedBox(width: 5.5),
                                       Flexible(
                                         child: Text(
                                           _shortSourceLabel(url),
@@ -722,6 +730,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                             weight: FontWeight.w500,
                                           ),
                                         ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.north_east_rounded,
+                                        size: 10,
+                                        color: colors.textMuted,
                                       ),
                                     ],
                                   ),

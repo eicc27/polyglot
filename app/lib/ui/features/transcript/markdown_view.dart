@@ -14,6 +14,7 @@ import '../../../session/goal_format.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
+import '../../design/website_favicon.dart';
 import '../markdown/markdown_code_card.dart';
 import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
@@ -1504,10 +1505,10 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Icon(
-                            Icons.language_rounded,
-                            size: 11.5,
-                            color: _hovered
+                          WebsiteFavicon(
+                            urlOrHost: widget.url,
+                            size: 13,
+                            fallbackColor: _hovered
                                 ? colors.accentPrimary
                                 : colors.textMuted,
                           ),
@@ -1587,7 +1588,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
+                constraints: const BoxConstraints(maxWidth: 176),
                 child: Stack(
                   fit: StackFit.passthrough,
                   children: [
@@ -1625,6 +1626,15 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          WebsiteFavicon(
+                            urlOrHost: widget.url,
+                            size: 10.5,
+                            borderRadius: 2.5,
+                            fallbackColor: _hovered
+                                ? colors.accentPrimary
+                                : colors.textMuted,
+                          ),
+                          const SizedBox(width: 3.5),
                           Flexible(
                             child: Text(
                               widget.host,
