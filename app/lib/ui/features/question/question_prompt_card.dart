@@ -60,8 +60,10 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
         () => TextEditingController()..addListener(_onTextChanged),
       );
 
-  FocusNode _focusNodeFor(String questionId) =>
-      _otherFocusNodes.putIfAbsent(questionId, FocusNode.new);
+  FocusNode _focusNodeFor(String questionId) => _otherFocusNodes.putIfAbsent(
+    questionId,
+    () => FocusNode()..addListener(_onTextChanged),
+  );
 
   void _syncControllers() {
     for (final q in widget.prompt.questions) {
@@ -85,7 +87,9 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
     }
     _otherControllers.clear();
     for (final f in _otherFocusNodes.values) {
-      f.dispose();
+      f
+        ..removeListener(_onTextChanged)
+        ..dispose();
     }
     _otherFocusNodes.clear();
   }
@@ -290,9 +294,11 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                           child: Text(
                             widget.prompt.isUrlPrompt
                                 ? 'Opens in your default browser'
-                                : (currentQuestion?.isMultiSelect == true
-                                      ? 'Select one or more options'
-                                      : 'Pick an option or type your own answer'),
+                                : (currentQuestion?.options.isEmpty == true
+                                      ? 'Type your answer · Enter to send'
+                                      : (currentQuestion?.isMultiSelect == true
+                                            ? 'Select one or more options'
+                                            : 'Pick an option or type your own answer')),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(
@@ -373,13 +379,19 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
     final controller = _controllerFor(q.id);
     final focusNode = _focusNodeFor(q.id);
 
+    final headerText = q.header?.trim();
+    final isShortTag =
+        headerText != null && headerText.isNotEmpty && headerText.length <= 32;
+    final isLongDescription =
+        headerText != null && headerText.length > 32;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (q.header != null && q.header!.isNotEmpty) ...[
+        if (isShortTag) ...[
           Text(
-            q.header!.toUpperCase(),
+            headerText.toUpperCase(),
             style: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 10,
@@ -396,6 +408,17 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
             weight: FontWeight.w600,
           ).copyWith(height: 1.4),
         ),
+        if (isLongDescription) ...[
+          const SizedBox(height: 3),
+          Text(
+            headerText,
+            style: PolyglotTypography.uiLabel(
+              colors.textSecondary,
+              size: 11.5,
+              weight: FontWeight.w400,
+            ).copyWith(height: 1.35),
+          ),
+        ],
         const SizedBox(height: 10),
         for (var i = 0; i < q.options.length; i++) ...[
           if (i > 0) const SizedBox(height: 6),
@@ -685,139 +708,172 @@ final class _OtherOptionRowState extends State<_OtherOptionRow> {
     final colors = context.colors;
     final isDark = context.isDark;
     final showSelector = widget.onToggle != null;
+    final focused = widget.focusNode.hasFocus;
 
+    // Standalone free-text question (no multiple-choice options): render ONE
+    // clean tonal input box with a subtle focus border (no nested frame).
+    if (!showSelector) {
+      return AnimatedContainer(
+        duration: PolyglotMotion.fast(context),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle.withValues(alpha: isDark ? 0.85 : 0.92),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: focused
+                ? colors.accentPrimary.withValues(alpha: 0.65)
+                : colors.borderSubtle.withValues(alpha: 0.65),
+          ),
+        ),
+        child: TextField(
+          controller: widget.controller,
+          focusNode: widget.focusNode,
+          obscureText: widget.isSecret,
+          minLines: 1,
+          maxLines: 3,
+          style: PolyglotTypography.uiLabel(
+            colors.textPrimary,
+            size: 12.5,
+            weight: FontWeight.w400,
+          ).copyWith(height: 1.4),
+          decoration: InputDecoration(
+            isDense: true,
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
+            hintText: 'Type your answer…',
+            hintStyle: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 12.5,
+              weight: FontWeight.w400,
+            ),
+          ),
+          onSubmitted: (_) => widget.onSubmitted(),
+        ),
+      );
+    }
+
+    // Inline "Other…" choice beneath multiple-choice options: matches OptionRow
+    // geometry cleanly with the borderless TextField inline on the same row.
     return MouseRegion(
-      cursor: showSelector ? SystemMouseCursors.click : SystemMouseCursors.text,
+      cursor: widget.active ? SystemMouseCursors.text : SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.active ? null : widget.onToggle,
+        onTap: () {
+          if (!widget.active) {
+            widget.onToggle?.call();
+          } else {
+            widget.focusNode.requestFocus();
+          }
+        },
         child: AnimatedContainer(
           duration: PolyglotMotion.fast(context),
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
           decoration: BoxDecoration(
             color: widget.active
-                ? colors.bgAccentSubtle.withValues(alpha: isDark ? 0.55 : 0.75)
+                ? colors.bgAccentSubtle.withValues(alpha: isDark ? 0.52 : 0.72)
                 : (_hovered
                       ? colors.bgHover.withValues(alpha: 0.78)
                       : colors.bgSubtle.withValues(alpha: 0.78)),
             borderRadius: BorderRadius.circular(9),
             border: widget.active
                 ? Border.all(
-                    color: colors.accentPrimary.withValues(alpha: 0.62),
+                    color: colors.accentPrimary.withValues(
+                      alpha: focused ? 0.75 : 0.55,
+                    ),
                   )
                 : Border.all(color: Colors.transparent),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (showSelector)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onToggle,
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 15,
-                        height: 15,
-                        decoration: BoxDecoration(
-                          shape: widget.multiSelect
-                              ? BoxShape.rectangle
-                              : BoxShape.circle,
-                          borderRadius: widget.multiSelect
-                              ? BorderRadius.circular(4)
-                              : null,
-                          color: widget.active
-                              ? colors.accentPrimary
-                              : Colors.transparent,
-                          border: widget.active
-                              ? null
-                              : Border.all(
-                                  color: colors.textMuted.withValues(
-                                    alpha: 0.65,
-                                  ),
-                                  width: 1.4,
-                                ),
-                        ),
-                        child: widget.active
-                            ? Center(
-                                child: widget.multiSelect
-                                    ? Icon(
-                                        PolyglotIcons.check,
-                                        size: 11,
-                                        color: colors.accentOnPrimary,
-                                      )
-                                    : Container(
-                                        width: 5,
-                                        height: 5,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: colors.accentOnPrimary,
-                                        ),
-                                      ),
-                              )
-                            : null,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Other…',
-                          style: PolyglotTypography.uiLabel(
-                            widget.active
-                                ? colors.textPrimary
-                                : colors.textSecondary,
-                            size: 12.5,
-                            weight: widget.active
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      if (widget.index != null)
-                        Text(
-                          '${widget.index}',
-                          style: PolyglotTypography.mono(
-                            colors.textMuted.withValues(alpha: 0.7),
-                            size: 10.5,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (widget.active) ...[
-                if (showSelector) const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 7,
-                  ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onToggle,
+                child: Container(
+                  width: 15,
+                  height: 15,
                   decoration: BoxDecoration(
-                    color: colors.bgElevated,
-                    borderRadius: BorderRadius.circular(7),
+                    shape: widget.multiSelect
+                        ? BoxShape.rectangle
+                        : BoxShape.circle,
+                    borderRadius: widget.multiSelect
+                        ? BorderRadius.circular(4)
+                        : null,
+                    color: widget.active
+                        ? colors.accentPrimary
+                        : Colors.transparent,
+                    border: widget.active
+                        ? null
+                        : Border.all(
+                            color: colors.textMuted.withValues(alpha: 0.65),
+                            width: 1.4,
+                          ),
                   ),
-                  child: TextField(
-                    controller: widget.controller,
-                    focusNode: widget.focusNode,
-                    obscureText: widget.isSecret,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12.5,
-                      weight: FontWeight.w400,
-                    ),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      border: InputBorder.none,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: 'Type your own answer…',
-                      hintStyle: PolyglotTypography.uiLabel(
-                        colors.textMuted,
-                        size: 12,
-                        weight: FontWeight.w400,
+                  child: widget.active
+                      ? Center(
+                          child: widget.multiSelect
+                              ? Icon(
+                                  PolyglotIcons.check,
+                                  size: 11,
+                                  color: colors.accentOnPrimary,
+                                )
+                              : Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: colors.accentOnPrimary,
+                                  ),
+                                ),
+                        )
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: widget.active
+                    ? TextField(
+                        controller: widget.controller,
+                        focusNode: widget.focusNode,
+                        obscureText: widget.isSecret,
+                        minLines: 1,
+                        maxLines: 3,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ).copyWith(height: 1.35),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: 'Type your own answer…',
+                          hintStyle: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 12.5,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                        onSubmitted: (_) => widget.onSubmitted(),
+                      )
+                    : Text(
+                        'Other…',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                    onSubmitted: (_) => widget.onSubmitted(),
+              ),
+              if (widget.index != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '${widget.index}',
+                  style: PolyglotTypography.mono(
+                    colors.textMuted.withValues(alpha: 0.7),
+                    size: 10.5,
                   ),
                 ),
               ],

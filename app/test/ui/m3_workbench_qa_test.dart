@@ -1087,6 +1087,53 @@ void main() {
           darkKey,
           '12_dark_multi_question_card.png',
         );
+
+        // 13 Light Standalone Free-Text Question (single clean tonal input, no nested frame)
+        final freePrompt = PendingQuestionPrompt(
+          id: 'qa-free-1',
+          mode: QuestionReplyMode.elicitationForm,
+          receivedAt: now,
+          questions: const [
+            UserQuestionItem(
+              id: 'reason',
+              header:
+                  'Optional context to help the agent tailor the implementation.',
+              question: 'What target release version should we stamp?',
+              allowOther: true,
+            ),
+          ],
+        );
+        final freeKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: freeKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 620,
+                    child: QuestionPromptCard(
+                      prompt: freePrompt,
+                      onSubmit: (_) {},
+                      onDismiss: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _captureIfRequested(
+          tester,
+          freeKey,
+          '13_light_freetext_question.png',
+        );
       },
     );
   });
