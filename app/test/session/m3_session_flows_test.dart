@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
@@ -25,6 +26,8 @@ final class _ScriptedAcpProcess implements ManagedProcess {
     this.tierName,
     required this.recordedMethods,
     required this.recordedPrompts,
+    required this.recordedResumedSessionIds,
+    required this.nextSessionId,
   }) {
     _stdinController.stream
         .transform(utf8.decoder)
@@ -40,12 +43,13 @@ final class _ScriptedAcpProcess implements ManagedProcess {
   final String? tierName;
   final List<String> recordedMethods;
   final List<String> recordedPrompts;
+  final List<String> recordedResumedSessionIds;
+  final String Function(String agentName) nextSessionId;
 
   final _stdoutController = StreamController<List<int>>();
   final _stderrController = StreamController<List<int>>();
   final _stdinController = StreamController<List<int>>();
   final _exitCompleter = Completer<int>();
-  int _sessionSeq = 0;
 
   @override
   int get pid => 4242;
@@ -91,7 +95,7 @@ final class _ScriptedAcpProcess implements ManagedProcess {
           },
         });
       case 'session/new':
-        final sid = 'acp-new-${++_sessionSeq}';
+        final sid = nextSessionId(agentName);
         _send({
           'jsonrpc': '2.0',
           'id': id,
@@ -122,6 +126,8 @@ final class _ScriptedAcpProcess implements ManagedProcess {
         });
       case 'session/resume':
       case 'session/load':
+        final reqSid = params['sessionId'] as String?;
+        if (reqSid != null) recordedResumedSessionIds.add(reqSid);
         if (failResumeOrLoad) {
           _send({
             'jsonrpc': '2.0',
@@ -225,8 +231,10 @@ final class _ScriptedProcessRunner implements ProcessRunner {
   final bool replayOnLoad;
 
   int startCount = 0;
+  int _sessionSeq = 0;
   final List<String> recordedMethods = [];
   final List<String> recordedPrompts = [];
+  final List<String> recordedResumedSessionIds = [];
 
   @override
   Future<String?> findExecutable(
@@ -263,6 +271,8 @@ final class _ScriptedProcessRunner implements ProcessRunner {
       tierName: isCodex ? null : 'Google AI Ultra',
       recordedMethods: recordedMethods,
       recordedPrompts: recordedPrompts,
+      recordedResumedSessionIds: recordedResumedSessionIds,
+      nextSessionId: (name) => 'acp-new-${name.toLowerCase()}-${++_sessionSeq}',
     );
   }
 }
@@ -624,6 +634,230 @@ void main() {
         await manager.closeAll();
         manager.dispose();
         registry.dispose();
+      },
+    );
+
+    test(
+      'per-provider session affinity natively resumes each provider session on round-trip switches with delta-only handoff and SQLite persistence',
+      () async {
+        final runner = _ScriptedProcessRunner(
+          supportsResume: true,
+          supportsLoad: true,
+        );
+        final registry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settings,
+          database: db,
+        );
+        final manager = SessionManager(
+          processRunner: runner,
+          eventBus: eventBus,
+          database: db,
+          agentRegistry: registry,
+        );
+
+        final session = manager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: tempDir.path,
+          initialTitle: 'Affinity Round Trip',
+        );
+
+        // Turn 1: Antigravity (Neon) creates its own native ACP session
+        await session.sendPrompt('Remember secret codeword ORION-42');
+        final agySessionId = session.state.acpSessionId!;
+        expect(agySessionId, contains('antigravity'));
+        expect(
+          session.state.providerSessions['agy']?.acpSessionId,
+          equals(agySessionId),
+        );
+
+        // Switch Antigravity -> Codex (first visit to Codex: new session + FULL handoff)
+        await session.switchProvider(
+          targetProfile: AgentPresets.codex(),
+          targetModelId: '6.2-astra',
+          cachedCapabilities: registry.capabilitiesFor('codex'),
+        );
+        await session.sendPrompt('Summarize what Neon said');
+        final codexSessionId = session.state.acpSessionId!;
+        expect(codexSessionId, contains('codex'));
+        expect(
+          runner.recordedPrompts.last,
+          contains('## Previous Conversation Summary'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Remember secret codeword ORION-42'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Reply from Antigravity'),
+        );
+
+        // Switch BACK Codex -> Antigravity: MUST natively resume agySessionId
+        // and send ONLY delta handoff (Codex's turn), NOT duplicating Turn 1!
+        await session.switchProvider(
+          targetProfile: AgentPresets.agy(),
+          targetModelId: 'gemini-4-neon',
+          cachedCapabilities: registry.capabilitiesFor('agy'),
+        );
+        expect(session.state.acpSessionId, equals(agySessionId));
+        expect(session.state.isColdRestored, isTrue);
+
+        await session.sendPrompt('Do you still remember our codeword?');
+        expect(runner.recordedResumedSessionIds, contains(agySessionId));
+        expect(session.state.acpSessionId, equals(agySessionId));
+        expect(
+          runner.recordedPrompts.last,
+          contains('## Updates Since Your Last Turn (via Other Provider)'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Summarize what Neon said'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Reply from Codex'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          isNot(contains('Remember secret codeword ORION-42')),
+        );
+
+        // Switch BACK Antigravity -> Codex: MUST natively resume codexSessionId
+        // and send ONLY delta of Antigravity's Turn 3!
+        await session.switchProvider(
+          targetProfile: AgentPresets.codex(),
+          targetModelId: '6.2-astra',
+          cachedCapabilities: registry.capabilitiesFor('codex'),
+        );
+        expect(session.state.acpSessionId, equals(codexSessionId));
+        await session.sendPrompt('Confirm final state');
+        expect(runner.recordedResumedSessionIds, contains(codexSessionId));
+        expect(
+          runner.recordedPrompts.last,
+          contains('Do you still remember our codeword?'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          isNot(contains('Summarize what Neon said')),
+        );
+
+        // SQLite cold restart preserves BOTH providers' affinity sessions!
+        final restoredSnapshots = db.loadAllSessions();
+        expect(restoredSnapshots, hasLength(1));
+        final restored = restoredSnapshots.single;
+        expect(
+          restored.providerSessions['agy']?.acpSessionId,
+          equals(agySessionId),
+        );
+        expect(
+          restored.providerSessions['codex']?.acpSessionId,
+          equals(codexSessionId),
+        );
+
+        await manager.closeAll();
+        manager.dispose();
+        registry.dispose();
+      },
+    );
+
+    test(
+      'return-visit Tier-3 fallback upgrades delta to FULL handoff when native resume fails',
+      () async {
+        final runner = _ScriptedProcessRunner(
+          supportsResume: true,
+          supportsLoad: true,
+          failResumeOrLoad: true,
+        );
+        final registry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settings,
+          database: db,
+        );
+        final manager = SessionManager(
+          processRunner: runner,
+          eventBus: eventBus,
+          database: db,
+          agentRegistry: registry,
+        );
+
+        final session = manager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: tempDir.path,
+        );
+        await session.sendPrompt('Remember secret codeword ORION-42');
+
+        await session.switchProvider(
+          targetProfile: AgentPresets.codex(),
+          cachedCapabilities: registry.capabilitiesFor('codex'),
+        );
+        await session.sendPrompt('Codex intermediate check');
+
+        // Return to Antigravity when server rejects resume/load: must fall back
+        // to session/new AND upgrade handoff to FULL conversation summary!
+        await session.switchProvider(
+          targetProfile: AgentPresets.agy(),
+          cachedCapabilities: registry.capabilitiesFor('agy'),
+        );
+        await session.sendPrompt('What was our original codeword?');
+
+        expect(
+          runner.recordedPrompts.last,
+          contains('## Previous Conversation Summary'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Remember secret codeword ORION-42'),
+        );
+        expect(
+          runner.recordedPrompts.last,
+          contains('Codex intermediate check'),
+        );
+
+        await manager.closeAll();
+        manager.dispose();
+        registry.dispose();
+      },
+    );
+
+    test(
+      'buildHandoffContext never lets verbose tool calls evict earlier dialogue turns',
+      () {
+        final now = DateTime.utc(2026, 12, 6, 11, 35);
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(
+            id: 'u1',
+            timestamp: now,
+            text: 'Original requirement: preserve Neon memory ORION-99.',
+          ),
+          AssistantMessageEntry(
+            id: 'a1',
+            timestamp: now,
+            text: 'Acknowledged ORION-99 and drafted plan.',
+            isStreaming: false,
+            agentId: 'agy',
+            modelLabel: 'Gemini 4 Neon',
+          ),
+          for (var i = 0; i < 20; i++)
+            ToolCallEntry(
+              id: 't$i',
+              toolCallId: 'tc$i',
+              timestamp: now,
+              title: 'Run diagnostic step $i',
+              status: ToolCallStatus.completed,
+              agentId: 'codex',
+            ),
+        ];
+
+        final snapshot = SessionSnapshot(
+          id: 's-tools',
+          agentProfileId: 'codex',
+          workspacePath: tempDir.path,
+          entries: entries,
+        );
+        final handoff = snapshot.buildHandoffContext();
+        expect(handoff, contains('ORION-99'));
+        expect(handoff, contains('Acknowledged ORION-99 and drafted plan.'));
       },
     );
   });

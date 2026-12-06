@@ -124,7 +124,6 @@ final class SessionController extends ChangeNotifier {
   bool _suppressReplayChunks = false;
   final Set<String> _suppressedPlanToolIds = <String>{};
   final Set<String> _suppressedQuestionToolIds = <String>{};
-  final Map<String, String> _stashedAcpSessionIds = <String, String>{};
 
   /// Optional structured handoff context prepended on the very next prompt
   /// (populated after in-thread provider relay or Tier-3 cold restart fallback).
@@ -242,7 +241,7 @@ final class SessionController extends ChangeNotifier {
             );
             usedNativeResume = true;
           } catch (_) {
-            created = await _tryLoadOrNew(
+            final loaded = await _tryLoadOrNew(
               conn,
               previousAcpId,
               caps,
@@ -250,10 +249,11 @@ final class SessionController extends ChangeNotifier {
               mcpServers: sessionMcpServers,
               systemPrompt: sessionSystemPrompt,
             );
-            usedNativeResume = created.sessionId == previousAcpId;
+            created = loaded.result;
+            usedNativeResume = loaded.resumed;
           }
         } else if (caps.loadSession || caps.sessionCapabilities.load) {
-          created = await _tryLoadOrNew(
+          final loaded = await _tryLoadOrNew(
             conn,
             previousAcpId,
             caps,
@@ -261,7 +261,8 @@ final class SessionController extends ChangeNotifier {
             mcpServers: sessionMcpServers,
             systemPrompt: sessionSystemPrompt,
           );
-          usedNativeResume = created.sessionId == previousAcpId;
+          created = loaded.result;
+          usedNativeResume = loaded.resumed;
         } else {
           created = await _newSessionWithFallback(
             conn,
@@ -271,11 +272,30 @@ final class SessionController extends ChangeNotifier {
           );
         }
 
-        // Tier 3 fallback: preserve continuity via structured SQLite handoff!
-        if (!usedNativeResume && hadPriorHistory && _pendingHandoffContext == null) {
+        // Tier 3 fallback: if native resume/load failed or expired, upgrade any
+        // queued delta (or missing context) to a FULL structured handoff so the
+        // fresh session remembers everything from entry 0.
+        if (!usedNativeResume && hadPriorHistory) {
           final summary = _state.buildHandoffContext();
           if (summary.isNotEmpty) {
             _pendingHandoffContext = summary;
+          }
+        } else if (usedNativeResume &&
+            _pendingHandoffContext == null &&
+            hadPriorHistory) {
+          // Cold restore after app restart right after a provider switch:
+          // replay only the delta turns added since this provider's last turn.
+          final affinity = _state.providerSessions[_profile.id];
+          if (affinity != null &&
+              affinity.acpSessionId == created.sessionId &&
+              affinity.syncedEntryCount < _state.entries.length) {
+            final delta = _state.buildHandoffContext(
+              fromEntryIndex: affinity.syncedEntryCount,
+              isDelta: true,
+            );
+            if (delta.isNotEmpty) {
+              _pendingHandoffContext = delta;
+            }
           }
         }
       } else {
@@ -304,6 +324,7 @@ final class SessionController extends ChangeNotifier {
           created,
           now: _clock(),
           tierLabel: tierLabel,
+          usedNativeResume: usedNativeResume,
         ),
       );
       onLiveCapabilities?.call(
@@ -349,7 +370,7 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  Future<SessionNewResult> _tryLoadOrNew(
+  Future<({SessionNewResult result, bool resumed})> _tryLoadOrNew(
     AgentConnection conn,
     String previousAcpId,
     AgentCapabilities caps, {
@@ -360,24 +381,26 @@ final class SessionController extends ChangeNotifier {
     if (caps.loadSession || caps.sessionCapabilities.load) {
       _suppressReplayChunks = true;
       try {
-        return await conn.client.loadSession(
+        final loaded = await conn.client.loadSession(
           sessionId: previousAcpId,
           cwd: cwd,
           mcpServers: mcpServers,
           systemPrompt: systemPrompt,
         );
+        return (result: loaded, resumed: true);
       } catch (_) {
         // Session expired or not recognized by agent; fall back cleanly.
       } finally {
         _suppressReplayChunks = false;
       }
     }
-    return _newSessionWithFallback(
+    final created = await _newSessionWithFallback(
       conn,
       cwd: cwd,
       mcpServers: mcpServers,
       systemPrompt: systemPrompt,
     );
+    return (result: created, resumed: false);
   }
 
   /// Applies a live execution plan update pushed directly from Polyglot's
@@ -524,6 +547,10 @@ final class SessionController extends ChangeNotifier {
       _persistNow();
     } catch (error) {
       if (_disposed) return;
+      // Preserve unsent handoff context if the turn failed before completion.
+      if (handoff != null && handoff.isNotEmpty && _pendingHandoffContext == null) {
+        _pendingHandoffContext = handoff;
+      }
       final classified = AgentConnection.classifyError(error, _profile);
       _applyReduceResult(
         SessionReducer.fail(_state, error: classified, now: _clock()),
@@ -550,13 +577,6 @@ final class SessionController extends ChangeNotifier {
       return;
     }
 
-    // Stash current agent's ACP session ID so if the user changes their mind
-    // and switches back before sending a prompt, we can natively resume it.
-    final prevAcpId = _state.acpSessionId;
-    if (prevAcpId != null && prevAcpId.isNotEmpty) {
-      _stashedAcpSessionIds[_profile.id] = prevAcpId;
-    }
-
     final pendingTail =
         _state.entries.isNotEmpty && _state.entries.last is ProviderHandoffEntry
         ? _state.entries.last as ProviderHandoffEntry
@@ -564,11 +584,35 @@ final class SessionController extends ChangeNotifier {
     final revertingToOrigin =
         pendingTail != null && pendingTail.fromAgentId == targetProfile.id;
 
-    // Build structured context BEFORE clearing active connection so the next
-    // prompt turn seamlessly carries prior conversation + diffs into the new agent.
-    final handoff = (!revertingToOrigin && _state.entries.isNotEmpty)
-        ? _state.buildHandoffContext()
-        : null;
+    // Look up whether [targetProfile] already has a native ACP session affinity
+    // in this thread. If yes, we natively resume that session on next connect()
+    // and only queue a DELTA handoff of turns/diffs created since its last turn.
+    final targetAffinity = _state.providerSessions[targetProfile.id];
+    final restoredAcpId = targetAffinity?.acpSessionId;
+
+    String? handoff;
+    if (_state.entries.isNotEmpty) {
+      if (targetAffinity != null && targetAffinity.acpSessionId.isNotEmpty) {
+        final effectiveEntryCount = pendingTail != null
+            ? _state.entries.length - 1
+            : _state.entries.length;
+        if (!revertingToOrigin ||
+            targetAffinity.syncedEntryCount < effectiveEntryCount) {
+          final delta = _state.buildHandoffContext(
+            fromEntryIndex: targetAffinity.syncedEntryCount,
+            isDelta: true,
+          );
+          if (delta.isNotEmpty) {
+            handoff = delta;
+          }
+        }
+      } else if (!revertingToOrigin) {
+        final full = _state.buildHandoffContext();
+        if (full.isNotEmpty) {
+          handoff = full;
+        }
+      }
+    }
 
     // Tear down old agent connection cleanly (without marking controller disposed).
     if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
@@ -589,13 +633,7 @@ final class SessionController extends ChangeNotifier {
     _executableOverride = executableOverride;
     _preferredModelId = targetModelId;
     _preferredThoughtLevel = targetThoughtLevel;
-    final restoredAcpId = revertingToOrigin
-        ? _stashedAcpSessionIds[targetProfile.id]
-        : null;
-    _pendingHandoffContext =
-        (restoredAcpId == null && handoff != null && handoff.isNotEmpty)
-        ? handoff
-        : null;
+    _pendingHandoffContext = handoff;
 
     // Pre-select desired model label in cached configOptions for instant UI display
     var cachedOptions = cachedCapabilities?.configOptions ?? const <ConfigOption>[];

@@ -25,23 +25,44 @@ abstract final class SessionReducer {
     SessionNewResult result, {
     DateTime? now,
     String? tierLabel,
-  }) => SessionReduceResult(
-    state.copyWith(
+    bool usedNativeResume = false,
+  }) {
+    final nextProviderSessions = Map<String, ProviderSessionAffinity>.of(
+      state.providerSessions,
+    );
+    final existing = nextProviderSessions[state.agentProfileId];
+    final syncedCount =
+        usedNativeResume &&
+            existing != null &&
+            existing.acpSessionId == result.sessionId
+        ? existing.syncedEntryCount
+        : 0;
+    nextProviderSessions[state.agentProfileId] = ProviderSessionAffinity(
       acpSessionId: result.sessionId,
-      status: SessionStatus.idle,
-      activityState: AgentActivityState.idle,
-      models: result.models ?? state.models,
-      modes: result.modes ?? state.modes,
-      configOptions: result.configOptions.isNotEmpty
-          ? result.configOptions
-          : state.configOptions,
-      isColdRestored: false,
-      activeTierLabel: tierLabel ?? result.tierName ?? state.activeTierLabel,
-      updatedAt: now ?? state.updatedAt,
-      clearError: true,
-    ),
-    activityTransition: AgentActivityState.idle,
-  );
+      syncedEntryCount: syncedCount,
+    );
+
+    return SessionReduceResult(
+      state.copyWith(
+        acpSessionId: result.sessionId,
+        providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+          nextProviderSessions,
+        ),
+        status: SessionStatus.idle,
+        activityState: AgentActivityState.idle,
+        models: result.models ?? state.models,
+        modes: result.modes ?? state.modes,
+        configOptions: result.configOptions.isNotEmpty
+            ? result.configOptions
+            : state.configOptions,
+        isColdRestored: false,
+        activeTierLabel: tierLabel ?? result.tierName ?? state.activeTierLabel,
+        updatedAt: now ?? state.updatedAt,
+        clearError: true,
+      ),
+      activityTransition: AgentActivityState.idle,
+    );
+  }
 
   /// Records a new user prompt and transitions the session into an active turn.
   static SessionReduceResult startPrompt(
@@ -106,10 +127,42 @@ abstract final class SessionReducer {
         : finalized;
 
     final revertedToOrigin = toAgentId == originAgentId;
-    final diffCount = state.allDiffs.length;
-    final note = diffCount > 0
-        ? 'Summary + $diffCount ${diffCount == 1 ? 'diff' : 'diffs'} carried over'
-        : (baseEntries.isNotEmpty ? 'Conversation summary carried over' : null);
+
+    // Persist outgoing provider's session affinity before switching away.
+    final nextProviderSessions = Map<String, ProviderSessionAffinity>.of(
+      state.providerSessions,
+    );
+    final prevAcpId = state.acpSessionId;
+    if (prevAcpId != null && prevAcpId.isNotEmpty) {
+      final existing = nextProviderSessions[state.agentProfileId];
+      nextProviderSessions[state.agentProfileId] = ProviderSessionAffinity(
+        acpSessionId: prevAcpId,
+        syncedEntryCount:
+            existing != null && existing.acpSessionId == prevAcpId
+            ? existing.syncedEntryCount
+            : baseEntries.length,
+      );
+    }
+
+    final targetAffinity = nextProviderSessions[toAgentId];
+    final targetAcpId = restoredAcpSessionId ?? targetAffinity?.acpSessionId;
+    final canRestoreAcp = targetAcpId != null && targetAcpId.isNotEmpty;
+
+    final deltaStart = targetAffinity?.syncedEntryCount ?? 0;
+    final diffCount = canRestoreAcp
+        ? state.diffsSince(deltaStart).length
+        : state.allDiffs.length;
+    final note = canRestoreAcp
+        ? (diffCount > 0
+              ? 'Resuming session + $diffCount new ${diffCount == 1 ? 'diff' : 'diffs'}'
+              : (baseEntries.length > deltaStart
+                    ? 'Resuming session + recent updates carried over'
+                    : 'Resuming previous session'))
+        : (diffCount > 0
+              ? 'Summary + $diffCount ${diffCount == 1 ? 'diff' : 'diffs'} carried over'
+              : (baseEntries.isNotEmpty
+                    ? 'Conversation summary carried over'
+                    : null));
 
     final nextEntries = (!revertedToOrigin && baseEntries.isNotEmpty)
         ? List<TranscriptEntry>.unmodifiable([
@@ -155,16 +208,14 @@ abstract final class SessionReducer {
     }
     addParticipant(toAgentId);
 
-    final canRestoreAcp =
-        revertedToOrigin &&
-        restoredAcpSessionId != null &&
-        restoredAcpSessionId.isNotEmpty;
-
     return SessionReduceResult(
       state.copyWith(
         agentProfileId: toAgentId,
-        acpSessionId: canRestoreAcp ? restoredAcpSessionId : null,
+        acpSessionId: canRestoreAcp ? targetAcpId : null,
         clearAcpSessionId: !canRestoreAcp,
+        providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+          nextProviderSessions,
+        ),
         status: SessionStatus.idle,
         activityState: AgentActivityState.idle,
         entries: nextEntries,
@@ -334,11 +385,32 @@ abstract final class SessionReducer {
         : (awaitingFollowUpQuestion
               ? AgentActivityState.needsPermission
               : AgentActivityState.done);
+
+    // Advance the active provider's native session affinity watermark once the
+    // turn completes so future round-trip switches replay only later delta turns.
+    Map<String, ProviderSessionAffinity>? nextProviderSessions;
+    final activeAcpId = state.acpSessionId;
+    if (activeAcpId != null &&
+        activeAcpId.isNotEmpty &&
+        result.stopReason != StopReason.cancelled) {
+      final updated = Map<String, ProviderSessionAffinity>.of(
+        state.providerSessions,
+      );
+      updated[state.agentProfileId] = ProviderSessionAffinity(
+        acpSessionId: activeAcpId,
+        syncedEntryCount: finalized.length,
+      );
+      nextProviderSessions = Map<String, ProviderSessionAffinity>.unmodifiable(
+        updated,
+      );
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
         activityState: nextActivity,
         entries: finalized,
+        providerSessions: nextProviderSessions,
         usage: result.usage != null
             ? state.usage.copyWith(lastTurnUsage: result.usage)
             : state.usage,

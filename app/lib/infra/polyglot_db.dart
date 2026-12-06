@@ -122,6 +122,15 @@ CREATE TABLE IF NOT EXISTS agent_quota_cache (
   payload_json TEXT NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS session_provider_sessions (
+  session_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  acp_session_id TEXT NOT NULL,
+  synced_entry_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (session_id, agent_id),
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
 ''');
   }
 
@@ -221,6 +230,42 @@ INSERT INTO transcript_entries (
         insertEntry.close();
       }
 
+      _db.execute(
+        'DELETE FROM session_provider_sessions WHERE session_id = ?;',
+        [snapshot.id],
+      );
+      final providerMap = Map<String, ProviderSessionAffinity>.of(
+        snapshot.providerSessions,
+      );
+      final activeAcp = snapshot.acpSessionId;
+      if (activeAcp != null &&
+          activeAcp.isNotEmpty &&
+          !providerMap.containsKey(snapshot.agentProfileId)) {
+        providerMap[snapshot.agentProfileId] = ProviderSessionAffinity(
+          acpSessionId: activeAcp,
+          syncedEntryCount: snapshot.entries.length,
+        );
+      }
+      if (providerMap.isNotEmpty) {
+        final insertAff = _db.prepare('''
+INSERT INTO session_provider_sessions (
+  session_id, agent_id, acp_session_id, synced_entry_count
+) VALUES (?, ?, ?, ?);
+''');
+        try {
+          for (final entry in providerMap.entries) {
+            insertAff.execute([
+              snapshot.id,
+              entry.key,
+              entry.value.acpSessionId,
+              entry.value.syncedEntryCount,
+            ]);
+          }
+        } finally {
+          insertAff.close();
+        }
+      }
+
       _db.execute('COMMIT;');
     } catch (_) {
       _db.execute('ROLLBACK;');
@@ -265,13 +310,43 @@ INSERT INTO transcript_entries (
       final usage = _decodeUsage(row['usage_json'] as String?);
       final createdMs = row['created_at_ms'] as int? ?? 0;
       final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
+      final activeAgentId = row['active_agent_id'] as String;
+      final activeAcpSessionId = row['acp_session_id'] as String?;
+
+      final affRows = _db.select(
+        'SELECT agent_id, acp_session_id, synced_entry_count '
+        'FROM session_provider_sessions WHERE session_id = ?;',
+        [sessionId],
+      );
+      final providerSessions = <String, ProviderSessionAffinity>{};
+      for (final ar in affRows) {
+        final aid = ar['agent_id'] as String?;
+        final acpId = ar['acp_session_id'] as String?;
+        if (aid != null && aid.isNotEmpty && acpId != null && acpId.isNotEmpty) {
+          providerSessions[aid] = ProviderSessionAffinity(
+            acpSessionId: acpId,
+            syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+          );
+        }
+      }
+      if (activeAcpSessionId != null &&
+          activeAcpSessionId.isNotEmpty &&
+          !providerSessions.containsKey(activeAgentId)) {
+        providerSessions[activeAgentId] = ProviderSessionAffinity(
+          acpSessionId: activeAcpSessionId,
+          syncedEntryCount: entries.length,
+        );
+      }
 
       result.add(
         SessionSnapshot(
           id: sessionId,
-          agentProfileId: row['active_agent_id'] as String,
+          agentProfileId: activeAgentId,
           workspacePath: row['workspace_path'] as String,
-          acpSessionId: row['acp_session_id'] as String?,
+          acpSessionId: activeAcpSessionId,
+          providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+            providerSessions,
+          ),
           title: row['title'] as String?,
           status: SessionStatus.idle,
           activityState: AgentActivityState.idle,

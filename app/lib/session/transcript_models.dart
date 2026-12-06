@@ -460,6 +460,31 @@ final class SessionUsage {
   );
 }
 
+/// Per-provider native ACP session affinity remembered within one Polyglot
+/// thread so switching back and forth between providers (e.g. Antigravity ↔
+/// Codex) natively resumes each provider's own ACP session and replays only
+/// delta updates made by other providers in between.
+final class ProviderSessionAffinity {
+  const ProviderSessionAffinity({
+    required this.acpSessionId,
+    this.syncedEntryCount = 0,
+  });
+
+  final String acpSessionId;
+
+  /// Number of entries in [SessionSnapshot.entries] that this provider's native
+  /// ACP session has already seen.
+  final int syncedEntryCount;
+
+  ProviderSessionAffinity copyWith({
+    String? acpSessionId,
+    int? syncedEntryCount,
+  }) => ProviderSessionAffinity(
+    acpSessionId: acpSessionId ?? this.acpSessionId,
+    syncedEntryCount: syncedEntryCount ?? this.syncedEntryCount,
+  );
+}
+
 /// Complete immutable snapshot of one Polyglot session.
 final class SessionSnapshot {
   const SessionSnapshot({
@@ -467,6 +492,7 @@ final class SessionSnapshot {
     required this.agentProfileId,
     required this.workspacePath,
     this.acpSessionId,
+    this.providerSessions = const <String, ProviderSessionAffinity>{},
     this.title,
     this.status = SessionStatus.idle,
     this.activityState = AgentActivityState.idle,
@@ -497,6 +523,7 @@ final class SessionSnapshot {
   /// Whether this session is attached to a project folder (`false` for folderless chat).
   bool get hasWorkspace => workspacePath.trim().isNotEmpty;
   final String? acpSessionId;
+  final Map<String, ProviderSessionAffinity> providerSessions;
   final String? title;
   final SessionStatus status;
   final AgentActivityState activityState;
@@ -587,40 +614,77 @@ final class SessionSnapshot {
   /// Builds a concise structured handoff prompt for cross-provider relay,
   /// `Fork & Review`, or Tier-3 cold restart fallback when native ACP resume is
   /// unavailable or expired.
+  ///
+  /// When [fromEntryIndex] > 0 (`isDelta: true`), only turns and diffs added
+  /// after that watermark are included so a natively resumed provider receives
+  /// strictly the updates made while another provider was active.
   String buildHandoffContext({
     bool includeSummary = true,
     bool includeDiffs = true,
     bool includeTerminalOutput = false,
-    int maxTurns = 8,
+    int maxTurns = 12,
+    int fromEntryIndex = 0,
+    bool isDelta = false,
   }) {
+    final start = fromEntryIndex.clamp(0, entries.length);
+    final scopedEntries = start > 0 ? entries.sublist(start) : entries;
     final buf = StringBuffer();
     if (includeSummary) {
-      final turnLines = <String>[];
-      for (final entry in entries) {
+      // Collect dialogue entries separately from tool summaries so verbose tool
+      // activity can never evict prior user/assistant conversation turns.
+      final chronological = <({bool isDialogue, String line})>[];
+      for (final entry in scopedEntries) {
         switch (entry) {
           case UserPromptEntry(:final text):
-            turnLines.add('User: ${_truncateText(text, 260)}');
+            chronological.add((
+              isDialogue: true,
+              line: 'User: ${_truncateText(text, 1200)}',
+            ));
           case AssistantMessageEntry(:final text, :final modelLabel):
             final who = modelLabel != null && modelLabel.isNotEmpty
                 ? 'Assistant ($modelLabel)'
                 : 'Assistant';
-            turnLines.add('$who: ${_truncateText(text, 360)}');
+            chronological.add((
+              isDialogue: true,
+              line: '$who: ${_truncateText(text, 1600)}',
+            ));
           case ToolCallEntry(:final title, :final status, :final outputText):
-            turnLines.add('Tool [${status.wireValue}]: $title');
+            final toolBuf = StringBuffer('Tool [${status.wireValue}]: $title');
             if (includeTerminalOutput &&
                 outputText != null &&
                 outputText.trim().isNotEmpty) {
-              turnLines.add('  Output: ${_truncateText(outputText, 240)}');
+              toolBuf.write('\n  Output: ${_truncateText(outputText, 240)}');
             }
+            chronological.add((isDialogue: false, line: toolBuf.toString()));
           case ThoughtEntry() || ProviderHandoffEntry():
             break;
         }
       }
-      final recent = turnLines.length > maxTurns * 2
-          ? turnLines.sublist(turnLines.length - maxTurns * 2)
-          : turnLines;
+
+      final dialogueQuota = maxTurns * 2;
+      const toolQuota = 8;
+      var dialogueKept = 0;
+      var toolKept = 0;
+      final keptReversed = <String>[];
+      for (var i = chronological.length - 1; i >= 0; i--) {
+        final item = chronological[i];
+        if (item.isDialogue) {
+          if (dialogueKept < dialogueQuota) {
+            keptReversed.add(item.line);
+            dialogueKept++;
+          }
+        } else if (toolKept < toolQuota) {
+          keptReversed.add(item.line);
+          toolKept++;
+        }
+      }
+      final recent = keptReversed.reversed.toList(growable: false);
       if (recent.isNotEmpty) {
-        buf.writeln('## Previous Conversation Summary');
+        buf.writeln(
+          isDelta
+              ? '## Updates Since Your Last Turn (via Other Provider)'
+              : '## Previous Conversation Summary',
+        );
         for (final line in recent) {
           buf.writeln('- $line');
         }
@@ -629,7 +693,7 @@ final class SessionSnapshot {
     }
 
     if (includeDiffs) {
-      final diffs = allDiffs;
+      final diffs = start > 0 ? diffsSince(start) : allDiffs;
       if (diffs.isNotEmpty) {
         buf.writeln('## Modified Files & Diffs (${diffs.length})');
         for (final diff in diffs.take(8)) {
@@ -637,7 +701,9 @@ final class SessionSnapshot {
             '### ${diff.displayPath} (+${diff.addedLines} -${diff.removedLines})',
           );
           if (diff.oldText != null && diff.oldText!.isNotEmpty) {
-            buf.writeln('Before:\n```\n${_truncateText(diff.oldText!, 600)}\n```');
+            buf.writeln(
+              'Before:\n```\n${_truncateText(diff.oldText!, 600)}\n```',
+            );
           }
           buf.writeln('After:\n```\n${_truncateText(diff.newText, 800)}\n```');
         }
@@ -645,6 +711,35 @@ final class SessionSnapshot {
       }
     }
     return buf.toString().trim();
+  }
+
+  /// Diffs introduced at or after [fromEntryIndex] in [entries].
+  List<SessionDiffEntry> diffsSince(int fromEntryIndex) {
+    final start = fromEntryIndex.clamp(0, entries.length);
+    final result = <SessionDiffEntry>[];
+    for (var idx = start; idx < entries.length; idx++) {
+      final entry = entries[idx];
+      if (entry is! ToolCallEntry || entry.diffs.isEmpty) continue;
+      for (var i = 0; i < entry.diffs.length; i++) {
+        final d = entry.diffs[i];
+        final norm = normalizeAcpPath(d.path);
+        final (added, removed) = countDiffLineDelta(d.oldText, d.newText);
+        result.add(
+          SessionDiffEntry(
+            id: '${entry.toolCallId}-diff-$i',
+            toolCallId: entry.toolCallId,
+            path: norm,
+            displayPath: displayRelativePath(norm, workspacePath),
+            oldText: d.oldText,
+            newText: d.newText,
+            status: entry.status,
+            addedLines: added,
+            removedLines: removed,
+          ),
+        );
+      }
+    }
+    return List<SessionDiffEntry>.unmodifiable(result);
   }
 
   static String _truncateText(String input, int maxChars) {
@@ -847,6 +942,7 @@ final class SessionSnapshot {
     String? agentProfileId,
     String? acpSessionId,
     bool clearAcpSessionId = false,
+    Map<String, ProviderSessionAffinity>? providerSessions,
     String? title,
     SessionStatus? status,
     AgentActivityState? activityState,
@@ -878,6 +974,7 @@ final class SessionSnapshot {
     acpSessionId: clearAcpSessionId
         ? null
         : (acpSessionId ?? this.acpSessionId),
+    providerSessions: providerSessions ?? this.providerSessions,
     title: title ?? this.title,
     status: status ?? this.status,
     activityState: activityState ?? this.activityState,
