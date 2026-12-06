@@ -28,6 +28,7 @@ import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_exporter.dart';
+import '../../session/transcript_models.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../design/shortcut_key_bridge.dart';
@@ -182,11 +183,13 @@ final class _AppShellState extends State<AppShell> {
     _draftThoughtLevel = s.preferredThoughtLevel;
     _draftModeId = s.preferredModeId;
 
-    // Instant 0% idle CPU cold restore of persisted SQLite sessions
+    // Instant 0% idle CPU cold restore of persisted SQLite session headers
+    // (entries hydrate lazily on first open for < 1 s startup at scale).
     widget.sessionManager.restoreFromDatabase(
       executableOverrideFor: (agentId) =>
           widget.settingsService.settings.executableOverrideFor(agentId),
       onPermissionRequested: _handlePermissionNotification,
+      lazyLoadEntries: true,
     );
 
     _dropBridge = WindowDropBridge();
@@ -1259,6 +1262,7 @@ final class _AppShellState extends State<AppShell> {
   Future<void> _openExportDialog() async {
     final active = widget.sessionManager.activeSession;
     if (active == null) return;
+    active.ensureEntriesLoaded();
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
     }
@@ -1272,6 +1276,7 @@ final class _AppShellState extends State<AppShell> {
   Future<void> _copyTranscriptMarkdown() async {
     final active = widget.sessionManager.activeSession;
     if (active == null) return;
+    active.ensureEntriesLoaded();
     final md = TranscriptExporter.toMarkdown(
       active.state,
       resolveAgentName: _resolveAgentDisplayName,
@@ -2121,10 +2126,9 @@ final class _AppShellState extends State<AppShell> {
       );
     }
 
-    return ListenableBuilder(
-      listenable: activeSession,
-      builder: (context, _) {
-        final state = activeSession.state;
+    return _SessionTitleBarBridge(
+      session: activeSession,
+      builder: (context, state) {
         final statusColor = switch (state.activityState) {
           AgentActivityState.thinking ||
           AgentActivityState.talking ||
@@ -2166,6 +2170,75 @@ final class _AppShellState extends State<AppShell> {
       },
     );
   }
+}
+
+/// Selective listener bridge for [PolyglotTitleBar] that ignores streaming
+/// text/tool chunks and only triggers a titlebar rebuild when header-visible
+/// fields (title, activity state, busy flag, workspace, provider, plan counts)
+/// actually change.
+final class _SessionTitleBarBridge extends StatefulWidget {
+  const _SessionTitleBarBridge({required this.session, required this.builder});
+
+  final SessionController session;
+  final Widget Function(BuildContext context, SessionSnapshot state) builder;
+
+  @override
+  State<_SessionTitleBarBridge> createState() => _SessionTitleBarBridgeState();
+}
+
+final class _SessionTitleBarBridgeState extends State<_SessionTitleBarBridge> {
+  late Object _lastSignature;
+
+  static Object _signatureFor(SessionController controller) {
+    final s = controller.state;
+    final p = s.planProgress;
+    return Object.hash(
+      s.id,
+      s.title,
+      s.workspacePath,
+      s.activityState,
+      s.isBusy,
+      controller.profile.providerKind,
+      p.completed,
+      p.inProgress,
+      p.total,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSignature = _signatureFor(widget.session);
+    widget.session.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SessionTitleBarBridge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session) {
+      oldWidget.session.removeListener(_onChanged);
+      _lastSignature = _signatureFor(widget.session);
+      widget.session.addListener(_onChanged);
+    }
+  }
+
+  void _onChanged() {
+    if (!mounted) return;
+    final next = _signatureFor(widget.session);
+    if (next == _lastSignature) return;
+    _lastSignature = next;
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.session.removeListener(_onChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, widget.session.state);
 }
 
 /// Non-blocking Aerospace overlay displayed while dragging files or images
