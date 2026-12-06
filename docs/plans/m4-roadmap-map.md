@@ -13,7 +13,7 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`)* → **E+F+G** *(Done in PR `#4`)* → **I Phase 1** *(Done in PR `#5`: Prompt Queue, Instant Send & Static Pluggable Website Chips)* → **H** *(Done in PR `#7`: 10k-message Performance Budgets & Benchmarks)* → **J** *(Built-in Browser & Consented Edge/Chrome Integration)* → **I Phase 2** *(Interactive Live Website Chips)* → **K** *(Cross-Platform Computer Use & Guided OS Permissions)*.
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`)* → **E+F+G** *(Done in PR `#4`)* → **I Phase 1** *(Done in PR `#5`: Prompt Queue, Instant Send & Static Pluggable Website Chips)* → **H** *(Done in PR `#8`: 10k-message Performance Budgets & Benchmarks)* → **J** *(Built-in Browser & Consented Edge/Chrome Integration)* → **I Phase 2** *(Interactive Live Website Chips)* → **K** *(Cross-Platform Computer Use & Guided OS Permissions)*.
 
 ```mermaid
 flowchart LR
@@ -149,7 +149,7 @@ flowchart LR
 
 ---
 
-### M4-H — Performance Budgets & Benchmarks *(Implemented in PR `#7`)*
+### M4-H — Performance Budgets & Benchmarks *(Implemented in PR `#8`)*
 **Split:** `55% Frontend` · `45% Infra / Session / Testing`
 
 | Scope | Layer | Target Files |
