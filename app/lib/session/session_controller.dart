@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,7 @@ import '../agents/agent_connection.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
+import '../infra/app_paths.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
@@ -136,6 +138,20 @@ final class SessionController extends ChangeNotifier {
 
   String _nextEntryId() => '${_state.id}-entry-${++_entryCounter}';
 
+  String _resolveEffectiveCwd() {
+    if (_state.hasWorkspace) return _state.workspacePath;
+    final scratchPath = AppPaths.resolve().scratchWorkspaceDirPath;
+    try {
+      final dir = Directory(scratchPath);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      return dir.path;
+    } catch (_) {
+      return Directory.systemTemp.path;
+    }
+  }
+
   /// Launches the agent (if not yet connected) and attaches via 3-tier resume:
   /// 1. Native `session/resume` (if cold-restored & supported)
   /// 2. Native `session/load` (if cold-restored & supported, deduplicating replay)
@@ -149,6 +165,7 @@ final class SessionController extends ChangeNotifier {
     final wasCold = _state.isColdRestored;
     final previousAcpId = _state.acpSessionId;
     final hadPriorHistory = _state.entries.isNotEmpty;
+    final effectiveCwd = _resolveEffectiveCwd();
 
     _updateState(
       _state.copyWith(status: SessionStatus.connecting, clearError: true),
@@ -158,7 +175,7 @@ final class SessionController extends ChangeNotifier {
     try {
       final conn = await _connectAgent(
         profile: _profile,
-        workingDirectory: _state.workspacePath,
+        workingDirectory: effectiveCwd,
         executableOverride: _executableOverride,
         onPermissionRequest: _handlePermissionRequest,
       );
@@ -205,7 +222,7 @@ final class SessionController extends ChangeNotifier {
           try {
             created = await conn.client.resumeSession(
               sessionId: previousAcpId,
-              cwd: _state.workspacePath,
+              cwd: effectiveCwd,
               mcpServers: sessionMcpServers,
               systemPrompt: sessionSystemPrompt,
             );
@@ -215,6 +232,7 @@ final class SessionController extends ChangeNotifier {
               conn,
               previousAcpId,
               caps,
+              cwd: effectiveCwd,
               mcpServers: sessionMcpServers,
               systemPrompt: sessionSystemPrompt,
             );
@@ -225,6 +243,7 @@ final class SessionController extends ChangeNotifier {
             conn,
             previousAcpId,
             caps,
+            cwd: effectiveCwd,
             mcpServers: sessionMcpServers,
             systemPrompt: sessionSystemPrompt,
           );
@@ -232,6 +251,7 @@ final class SessionController extends ChangeNotifier {
         } else {
           created = await _newSessionWithFallback(
             conn,
+            cwd: effectiveCwd,
             mcpServers: sessionMcpServers,
             systemPrompt: sessionSystemPrompt,
           );
@@ -247,6 +267,7 @@ final class SessionController extends ChangeNotifier {
       } else {
         created = await _newSessionWithFallback(
           conn,
+          cwd: effectiveCwd,
           mcpServers: sessionMcpServers,
           systemPrompt: sessionSystemPrompt,
         );
@@ -291,12 +312,13 @@ final class SessionController extends ChangeNotifier {
 
   Future<SessionNewResult> _newSessionWithFallback(
     AgentConnection conn, {
+    required String cwd,
     List<Map<String, Object?>> mcpServers = const [],
     Object? systemPrompt,
   }) async {
     try {
       return await conn.client.newSession(
-        cwd: _state.workspacePath,
+        cwd: cwd,
         mcpServers: mcpServers,
         systemPrompt: systemPrompt,
       );
@@ -305,7 +327,7 @@ final class SessionController extends ChangeNotifier {
         // Retry gracefully if a custom agent advertises systemPrompt with a
         // non-standard schema.
         return conn.client.newSession(
-          cwd: _state.workspacePath,
+          cwd: cwd,
           mcpServers: mcpServers,
         );
       }
@@ -317,6 +339,7 @@ final class SessionController extends ChangeNotifier {
     AgentConnection conn,
     String previousAcpId,
     AgentCapabilities caps, {
+    required String cwd,
     List<Map<String, Object?>> mcpServers = const [],
     Object? systemPrompt,
   }) async {
@@ -325,7 +348,7 @@ final class SessionController extends ChangeNotifier {
       try {
         return await conn.client.loadSession(
           sessionId: previousAcpId,
-          cwd: _state.workspacePath,
+          cwd: cwd,
           mcpServers: mcpServers,
           systemPrompt: systemPrompt,
         );
@@ -337,6 +360,7 @@ final class SessionController extends ChangeNotifier {
     }
     return _newSessionWithFallback(
       conn,
+      cwd: cwd,
       mcpServers: mcpServers,
       systemPrompt: systemPrompt,
     );

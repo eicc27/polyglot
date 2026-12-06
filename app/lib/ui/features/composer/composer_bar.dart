@@ -552,8 +552,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         );
         widget.focusNode.requestFocus();
       case 'file':
+        final initialDir =
+            (widget.workspacePath != null && widget.workspacePath!.isNotEmpty)
+            ? widget.workspacePath
+            : null;
         final files = await openFiles(
-          initialDirectory: widget.workspacePath,
+          initialDirectory: initialDir,
           confirmButtonText: 'Attach File',
         );
         for (final xf in files) {
@@ -570,8 +574,12 @@ final class _ComposerBarState extends State<ComposerBar> {
           });
         }
       case 'folder':
+        final initialDir =
+            (widget.workspacePath != null && widget.workspacePath!.isNotEmpty)
+            ? widget.workspacePath
+            : null;
         final dir = await getDirectoryPath(
-          initialDirectory: widget.workspacePath,
+          initialDirectory: initialDir,
           confirmButtonText: 'Attach Folder',
         );
         if (dir != null && dir.trim().isNotEmpty && mounted) {
@@ -595,7 +603,69 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (renderBox == null) return;
 
     final colors = context.colors;
-    final rows = <Widget>[];
+    final isFolderless =
+        widget.workspacePath == null || widget.workspacePath!.trim().isEmpty;
+    final rows = <Widget>[
+      _AnchoredMenuItem(
+        selected: isFolderless,
+        onTap: () => Navigator.of(context).pop<String>('__none__'),
+        child: Row(
+          children: [
+            Icon(
+              PolyglotIcons.spark,
+              size: 14,
+              color: isFolderless ? colors.accentPrimary : colors.textMuted,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'No folder',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                      weight: isFolderless ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                  Text(
+                    'Start a general session without a project folder',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 10.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (isFolderless)
+              Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Icon(
+                  PolyglotIcons.check,
+                  size: 14,
+                  color: colors.accentPrimary,
+                ),
+              ),
+          ],
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Divider(
+          height: 1,
+          thickness: 1,
+          color: colors.borderSubtle.withValues(alpha: 0.45),
+        ),
+      ),
+    ];
     if (widget.recentWorkspaces.isNotEmpty) {
       rows.add(const _MenuSectionHeader(label: 'RECENT WORKSPACES'));
       for (final ws in widget.recentWorkspaces) {
@@ -699,9 +769,17 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
 
     if (selected == null || !mounted) return;
+    if (selected == '__none__') {
+      onSelect('');
+      return;
+    }
     if (selected == '__browse__') {
+      final initialDir =
+          (widget.workspacePath != null && widget.workspacePath!.isNotEmpty)
+          ? widget.workspacePath
+          : null;
       final chosen = await getDirectoryPath(
-        initialDirectory: widget.workspacePath,
+        initialDirectory: initialDir,
         confirmButtonText: 'Select Workspace',
       );
       if (chosen != null && chosen.trim().isNotEmpty) {
@@ -1778,22 +1856,29 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   Widget _buildHeroWorkspaceChip(PolyglotColors colors) {
     final ws = widget.workspacePath;
+    final hasFolder = ws != null && ws.isNotEmpty;
     final interactive = widget.onSelectWorkspace != null;
-    final label = (ws != null && ws.isNotEmpty)
+    final label = hasFolder
         ? (p.basename(p.normalize(ws)).isNotEmpty
               ? p.basename(p.normalize(ws))
               : ws)
-        : 'Choose folder…';
+        : 'No folder';
 
     return _GhostInlineTrigger(
       key: _workspaceKey,
       onTap: interactive ? _showWorkspaceMenu : null,
-      tooltip: ws ?? 'Choose workspace folder',
+      tooltip: hasFolder
+          ? ws
+          : 'No folder attached — click to choose a workspace',
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(PolyglotIcons.folder, size: 13.5, color: colors.textSecondary),
+          Icon(
+            PolyglotIcons.folder,
+            size: 13.5,
+            color: hasFolder ? colors.textSecondary : colors.textMuted,
+          ),
           const SizedBox(width: 5.5),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 145),
@@ -1802,7 +1887,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.uiLabel(
-                colors.textSecondary,
+                hasFolder ? colors.textSecondary : colors.textMuted,
                 size: 11.5,
                 weight: FontWeight.w500,
               ),

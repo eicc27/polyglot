@@ -533,25 +533,19 @@ final class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _selectWorkspace(String path) async {
-    await widget.workspaceService.selectWorkspace(path);
+    if (path.trim().isEmpty) {
+      widget.workspaceService.clearActiveWorkspace();
+    } else {
+      await widget.workspaceService.selectWorkspace(path);
+    }
   }
 
   Future<void> _submitFromEmptyState(
     String text,
     List<ComposerAttachment> attachments,
   ) async {
-    var ws = widget.workspaceService.activeWorkspacePath;
-    if (ws == null || ws.isEmpty) {
-      final chosen = await getDirectoryPath(
-        confirmButtonText: 'Select Workspace',
-      );
-      if (chosen == null || chosen.trim().isEmpty || !mounted) {
-        _composerController.text = text;
-        return;
-      }
-      ws = chosen;
-      await widget.workspaceService.selectWorkspace(ws);
-    }
+    // Allow folderless general-chat sessions cleanly without forcing a folder picker.
+    final ws = widget.workspaceService.activeWorkspacePath ?? '';
 
     final adapter =
         widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??
@@ -640,7 +634,9 @@ final class _AppShellState extends State<AppShell> {
       context,
       adapter: adapter,
       agentRegistry: widget.agentRegistry,
-      workingDirectory: session.state.workspacePath,
+      workingDirectory: session.state.hasWorkspace
+          ? session.state.workspacePath
+          : null,
     );
     if (signedIn == true && mounted) {
       unawaited(session.connect());
@@ -1173,7 +1169,11 @@ final class _AppShellState extends State<AppShell> {
           AgentActivityState.done => colors.statusOk,
           AgentActivityState.idle => colors.statusOk,
         };
-        final wsName = p.basename(p.normalize(state.workspacePath));
+        final wsLabel = state.hasWorkspace
+            ? (p.basename(p.normalize(state.workspacePath)).isNotEmpty
+                  ? p.basename(p.normalize(state.workspacePath))
+                  : state.workspacePath)
+            : null;
         return PolyglotTitleBar(
           isSidebarOpen: _sidebarOpen,
           isContextPanelOpen: _contextPanelOpen,
@@ -1182,7 +1182,7 @@ final class _AppShellState extends State<AppShell> {
           onToggleSidebar: _toggleSidebar,
           onToggleContextPanel: _toggleContextPanel,
           onOpenPalette: _togglePalette,
-          workspaceLabel: wsName.isNotEmpty ? wsName : state.workspacePath,
+          workspaceLabel: wsLabel,
           sessionTitle: state.title ?? 'New session',
           activeProviderKind: activeSession.profile.providerKind,
           statusColor: statusColor,

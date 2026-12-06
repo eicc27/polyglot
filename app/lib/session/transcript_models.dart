@@ -491,6 +491,9 @@ final class SessionSnapshot {
   final String id;
   final String agentProfileId;
   final String workspacePath;
+
+  /// Whether this session is attached to a project folder (`false` for folderless chat).
+  bool get hasWorkspace => workspacePath.trim().isNotEmpty;
   final String? acpSessionId;
   final String? title;
   final SessionStatus status;

@@ -25,6 +25,11 @@ final class AppPaths {
   /// Path to the directory for local diagnostic log files.
   String get logsDirPath => p.join(appDataDir, 'logs');
 
+  /// Dedicated empty scratch directory passed as ACP `cwd` for folderless
+  /// general-chat sessions (so agents never accidentally inspect `$HOME` or
+  /// the app installation folder).
+  String get scratchWorkspaceDirPath => p.join(appDataDir, 'scratch_workspace');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

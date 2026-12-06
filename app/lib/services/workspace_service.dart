@@ -32,10 +32,20 @@ final class WorkspaceService extends ChangeNotifier {
   final SettingsService _settingsService;
   final int maxRecentCount;
   String? _activeWorkspacePath;
+  bool _explicitlyCleared = false;
 
-  /// Currently selected workspace directory path, if any.
-  String? get activeWorkspacePath =>
-      _activeWorkspacePath ?? _settingsService.settings.defaultWorkspace;
+  /// Currently selected workspace directory path, or `null` for folderless chat.
+  String? get activeWorkspacePath => _explicitlyCleared
+      ? null
+      : (_activeWorkspacePath ?? _settingsService.settings.defaultWorkspace);
+
+  /// Clears the active workspace selection so the next session runs without a folder.
+  void clearActiveWorkspace() {
+    if (_activeWorkspacePath == null && _explicitlyCleared) return;
+    _activeWorkspacePath = null;
+    _explicitlyCleared = true;
+    notifyListeners();
+  }
 
   /// Most recently used workspaces, capped to [limit] (default 3 for M1 empty state).
   List<WorkspaceEntry> recentWorkspaces({int limit = 3}) {
@@ -49,10 +59,15 @@ final class WorkspaceService extends ChangeNotifier {
 
   /// Selects [path] as the active workspace and promotes it in recent history.
   Future<void> selectWorkspace(String path) async {
-    final normalized = p.normalize(path.trim());
-    if (normalized.isEmpty) return;
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) {
+      clearActiveWorkspace();
+      return;
+    }
+    final normalized = p.normalize(trimmed);
 
     _activeWorkspacePath = normalized;
+    _explicitlyCleared = false;
     notifyListeners();
 
     await _settingsService.update((current) {

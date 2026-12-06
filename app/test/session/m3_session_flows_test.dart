@@ -517,5 +517,48 @@ void main() {
         registry.dispose();
       },
     );
+
+    test(
+      'folderless session connects with a valid empty scratch cwd and persists hasWorkspace == false',
+      () async {
+        final runner = _ScriptedProcessRunner(
+          supportsResume: true,
+          supportsLoad: true,
+        );
+        final registry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settings,
+          database: db,
+        );
+        final manager = SessionManager(
+          processRunner: runner,
+          eventBus: eventBus,
+          database: db,
+          agentRegistry: registry,
+        );
+
+        final session = manager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: '',
+        );
+        expect(session.state.hasWorkspace, isFalse);
+
+        await session.sendPrompt('Explain Dart isolates briefly');
+        expect(session.state.isConnected, isTrue);
+        expect(session.state.hasWorkspace, isFalse);
+        expect(
+          session.state.entries.whereType<AssistantMessageEntry>().single.text,
+          equals('Reply from Antigravity'),
+        );
+
+        // Persisted in SQLite as folderless
+        final saved = db.loadAllSessions();
+        expect(saved.single.hasWorkspace, isFalse);
+
+        await manager.closeAll();
+        manager.dispose();
+        registry.dispose();
+      },
+    );
   });
 }
