@@ -15,9 +15,13 @@ import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 
 final class _StubProcessRunner implements ProcessRunner {
-  _StubProcessRunner({this.foundExecutables = const {}});
+  _StubProcessRunner({
+    this.foundExecutables = const {},
+    this.stdoutByExecutable = const {},
+  });
 
   final Map<String, String> foundExecutables;
+  final Map<String, String> stdoutByExecutable;
 
   @override
   Future<String?> findExecutable(
@@ -32,7 +36,11 @@ final class _StubProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
     Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: '');
+  }) async => CommandOutput(
+    exitCode: 0,
+    stdout: stdoutByExecutable[executable] ?? '1.5.25',
+    stderr: '',
+  );
 
   @override
   Future<ManagedProcess> start(
@@ -238,7 +246,161 @@ void main() {
     );
 
     test(
-      'AgentRegistry defaults strictly to Antigravity + Codex (no Gemini CLI) and persists Custom ACP',
+      'GrokAgentAdapter detects local ~/.grok/auth.json, XAI_API_KEY, and CLI version cleanly',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('polyglot_grok_');
+        try {
+          final grokDir = Directory(p.join(tempDir.path, '.grok'))
+            ..createSync(recursive: true);
+          final authFile = File(p.join(grokDir.path, 'auth.json'))
+            ..writeAsStringSync('{}');
+
+          final runner = _StubProcessRunner(
+            foundExecutables: {'grok': r'C:\npm\grok.cmd'},
+            stdoutByExecutable: {
+              r'C:\npm\grok.cmd': 'grok 1.0.104 (c886b8920efa)',
+            },
+          );
+
+          final adapter = GrokAgentAdapter(
+            AgentPresets.grok(),
+            environment: {'USERPROFILE': tempDir.path, 'HOME': tempDir.path},
+          );
+
+          // Empty auth.json -> not signed in
+          final unsigned = await adapter.detect(runner);
+          expect(unsigned.installed, isTrue);
+          expect(unsigned.version, equals('1.0.104'));
+          expect(unsigned.authStatus, equals(AgentAuthStatus.notSignedIn));
+
+          // Issuer-keyed auth.json token -> signed in
+          authFile.writeAsStringSync(
+            jsonEncode({
+              'https://accounts.x.ai/sign-in': {'key': 'tok-live-123'},
+            }),
+          );
+          final signed = await adapter.detect(runner);
+          expect(signed.installed, isTrue);
+          expect(signed.authStatus, equals(AgentAuthStatus.signedIn));
+
+          // XAI_API_KEY env takes precedence and labels tier as API Key
+          final apiKeyAdapter = GrokAgentAdapter(
+            AgentPresets.grok(),
+            environment: {
+              'USERPROFILE': tempDir.path,
+              'HOME': tempDir.path,
+              'XAI_API_KEY': 'xai-test-key',
+            },
+          );
+          final apiKeyDet = await apiKeyAdapter.detect(runner);
+          expect(apiKeyDet.authStatus, equals(AgentAuthStatus.signedIn));
+          expect(apiKeyDet.tierLabel, equals('API Key'));
+        } finally {
+          await tempDir.delete(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'GrokAgentAdapter normalizes initialize._meta.modelState (ascending efforts) and commands',
+      () {
+        final init = InitializeResult.fromJson({
+          'protocolVersion': 1,
+          'agentCapabilities': {'loadSession': true},
+          '_meta': {
+            'agentVersion': '1.0.104',
+            'modelState': {
+              'currentModelId': 'grok-4.6',
+              'availableModels': [
+                {
+                  'modelId': 'grok-4.6',
+                  'name': 'Grok 4.6',
+                  'description': "SpaceXSI's latest frontier model",
+                  '_meta': {
+                    'reasoningEffort': 'high',
+                    'reasoningEfforts': [
+                      {'id': 'xhigh', 'value': 'xhigh', 'label': 'Extra High Effort'},
+                      {'id': 'high', 'value': 'high', 'label': 'High Effort', 'default': true},
+                      {'id': 'medium', 'value': 'medium', 'label': 'Medium Effort'},
+                      {'id': 'low', 'value': 'low', 'label': 'Low Effort'},
+                    ],
+                  },
+                },
+                {'modelId': 'grok-4.5', 'name': 'Grok 4.5'},
+              ],
+            },
+            'availableCommands': [
+              {
+                'name': 'goal',
+                'description': 'Set, manage, or check an autonomous goal',
+                'input': {'hint': '<objective>'},
+              },
+              {'name': 'compact', 'description': 'Compress history', 'input': null},
+            ],
+          },
+        });
+
+        final adapter = GrokAgentAdapter(AgentPresets.grok());
+        final opts = adapter.extractConfigOptions(initResult: init);
+        final modelOpt = AgentAdapter.findOptionForSlot(opts, AgentConfigSlot.model);
+        final effortOpt = AgentAdapter.findOptionForSlot(
+          opts,
+          AgentConfigSlot.thoughtLevel,
+        );
+        expect(modelOpt?.currentValue, equals('grok-4.6'));
+        expect(modelOpt?.options.map((o) => o.value).toList(), equals(['grok-4.6', 'grok-4.5']));
+        expect(effortOpt?.currentValue, equals('high'));
+        // Sorted low -> xhigh so lunar phase icons illuminate progressively
+        expect(
+          effortOpt?.options.map((o) => o.value).toList(),
+          equals(['low', 'medium', 'high', 'xhigh']),
+        );
+        expect(
+          effortOpt?.options.map((o) => o.name).toList(),
+          equals(['Low', 'Medium', 'High', 'Extra High']),
+        );
+
+        final cmds = adapter.extractCommands(initResult: init);
+        expect(cmds.map((c) => c.name).toList(), equals(['goal', 'compact']));
+        expect(cmds.first.inputHint, equals('<objective>'));
+      },
+    );
+
+    test(
+      'GrokAuthStderrParser extracts browser OAuth URL and device-code URL + code',
+      () {
+        final oauthParser = GrokAuthStderrParser();
+        expect(oauthParser.feedLine('Signing in with Grok...'), isNull);
+        expect(oauthParser.feedLine('Open this URL to sign in:'), isNull);
+        final oauthPrompt = oauthParser.feedLine(
+          '  https://auth.x.ai/oauth2/authorize?response_type=code&client_id=abc',
+        );
+        expect(oauthPrompt, isNotNull);
+        expect(oauthPrompt!.url, startsWith('https://auth.x.ai/oauth2/authorize'));
+        expect(oauthPrompt.deviceCode, isNull);
+
+        final deviceParser = GrokAuthStderrParser();
+        expect(
+          deviceParser.feedLine('To sign in, open this URL in your browser:'),
+          isNull,
+        );
+        final devicePrompt = deviceParser.feedLine(
+          '  https://accounts.x.ai/oauth2/device?user_code=TBAA-VZYH',
+        );
+        expect(devicePrompt, isNotNull);
+        expect(
+          devicePrompt!.url,
+          equals('https://accounts.x.ai/oauth2/device?user_code=TBAA-VZYH'),
+        );
+        expect(devicePrompt.deviceCode, equals('TBAA-VZYH'));
+        final req = devicePrompt.toElicitationRequest();
+        expect(req.isUrlMode, isTrue);
+        expect(req.message, contains('TBAA-VZYH'));
+      },
+    );
+
+    test(
+      'AgentRegistry defaults to Antigravity + Codex + Grok and persists Custom ACP',
       () async {
         final tempDir = await Directory.systemTemp.createTemp('polyglot_reg_');
         final db = PolyglotDatabase.inMemory();
@@ -254,7 +416,7 @@ void main() {
 
           expect(
             registry.adapters.map((a) => a.id).toList(),
-            equals(['agy', 'codex']),
+            equals(['agy', 'codex', 'grok']),
           );
           expect(registry.defaultAgentId, equals('agy'));
 
@@ -268,11 +430,11 @@ void main() {
               isBuiltIn: false,
             ),
           );
-          expect(registry.adapters, hasLength(3));
+          expect(registry.adapters, hasLength(4));
           expect(db.loadCustomAgentProfiles(), hasLength(1));
 
           await registry.removeCustomProfile('custom-opencode');
-          expect(registry.adapters, hasLength(2));
+          expect(registry.adapters, hasLength(3));
           expect(db.loadCustomAgentProfiles(), isEmpty);
 
           registry.dispose();

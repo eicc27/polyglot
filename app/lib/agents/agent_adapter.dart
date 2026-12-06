@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/foundation.dart' show ValueChanged;
 import 'package:path/path.dart' as p;
 
 import '../infra/app_paths.dart';
@@ -169,9 +170,10 @@ final class AgentHandshakeResult {
 
 /// Unification contract for plugging any ACP-supported agent client into Polyglot.
 ///
-/// Built-in adapters ([AntigravityAgentAdapter], [CodexAgentAdapter]) and the
-/// universal [GenericAcpAgentAdapter] normalize discovery, auth, capabilities,
-/// tier metadata, configOption slot resolution, and multimodal prompt blocks.
+/// Built-in adapters ([AntigravityAgentAdapter], [CodexAgentAdapter],
+/// [GrokAgentAdapter]) and the universal [GenericAcpAgentAdapter] normalize
+/// discovery, auth, capabilities, tier metadata, configOption slot resolution,
+/// and multimodal prompt blocks.
 abstract class AgentAdapter {
   const AgentAdapter(this.profile);
 
@@ -197,6 +199,7 @@ abstract class AgentAdapter {
     LogBuffer? logBuffer,
     PermissionRequestHandler? onPermissionRequest,
     ElicitationRequestHandler? onElicitationRequest,
+    ValueChanged<String>? onStderrLine,
   }) => AgentConnection.connect(
     profile: profile,
     processRunner: runner,
@@ -205,6 +208,7 @@ abstract class AgentAdapter {
     logBuffer: logBuffer,
     onPermissionRequest: onPermissionRequest,
     onElicitationRequest: onElicitationRequest,
+    onStderrLine: onStderrLine,
     initializeTimeout: connectTimeout,
   );
 
@@ -224,6 +228,28 @@ abstract class AgentAdapter {
     String? tierLabel,
     LogBuffer? logBuffer,
   }) async => null;
+
+  /// Optional CLI logout fallback when the ACP server does not advertise
+  /// `agentCapabilities.auth.logout` (e.g., `grok logout`).
+  Future<bool> logoutViaCli(
+    ProcessRunner runner, {
+    String? executableOverride,
+  }) async => false;
+
+  /// Extracts normalized [ConfigOption]s from live `initialize` / `session/new`
+  /// payloads (preferring explicit `configOptions`, with provider-specific
+  /// normalization when an agent reports `models`, `modes`, or `_meta`).
+  List<ConfigOption> extractConfigOptions({
+    InitializeResult? initResult,
+    SessionNewResult? sessionResult,
+  }) => sessionResult?.configOptions ?? const [];
+
+  /// Extracts advertised slash commands from live `initialize` / `session/new`
+  /// metadata when an agent reports them ahead of `available_commands_update`.
+  List<AvailableCommand> extractCommands({
+    InitializeResult? initResult,
+    SessionNewResult? sessionResult,
+  }) => const [];
 
   /// Extracts subscription/account tier label when advertised by this agent.
   String? extractTierLabel({
@@ -633,6 +659,540 @@ final class _CodexLocalAuthInfo {
   final String? detail;
 }
 
+/// Parsed browser / device-code URL prompt emitted on stderr by Grok Build
+/// during headless ACP `authenticate` (`methodId: "grok.com"`).
+final class GrokAuthPrompt {
+  const GrokAuthPrompt({required this.url, this.deviceCode});
+
+  final String url;
+  final String? deviceCode;
+
+  /// Converts to an ACP URL-mode [ElicitationRequest] understood natively by
+  /// [AgentAuthDialog].
+  ElicitationRequest toElicitationRequest() => ElicitationRequest(
+    elicitationId: 'grok-auth',
+    mode: 'url',
+    url: url,
+    message: deviceCode != null
+        ? 'Open the verification page and confirm code: $deviceCode'
+        : 'Complete sign-in with your Grok account in your browser.',
+  );
+}
+
+/// Incremental stderr parser for Grok Build's headless OAuth / device-code
+/// login output (`grok agent stdio` with `_meta.headless = true`).
+final class GrokAuthStderrParser {
+  String? _url;
+  String? _deviceCode;
+  bool _expectingCodeLine = false;
+
+  static final RegExp _urlPattern = RegExp(r'(https?://\S+)');
+  static final RegExp _deviceCodePattern = RegExp(
+    r'^[A-Z0-9]{3,}(?:-[A-Z0-9]{3,})+$',
+  );
+
+  /// Consumes one stderr line and returns an updated [GrokAuthPrompt] whenever
+  /// a new auth URL or confirmation code is discovered.
+  GrokAuthPrompt? feedLine(String rawLine) {
+    final line = rawLine.trim();
+    if (line.isEmpty) return null;
+
+    var changed = false;
+
+    final urlMatch = _urlPattern.firstMatch(line);
+    if (urlMatch != null) {
+      final candidate = urlMatch.group(1)!.replaceAll(RegExp(r'[.,;)\]]+$'), '');
+      final uri = Uri.tryParse(candidate);
+      final isAuthUrl =
+          uri != null &&
+          (uri.host.endsWith('x.ai') ||
+              uri.host.endsWith('grok.com') ||
+              uri.path.contains('oauth') ||
+              uri.path.contains('authorize') ||
+              uri.path.contains('device'));
+      if (isAuthUrl && _url != candidate) {
+        _url = candidate;
+        changed = true;
+        final queryCode = uri.queryParameters['user_code']?.trim();
+        if (queryCode != null && queryCode.isNotEmpty) {
+          _deviceCode = queryCode.toUpperCase();
+        }
+      }
+    }
+
+    if (line.toLowerCase().contains('confirm this code')) {
+      _expectingCodeLine = true;
+    } else if (_expectingCodeLine) {
+      final upper = line.toUpperCase();
+      if (_deviceCodePattern.hasMatch(upper)) {
+        if (_deviceCode != upper) {
+          _deviceCode = upper;
+          changed = true;
+        }
+        _expectingCodeLine = false;
+      }
+    }
+
+    if (changed && _url != null) {
+      return GrokAuthPrompt(url: _url!, deviceCode: _deviceCode);
+    }
+    return null;
+  }
+}
+
+/// Built-in adapter for xAI Grok Build (`grok agent stdio`).
+final class GrokAgentAdapter extends AgentAdapter {
+  const GrokAgentAdapter(super.profile, {this.environment});
+
+  final Map<String, String>? environment;
+
+  static const String browserAuthMethodId = 'grok-browser';
+  static const String deviceAuthMethodId = 'grok-device';
+  static const String acpAuthMethodId = 'grok.com';
+
+  @override
+  Duration get connectTimeout => const Duration(seconds: 30);
+
+  @override
+  Future<bool> logoutViaCli(
+    ProcessRunner runner, {
+    String? executableOverride,
+  }) async {
+    final override = executableOverride?.trim();
+    final commandToFind = (override != null && override.isNotEmpty)
+        ? override
+        : profile.command;
+    final resolved = await runner.findExecutable(
+      commandToFind,
+      extraSearchPaths: profile.fallbackSearchPaths,
+    );
+    if (resolved == null) return false;
+    final out = await runner.run(
+      resolved,
+      const ['logout'],
+      environment: profile.env.isEmpty ? null : profile.env,
+      timeout: const Duration(seconds: 15),
+    );
+    return out.succeeded;
+  }
+
+  @override
+  Future<AgentDetectionResult> detect(
+    ProcessRunner runner, {
+    String? executableOverride,
+    bool checkAuth = true,
+  }) async {
+    final override = executableOverride?.trim();
+    final commandToFind = (override != null && override.isNotEmpty)
+        ? override
+        : profile.command;
+    final resolvedPath = await runner.findExecutable(
+      commandToFind,
+      extraSearchPaths: profile.fallbackSearchPaths,
+    );
+    if (resolvedPath == null) {
+      return AgentDetectionResult(
+        profile: profile,
+        installed: false,
+        authStatus: AgentAuthStatus.unknown,
+        statusDetail: 'Grok CLI ("$commandToFind") not found.',
+        fixHint:
+            'Install Grok CLI (npm i -g @xai-official/grok) or set its executable path in Settings.',
+      );
+    }
+
+    final version = await _readGrokVersion(runner, resolvedPath);
+    final env = environment ?? Platform.environment;
+    final localAuth = await _inspectLocalGrokAuth(env);
+
+    return AgentDetectionResult(
+      profile: profile,
+      installed: true,
+      resolvedPath: resolvedPath,
+      version: version,
+      authStatus: localAuth.status,
+      tierLabel: localAuth.tierLabel,
+      statusDetail: localAuth.detail,
+      fixHint: localAuth.status == AgentAuthStatus.notSignedIn
+          ? 'Sign in via Settings → Agents or click Sign in.'
+          : null,
+    );
+  }
+
+  Future<String?> _readGrokVersion(
+    ProcessRunner runner,
+    String executable,
+  ) async {
+    if (profile.versionArgs.isEmpty) return null;
+    try {
+      final result = await runner.run(
+        executable,
+        profile.versionArgs,
+        environment: profile.env.isEmpty ? null : profile.env,
+        timeout: const Duration(seconds: 5),
+      );
+      final raw = result.stdout.trim().isNotEmpty
+          ? result.stdout.trim()
+          : result.stderr.trim();
+      if (raw.isEmpty) return null;
+      final firstLine = raw.split('\n').first.trim();
+      final semver = RegExp(r'(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)')
+          .firstMatch(firstLine);
+      return semver?.group(1) ?? firstLine;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<_GrokLocalAuthInfo> _inspectLocalGrokAuth(
+    Map<String, String> env,
+  ) async {
+    final apiKey = env['XAI_API_KEY'] ?? profile.env['XAI_API_KEY'];
+    if (apiKey != null && apiKey.trim().isNotEmpty) {
+      return const _GrokLocalAuthInfo(
+        status: AgentAuthStatus.signedIn,
+        tierLabel: 'API Key',
+        detail: 'XAI_API_KEY configured',
+      );
+    }
+
+    final grokHome = env['GROK_HOME']?.trim();
+    final home = AppPaths.userHomeDir(environment: env);
+    final authPath = (grokHome != null && grokHome.isNotEmpty)
+        ? p.join(grokHome, 'auth.json')
+        : (home != null ? p.join(home, '.grok', 'auth.json') : null);
+
+    if (authPath != null) {
+      final authFile = File(authPath);
+      try {
+        if (await authFile.exists()) {
+          final raw = await authFile.readAsString();
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<Object?, Object?>) {
+            final parsed = _parseAuthJson(decoded);
+            if (parsed != null) return parsed;
+          }
+        }
+      } catch (_) {
+        // Ignore malformed auth.json; ACP authenticate handles login cleanly.
+      }
+    }
+
+    return const _GrokLocalAuthInfo(
+      status: AgentAuthStatus.notSignedIn,
+      detail: 'Not signed in',
+    );
+  }
+
+  static _GrokLocalAuthInfo? _parseAuthJson(Map<Object?, Object?> root) {
+    if (root.isEmpty) return null;
+    final now = DateTime.now().toUtc();
+
+    // Grok stores credentials either at top-level or keyed by issuer URL
+    // (e.g., `"https://accounts.x.ai/sign-in": {"key": "...", ...}` or OIDC
+    // `"https://auth.x.ai": {"access_token": "...", "refresh_token": "..."}`).
+    final candidates = <Map<Object?, Object?>>[root];
+    for (final value in root.values) {
+      if (value is Map<Object?, Object?>) {
+        candidates.add(value);
+      }
+    }
+
+    for (final entry in candidates) {
+      final hasRefresh = _hasNonEmptyString(entry['refresh_token']) ||
+          _hasNonEmptyString(entry['refreshToken']);
+      final hasToken =
+          _hasNonEmptyString(entry['key']) ||
+          _hasNonEmptyString(entry['access_token']) ||
+          _hasNonEmptyString(entry['accessToken']) ||
+          _hasNonEmptyString(entry['id_token']) ||
+          _hasNonEmptyString(entry['idToken']) ||
+          _hasNonEmptyString(entry['token']);
+      if (!hasToken && !hasRefresh) continue;
+
+      if (!hasRefresh && _isExpired(entry['expires_at'] ?? entry['expiresAt'], now)) {
+        continue;
+      }
+
+      final tier = _extractTierFromEntry(entry);
+      return _GrokLocalAuthInfo(
+        status: AgentAuthStatus.signedIn,
+        tierLabel: tier ?? 'Grok',
+        detail: 'Signed in via ~/.grok',
+      );
+    }
+
+    return null;
+  }
+
+  static bool _hasNonEmptyString(Object? value) =>
+      value is String && value.trim().isNotEmpty;
+
+  static bool _isExpired(Object? raw, DateTime now) {
+    if (raw is int) {
+      // Heuristic: > 10^12 is epoch milliseconds, otherwise epoch seconds.
+      final dt = raw > 1000000000000
+          ? DateTime.fromMillisecondsSinceEpoch(raw, isUtc: true)
+          : DateTime.fromMillisecondsSinceEpoch(raw * 1000, isUtc: true);
+      return dt.isBefore(now);
+    }
+    if (raw is String) {
+      final dt = DateTime.tryParse(raw.trim());
+      if (dt != null) return dt.toUtc().isBefore(now);
+    }
+    return false;
+  }
+
+  static String? _extractTierFromEntry(Map<Object?, Object?> entry) {
+    for (final key in const ['plan', 'tier', 'subscription', 'plan_name']) {
+      final v = entry[key];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    final idToken = entry['id_token'] ?? entry['idToken'];
+    if (idToken is String) {
+      final parts = idToken.split('.');
+      if (parts.length >= 2) {
+        try {
+          final normalized = base64Url.normalize(parts[1]);
+          final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+          if (payload is Map<Object?, Object?>) {
+            for (final key in const ['plan', 'tier', 'subscription_tier']) {
+              final v = payload[key];
+              if (v is String && v.trim().isNotEmpty) return v.trim();
+            }
+          }
+        } catch (_) {
+          // Ignore non-JWT tokens cleanly.
+        }
+      }
+    }
+    return null;
+  }
+
+  @override
+  List<ConfigOption> extractConfigOptions({
+    InitializeResult? initResult,
+    SessionNewResult? sessionResult,
+  }) {
+    if (sessionResult != null && sessionResult.configOptions.isNotEmpty) {
+      return _normalizeThoughtOrder(sessionResult.configOptions);
+    }
+
+    final result = <ConfigOption>[];
+
+    // 1. Model option: prefer sessionResult.models, fallback to initialize._meta.modelState.
+    final sessionModels = sessionResult?.models;
+    final metaModelState = initResult?.meta?['modelState'];
+    String? activeModelId;
+    if (sessionModels != null && sessionModels.availableModels.isNotEmpty) {
+      activeModelId = sessionModels.currentModelId;
+      result.add(
+        ConfigOption(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: sessionModels.currentModelId,
+          options: [
+            for (final m in sessionModels.availableModels)
+              ConfigOptionChoice(
+                value: m.modelId,
+                name: m.name,
+                description: m.description,
+              ),
+          ],
+        ),
+      );
+    } else if (metaModelState is Map<Object?, Object?>) {
+      final current = metaModelState['currentModelId']?.toString() ?? '';
+      final rawModels = metaModelState['availableModels'];
+      if (rawModels is List<Object?> && rawModels.isNotEmpty) {
+        final choices = <ConfigOptionChoice>[];
+        for (final item in rawModels) {
+          if (item is! Map<Object?, Object?>) continue;
+          final mid = item['modelId']?.toString();
+          if (mid == null || mid.isEmpty) continue;
+          choices.add(
+            ConfigOptionChoice(
+              value: mid,
+              name: item['name']?.toString() ?? mid,
+              description: item['description']?.toString(),
+            ),
+          );
+        }
+        if (choices.isNotEmpty) {
+          activeModelId = current.isNotEmpty ? current : choices.first.value;
+          result.add(
+            ConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: activeModelId,
+              options: List<ConfigOptionChoice>.unmodifiable(choices),
+            ),
+          );
+        }
+      }
+    }
+
+    // 2. Reasoning effort option from initialize._meta.modelState if available.
+    if (metaModelState is Map<Object?, Object?>) {
+      final effortOpt = _extractEffortFromModelState(
+        metaModelState,
+        activeModelId: activeModelId,
+      );
+      if (effortOpt != null) result.add(effortOpt);
+    }
+
+    // 3. Mode option from sessionResult.modes when present.
+    final sessionModes = sessionResult?.modes;
+    if (sessionModes != null && sessionModes.availableModes.isNotEmpty) {
+      result.add(
+        ConfigOption(
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: sessionModes.currentModeId,
+          options: [
+            for (final mode in sessionModes.availableModes)
+              ConfigOptionChoice(
+                value: mode.id,
+                name: mode.name,
+                description: mode.description,
+              ),
+          ],
+        ),
+      );
+    }
+
+    return List<ConfigOption>.unmodifiable(result);
+  }
+
+  @override
+  List<AvailableCommand> extractCommands({
+    InitializeResult? initResult,
+    SessionNewResult? sessionResult,
+  }) {
+    final raw = initResult?.meta?['availableCommands'];
+    if (raw is! List<Object?>) return const [];
+    final cmds = <AvailableCommand>[];
+    for (final item in raw) {
+      if (item is Map<Object?, Object?>) {
+        try {
+          cmds.add(AvailableCommand.fromJson(item.cast<String, Object?>()));
+        } on FormatException {
+          // Skip malformed optional command entries.
+        }
+      }
+    }
+    return List<AvailableCommand>.unmodifiable(cmds);
+  }
+
+  static ConfigOption? _extractEffortFromModelState(
+    Map<Object?, Object?> modelState, {
+    String? activeModelId,
+  }) {
+    final rawModels = modelState['availableModels'];
+    if (rawModels is! List<Object?>) return null;
+    Map<Object?, Object?>? chosenModel;
+    for (final item in rawModels) {
+      if (item is! Map<Object?, Object?>) continue;
+      chosenModel ??= item;
+      if (activeModelId != null && item['modelId']?.toString() == activeModelId) {
+        chosenModel = item;
+        break;
+      }
+    }
+    final meta = chosenModel?['_meta'];
+    if (meta is! Map<Object?, Object?>) return null;
+    final rawEfforts = meta['reasoningEfforts'];
+    if (rawEfforts is! List<Object?> || rawEfforts.isEmpty) return null;
+
+    final choices = <ConfigOptionChoice>[];
+    String? defaultVal = meta['reasoningEffort']?.toString();
+    for (final e in rawEfforts) {
+      if (e is! Map<Object?, Object?>) continue;
+      final val = (e['value'] ?? e['id'])?.toString();
+      if (val == null || val.isEmpty) continue;
+      if ((defaultVal == null || defaultVal.isEmpty) && e['default'] == true) {
+        defaultVal = val;
+      }
+      final rawLabel = e['label']?.toString() ?? val;
+      final cleanLabel = rawLabel.replaceFirst(
+        RegExp(r'\s+Effort$', caseSensitive: false),
+        '',
+      );
+      choices.add(
+        ConfigOptionChoice(
+          value: val,
+          name: cleanLabel,
+          description: e['description']?.toString(),
+        ),
+      );
+    }
+    if (choices.isEmpty) return null;
+
+    final sorted = _sortEffortChoicesAscending(choices);
+    return ConfigOption(
+      id: 'reasoning_effort',
+      name: 'Reasoning Effort',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: defaultVal ?? sorted.first.value,
+      options: sorted,
+    );
+  }
+
+  static List<ConfigOption> _normalizeThoughtOrder(List<ConfigOption> options) {
+    return options
+        .map((opt) {
+          final isThought =
+              AgentAdapter.findOptionForSlot([opt], AgentConfigSlot.thoughtLevel) !=
+              null;
+          if (!isThought || opt.options.length < 2) return opt;
+          return opt.copyWith(options: _sortEffortChoicesAscending(opt.options));
+        })
+        .toList(growable: false);
+  }
+
+  /// Ensures reasoning effort levels run low → high so lunar phase icons
+  /// illuminate smoothly from crescent (`low`) to full moon (`xhigh`/`max`).
+  static List<ConfigOptionChoice> _sortEffortChoicesAscending(
+    List<ConfigOptionChoice> choices,
+  ) {
+    int rank(String value) => switch (value.toLowerCase().trim()) {
+      'off' || 'none' || '0' => 0,
+      'minimal' => 1,
+      'low' => 2,
+      'medium' || 'med' => 3,
+      'high' => 4,
+      'xhigh' || 'extra_high' || 'extra-high' || 'extra' => 5,
+      'max' => 6,
+      'ultra' => 7,
+      _ => 50,
+    };
+    final copy = List<ConfigOptionChoice>.of(choices);
+    final allKnown = copy.every((c) => rank(c.value) < 50);
+    if (!allKnown) return List<ConfigOptionChoice>.unmodifiable(choices);
+    copy.sort((a, b) => rank(a.value).compareTo(rank(b.value)));
+    return List<ConfigOptionChoice>.unmodifiable(copy);
+  }
+}
+
+final class _GrokLocalAuthInfo {
+  const _GrokLocalAuthInfo({
+    required this.status,
+    this.tierLabel,
+    this.detail,
+  });
+
+  final AgentAuthStatus status;
+  final String? tierLabel;
+  final String? detail;
+}
+
 /// Universal adapter for any user-added custom stdio JSON-RPC 2.0 ACP server.
 final class GenericAcpAgentAdapter extends AgentAdapter {
   const GenericAcpAgentAdapter(super.profile);
@@ -660,6 +1220,10 @@ abstract final class AgentAdapterFactory {
   }) => switch (profile.providerKind) {
     AgentProviderKind.antigravity => AntigravityAgentAdapter(profile),
     AgentProviderKind.codex => CodexAgentAdapter(
+      profile,
+      environment: environment,
+    ),
+    AgentProviderKind.grok => GrokAgentAdapter(
       profile,
       environment: environment,
     ),

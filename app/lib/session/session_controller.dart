@@ -317,21 +317,50 @@ final class SessionController extends ChangeNotifier {
         initResult: conn.initializeResult,
         sessionResult: created,
       );
+      final extractedConfig = adapter.extractConfigOptions(
+        initResult: conn.initializeResult,
+        sessionResult: created,
+      );
+      final effectiveCreated =
+          created.configOptions.isEmpty && extractedConfig.isNotEmpty
+          ? SessionNewResult(
+              sessionId: created.sessionId,
+              models: created.models,
+              modes: created.modes,
+              configOptions: extractedConfig,
+              meta: created.meta,
+            )
+          : created;
+      final extractedCommands = adapter.extractCommands(
+        initResult: conn.initializeResult,
+        sessionResult: effectiveCreated,
+      );
 
       _applyReduceResult(
         SessionReducer.applySessionCreated(
           _state,
-          created,
+          effectiveCreated,
           now: _clock(),
           tierLabel: tierLabel,
           usedNativeResume: usedNativeResume,
         ),
       );
+      if (_state.availableCommands.isEmpty && extractedCommands.isNotEmpty) {
+        _applyReduceResult(
+          SessionReducer.reduceUpdate(
+            _state,
+            AvailableCommandsUpdate(commands: extractedCommands),
+            now: _clock(),
+            nextEntryId: _nextEntryId,
+          ),
+        );
+      }
       onLiveCapabilities?.call(
         agentId: _profile.id,
         initResult: conn.initializeResult,
-        sessionResult: created,
-        configOptions: created.configOptions,
+        sessionResult: effectiveCreated,
+        configOptions: effectiveCreated.configOptions,
+        commands: extractedCommands.isNotEmpty ? extractedCommands : null,
       );
       await _applyPreferredDefaults();
       _persistNow();
@@ -694,14 +723,18 @@ final class SessionController extends ChangeNotifier {
 
   /// Updates an ACP session configuration option (`model`, `thought_level`,
   /// `speed`, `mode`, `collaboration_mode`).
-  Future<void> setConfigOption(String configId, String value) async {
+  ///
+  /// Returns `true` when applied (locally while cold or accepted by the agent),
+  /// or `false` if the agent rejected `session/set_config_option` so callers
+  /// can fall back to `session/set_model` or `session/set_mode`.
+  Future<bool> setConfigOption(String configId, String value) async {
     // Allow updating cached local selection immediately even when cold/disconnected
     // so the next connect() applies the user's chosen option automatically.
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
       _applyLocalConfigChoice(configId, value);
-      return;
+      return true;
     }
 
     try {
@@ -710,7 +743,7 @@ final class SessionController extends ChangeNotifier {
         configId: configId,
         value: value,
       );
-      if (_disposed) return;
+      if (_disposed) return true;
       if (result.configOptions.isNotEmpty) {
         var nextState = _state.copyWith(configOptions: result.configOptions);
         final modeOpt = nextState.modeConfigOption;
@@ -730,11 +763,15 @@ final class SessionController extends ChangeNotifier {
           agentId: _profile.id,
           configOptions: result.configOptions,
         );
+      } else {
+        _applyLocalConfigChoice(configId, value);
       }
+      return true;
     } catch (error) {
       debugPrint(
         'SessionController.setConfigOption($configId=$value) failed: $error',
       );
+      return false;
     }
   }
 
@@ -765,8 +802,8 @@ final class SessionController extends ChangeNotifier {
     final modelOption = _state.modelConfigOption;
     if (modelOption != null &&
         modelOption.options.any((choice) => choice.value == modelId)) {
-      await setConfigOption(modelOption.id, modelId);
-      return;
+      final applied = await setConfigOption(modelOption.id, modelId);
+      if (applied) return;
     }
 
     final conn = _connection;
@@ -778,13 +815,27 @@ final class SessionController extends ChangeNotifier {
     try {
       await conn.client.setModel(sessionId: acpSessionId, modelId: modelId);
       if (_disposed) return;
-      if (_state.models != null) {
-        _updateState(
-          _state.copyWith(
-            models: _state.models!.copyWith(currentModelId: modelId),
-          ),
+      var nextState = _state;
+      if (nextState.models != null) {
+        nextState = nextState.copyWith(
+          models: nextState.models!.copyWith(currentModelId: modelId),
         );
       }
+      if (modelOption != null) {
+        final updated = nextState.configOptions
+            .map(
+              (opt) => opt.id == modelOption.id
+                  ? opt.copyWith(currentValue: modelId)
+                  : opt,
+            )
+            .toList(growable: false);
+        nextState = nextState.copyWith(configOptions: updated);
+      }
+      nextState = SessionReducer.updatePendingHandoffModel(
+        nextState,
+        modelLabel: nextState.currentModelLabel,
+      );
+      _updateState(nextState);
     } catch (error) {
       debugPrint('SessionController.selectModel($modelId) failed: $error');
     }
@@ -842,8 +893,8 @@ final class SessionController extends ChangeNotifier {
     final modeOption = _state.modeConfigOption;
     if (modeOption != null &&
         modeOption.options.any((choice) => choice.value == modeId)) {
-      await setConfigOption(modeOption.id, modeId);
-      return;
+      final applied = await setConfigOption(modeOption.id, modeId);
+      if (applied) return;
     }
 
     final conn = _connection;
@@ -1155,9 +1206,11 @@ final class SessionManager extends ChangeNotifier {
       if (_sessions.any((s) => s.state.id == snap.id)) continue;
       final profile =
           agentRegistry?.adapterById(snap.agentProfileId)?.profile ??
-          (snap.agentProfileId == 'codex'
-              ? AgentPresets.codex()
-              : AgentPresets.agy());
+          switch (snap.agentProfileId) {
+            'codex' => AgentPresets.codex(),
+            'grok' => AgentPresets.grok(),
+            _ => AgentPresets.agy(),
+          };
       final controller = SessionController.restored(
         snapshot: snap,
         profile: profile,

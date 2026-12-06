@@ -484,5 +484,51 @@ void main() {
         await incoming.close();
       },
     );
+
+    test(
+      'parses recorded live Grok Build initialize payload with _meta.agentVersion',
+      () {
+        final init = InitializeResult.fromJson(<String, Object?>{
+          'protocolVersion': 1,
+          'agentCapabilities': <String, Object?>{
+            'loadSession': true,
+            'promptCapabilities': <String, Object?>{
+              'image': true,
+              'audio': false,
+              'embeddedContext': true,
+            },
+            'mcpCapabilities': <String, Object?>{'http': true, 'sse': true},
+            'sessionCapabilities': <String, Object?>{
+              'list': <String, Object?>{},
+              'resume': <String, Object?>{},
+              'close': <String, Object?>{},
+            },
+            'auth': <String, Object?>{},
+          },
+          'authMethods': <Object?>[
+            <String, Object?>{
+              'id': 'grok.com',
+              'name': 'Grok',
+              'description': 'Sign in with Grok',
+            },
+          ],
+          '_meta': <String, Object?>{
+            'agentVersion': '1.0.104',
+            'grokShell': true,
+          },
+        });
+
+        expect(init.protocolVersion, equals(1));
+        expect(init.agentInfo, isNull);
+        expect(init.resolvedVersion, equals('1.0.104'));
+        expect(init.agentCapabilities.loadSession, isTrue);
+        expect(init.agentCapabilities.promptCapabilities.image, isTrue);
+        expect(init.agentCapabilities.promptCapabilities.embeddedContext, isTrue);
+        expect(init.agentCapabilities.mcpCapabilities.http, isTrue);
+        expect(init.agentCapabilities.sessionCapabilities.resume, isTrue);
+        expect(init.agentCapabilities.supportsLogout, isFalse);
+        expect(init.authMethods.single.id, equals('grok.com'));
+      },
+    );
   });
 }

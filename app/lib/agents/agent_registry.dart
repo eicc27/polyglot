@@ -16,8 +16,9 @@ import 'agent_detector.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
 
-/// Central registry managing built-in ACP providers (`Antigravity`, `Codex`)
-/// and user-configured Custom ACP agents, backed by SQLite capability caching.
+/// Central registry managing built-in ACP providers (`Antigravity`, `Codex`,
+/// `Grok`) and user-configured Custom ACP agents, backed by SQLite capability
+/// caching.
 final class AgentRegistry extends ChangeNotifier {
   AgentRegistry({
     required this.processRunner,
@@ -539,6 +540,154 @@ final class AgentRegistry extends ChangeNotifier {
         ],
       );
     }
+
+    if (!_capabilities.containsKey('grok')) {
+      _capabilities['grok'] = const AgentCapabilityProfile(
+        agentId: 'grok',
+        agentName: 'Grok',
+        agentVersion: '1.0.104',
+        capabilities: AgentCapabilities(
+          loadSession: true,
+          promptCapabilities: PromptCapabilities(
+            image: true,
+            embeddedContext: true,
+          ),
+          sessionCapabilities: SessionCapabilities(
+            list: true,
+            resume: true,
+            close: true,
+          ),
+          mcpCapabilities: McpCapabilities(http: true, sse: true),
+        ),
+        authMethods: [
+          AuthMethod(
+            id: GrokAgentAdapter.browserAuthMethodId,
+            name: 'Grok Subscription (Browser)',
+            description:
+                'Sign in with your Grok / X account in the browser.',
+          ),
+          AuthMethod(
+            id: GrokAgentAdapter.deviceAuthMethodId,
+            name: 'Grok (device code)',
+            description:
+                'Sign in to Grok by opening a verification page and entering a one-time code.',
+          ),
+        ],
+        configOptions: [
+          ConfigOption(
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'grok-4.6',
+            options: [
+              ConfigOptionChoice(
+                value: 'grok-4.6',
+                name: 'Grok 4.6',
+                description: "SpaceXSI's latest frontier model",
+              ),
+              ConfigOptionChoice(value: 'grok-4.5', name: 'Grok 4.5'),
+            ],
+          ),
+          ConfigOption(
+            id: 'reasoning_effort',
+            name: 'Reasoning Effort',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              ConfigOptionChoice(
+                value: 'low',
+                name: 'Low',
+                description: 'Quick, fast implementations',
+              ),
+              ConfigOptionChoice(
+                value: 'medium',
+                name: 'Medium',
+                description: 'Balanced effort with standard implementation and testing',
+              ),
+              ConfigOptionChoice(
+                value: 'high',
+                name: 'High',
+                description: 'Higher implementation quality with extensive reasoning',
+              ),
+              ConfigOptionChoice(
+                value: 'xhigh',
+                name: 'Extra High',
+                description: 'Highest effort and reasoning level',
+              ),
+            ],
+          ),
+          ConfigOption(
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: 'default',
+            options: [
+              ConfigOptionChoice(
+                value: 'default',
+                name: 'Default',
+                description: 'Ask before edits and commands.',
+              ),
+              ConfigOptionChoice(
+                value: 'acceptEdits',
+                name: 'Accept edits',
+                description: 'Approve workspace file edits automatically.',
+              ),
+              ConfigOptionChoice(
+                value: 'auto',
+                name: 'Auto',
+                description: 'Approve safe actions automatically.',
+              ),
+              ConfigOptionChoice(
+                value: 'plan',
+                name: 'Plan',
+                description: 'Plan carefully before executing.',
+              ),
+            ],
+          ),
+        ],
+        commands: [
+          AvailableCommand(
+            name: 'goal',
+            description: 'Set, manage, or check an autonomous goal',
+            inputHint: '<objective> [--budget <tokens>] | status | pause | resume | clear',
+          ),
+          AvailableCommand(
+            name: 'deep-research',
+            description:
+                'Research with bounded parallel agents, cross-check evidence, and write a cited report',
+            inputHint: '<query>',
+          ),
+          AvailableCommand(
+            name: 'workflow',
+            description:
+                'Launch a saved workflow, list runs, or manage a run (pause, resume, stop, save)',
+            inputHint:
+                '<name> [--agent-budget N] [--effort LEVEL] [args] | runs | pause|resume|stop|save [name]',
+          ),
+          AvailableCommand(
+            name: 'compact',
+            description: 'Compress conversation history to save context window',
+          ),
+          AvailableCommand(
+            name: 'context',
+            description: 'Show context window usage and session stats',
+          ),
+          AvailableCommand(
+            name: 'session-info',
+            description: 'Show session details (model, turns, context usage)',
+          ),
+          AvailableCommand(
+            name: 'always-approve',
+            description:
+                'Toggle always-approve mode (skip all permission prompts)',
+            inputHint: 'on|off',
+          ),
+        ],
+      );
+    }
   }
 
   /// Probes all registered agents asynchronously (fast local phase, then auth).
@@ -619,23 +768,41 @@ final class AgentRegistry extends ChangeNotifier {
         sessionResult?.tierName ??
         prev.tierLabel;
 
+    final extractedConfig =
+        adapter?.extractConfigOptions(
+          initResult: initResult,
+          sessionResult: sessionResult,
+        ) ??
+        const <ConfigOption>[];
+    final resolvedConfig = (configOptions != null && configOptions.isNotEmpty)
+        ? configOptions
+        : (extractedConfig.isNotEmpty
+              ? extractedConfig
+              : (sessionResult != null && sessionResult.configOptions.isNotEmpty
+                    ? sessionResult.configOptions
+                    : prev.configOptions));
+
+    final extractedCommands =
+        adapter?.extractCommands(
+          initResult: initResult,
+          sessionResult: sessionResult,
+        ) ??
+        const <AvailableCommand>[];
+    final resolvedCommands = (commands != null && commands.isNotEmpty)
+        ? commands
+        : (extractedCommands.isNotEmpty ? extractedCommands : prev.commands);
+
     final updated = AgentCapabilityProfile(
       agentId: agentId,
       agentName: initResult?.agentInfo?.name ?? prev.agentName,
-      agentVersion: initResult?.agentInfo?.version ?? prev.agentVersion,
+      agentVersion: initResult?.resolvedVersion ?? prev.agentVersion,
       tierLabel: tier,
       capabilities: initResult?.agentCapabilities ?? prev.capabilities,
-      configOptions: (configOptions != null && configOptions.isNotEmpty)
-          ? configOptions
-          : (sessionResult != null && sessionResult.configOptions.isNotEmpty
-                ? sessionResult.configOptions
-                : prev.configOptions),
+      configOptions: resolvedConfig,
       authMethods: (initResult != null && initResult.authMethods.isNotEmpty)
           ? initResult.authMethods
           : prev.authMethods,
-      commands: (commands != null && commands.isNotEmpty)
-          ? commands
-          : prev.commands,
+      commands: resolvedCommands,
       updatedAt: DateTime.now(),
     );
     _capabilities[agentId] = updated;
@@ -817,6 +984,10 @@ final class AgentRegistry extends ChangeNotifier {
       cancelledByUser = true;
       unawaited(conn?.disconnect());
     });
+    final isGrok = adapter.providerKind == AgentProviderKind.grok;
+    final grokStderrParser = isGrok ? GrokAuthStderrParser() : null;
+    var openedBrowserUrl = '';
+
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);
       conn = await adapter.connect(
@@ -824,6 +995,18 @@ final class AgentRegistry extends ChangeNotifier {
         workingDirectory: cwd,
         executableOverride: override,
         logBuffer: logBuffer,
+        onStderrLine: grokStderrParser == null
+            ? null
+            : (line) {
+                if (cancelledByUser) return;
+                final prompt = grokStderrParser.feedLine(line);
+                if (prompt == null) return;
+                onUrlPrompt?.call(prompt.toElicitationRequest());
+                if (openedBrowserUrl != prompt.url) {
+                  openedBrowserUrl = prompt.url;
+                  unawaited(PlatformBrowser.openUrl(prompt.url));
+                }
+              },
         onElicitationRequest: (request) async {
           if (request.isUrlMode &&
               request.url != null &&
@@ -850,8 +1033,24 @@ final class AgentRegistry extends ChangeNotifier {
         }
       }
 
+      var wireMethodId = methodId;
+      Map<String, Object?>? wireMeta = meta;
+      if (isGrok) {
+        final useOauth =
+            methodId == GrokAgentAdapter.browserAuthMethodId ||
+            (methodId == GrokAgentAdapter.acpAuthMethodId &&
+                meta?['use_oauth'] == true);
+        wireMethodId = GrokAgentAdapter.acpAuthMethodId;
+        wireMeta = <String, Object?>{
+          ...?meta,
+          'headless': true,
+          if (useOauth) 'use_oauth': true,
+          if (logoutFirst) 'reauth': true,
+        };
+      }
+
       await conn.client
-          .authenticate(methodId: methodId, meta: meta)
+          .authenticate(methodId: wireMethodId, meta: wireMeta)
           .timeout(const Duration(minutes: 3));
       await detectAgent(agentId, checkAuth: true);
       unawaited(refreshQuota(agentId, force: true, workingDirectory: cwd));
@@ -864,7 +1063,8 @@ final class AgentRegistry extends ChangeNotifier {
     }
   }
 
-  /// Runs ACP `logout` for [agentId] and refreshes local auth detection.
+  /// Runs ACP `logout` (or CLI logout fallback) for [agentId] and refreshes
+  /// local auth detection.
   Future<String?> runLogout({
     required String agentId,
     String? workingDirectory,
@@ -881,7 +1081,19 @@ final class AgentRegistry extends ChangeNotifier {
         executableOverride: override,
         logBuffer: logBuffer,
       );
-      await conn.client.logout().timeout(const Duration(seconds: 20));
+      if (conn.capabilities.supportsLogout) {
+        await conn.client.logout().timeout(const Duration(seconds: 20));
+      } else {
+        await conn.disconnect();
+        conn = null;
+        final loggedOut = await adapter.logoutViaCli(
+          processRunner,
+          executableOverride: override,
+        );
+        if (!loggedOut) {
+          return '${adapter.name} does not support signing out from Polyglot.';
+        }
+      }
       _quotas.remove(agentId);
       await detectAgent(agentId, checkAuth: true);
       return null;
