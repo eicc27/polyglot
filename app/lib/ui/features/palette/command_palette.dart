@@ -96,13 +96,16 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
 
   void _ensureRowVisible(int index) {
     if (!_listController.hasClients) return;
+    const listPadding = 8.0;
     final pos = _listController.position;
-    final rowTop = index * _rowHeight;
+    final rowTop = listPadding + index * _rowHeight;
     final rowBottom = rowTop + _rowHeight;
-    if (rowTop < pos.pixels) {
-      _listController.jumpTo(rowTop.clamp(0.0, pos.maxScrollExtent));
-    } else if (rowBottom > pos.pixels + pos.viewportDimension) {
-      final target = (rowBottom - pos.viewportDimension).clamp(
+    if (index == 0) {
+      _listController.jumpTo(0.0);
+    } else if (rowTop < pos.pixels + listPadding) {
+      _listController.jumpTo((rowTop - listPadding).clamp(0.0, pos.maxScrollExtent));
+    } else if (rowBottom > pos.pixels + pos.viewportDimension - listPadding) {
+      final target = (rowBottom + listPadding - pos.viewportDimension).clamp(
         0.0,
         pos.maxScrollExtent,
       );
@@ -111,12 +114,14 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (!widget.isOpen || event is! KeyDownEvent) {
+    final isKeyDown = event is KeyDownEvent;
+    final isKeyRepeat = event is KeyRepeatEvent;
+    if (!widget.isOpen || (!isKeyDown && !isKeyRepeat)) {
       return KeyEventResult.ignored;
     }
     final items = widget.registry.search(_queryController.text);
 
-    if (event.logicalKey == LogicalKeyboardKey.escape) {
+    if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
       widget.onDismiss(restoreFocus: true);
       return KeyEventResult.handled;
     }
@@ -138,7 +143,8 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
       _ensureRowVisible(next);
       return KeyEventResult.handled;
     }
-    if ((event.logicalKey == LogicalKeyboardKey.enter ||
+    if (isKeyDown &&
+        (event.logicalKey == LogicalKeyboardKey.enter ||
             event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
         items.isNotEmpty) {
       final target = items[_selectedIndex.clamp(0, items.length - 1)];
@@ -244,8 +250,13 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                               child: TextField(
                                 controller: _queryController,
                                 focusNode: _focusNode,
-                                onChanged: (_) =>
-                                    setState(() => _selectedIndex = 0),
+                                onChanged: (_) {
+                                  setState(() => _selectedIndex = 0);
+                                  if (_listController.hasClients &&
+                                      _listController.offset > 0) {
+                                    _listController.jumpTo(0.0);
+                                  }
+                                },
                                 style: PolyglotTypography.body(
                                   colors.textPrimary,
                                   size: 13.5,

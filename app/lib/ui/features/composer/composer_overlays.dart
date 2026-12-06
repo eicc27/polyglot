@@ -402,7 +402,7 @@ final class _OverflowAttachmentsPillState
 }
 
 /// Border-diet floating `/` slash-command popover rendered cleanly above the composer.
-final class SlashCommandPopover extends StatelessWidget {
+final class SlashCommandPopover extends StatefulWidget {
   const SlashCommandPopover({
     super.key,
     required this.commands,
@@ -419,8 +419,62 @@ final class SlashCommandPopover extends StatelessWidget {
   final ValueChanged<AvailableCommand> onSelect;
 
   @override
+  State<SlashCommandPopover> createState() => _SlashCommandPopoverState();
+}
+
+final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
+  static const double _rowHeight = 34;
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSelectedVisible());
+  }
+
+  @override
+  void didUpdateWidget(covariant SlashCommandPopover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final listChanged = widget.commands.length != oldWidget.commands.length;
+    if (listChanged) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _ensureSelectedVisible(),
+      );
+    } else if (widget.selectedIndex != oldWidget.selectedIndex) {
+      _ensureSelectedVisible();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _ensureSelectedVisible() {
+    if (!mounted || widget.commands.isEmpty) return;
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          _scrollIndexIntoView(
+            _scrollController,
+            widget.selectedIndex.clamp(0, widget.commands.length - 1),
+            _rowHeight,
+          );
+        }
+      });
+      return;
+    }
+    _scrollIndexIntoView(
+      _scrollController,
+      widget.selectedIndex.clamp(0, widget.commands.length - 1),
+      _rowHeight,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (commands.isEmpty) return const SizedBox.shrink();
+    if (widget.commands.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
     final isDark = context.isDark;
 
@@ -450,13 +504,13 @@ final class SlashCommandPopover extends StatelessWidget {
             child: Row(
               children: [
                 ProviderIcon(
-                  kind: providerKind,
+                  kind: widget.providerKind,
                   size: 11.5,
                   color: colors.textMuted,
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  'SLASH COMMANDS · ${providerName.toUpperCase()}',
+                  'SLASH COMMANDS · ${widget.providerName.toUpperCase()}',
                   style: PolyglotTypography.mono(
                     colors.textMuted,
                     size: 10,
@@ -476,14 +530,17 @@ final class SlashCommandPopover extends StatelessWidget {
           ),
           Flexible(
             child: ListView.builder(
+              controller: _scrollController,
+              padding: EdgeInsets.zero,
               shrinkWrap: true,
-              itemCount: commands.length,
+              itemExtent: _rowHeight,
+              itemCount: widget.commands.length,
               itemBuilder: (context, index) {
-                final cmd = commands[index];
-                final active = index == selectedIndex;
+                final cmd = widget.commands[index];
+                final active = index == widget.selectedIndex;
                 return _TonalPopoverRow(
                   selected: active,
-                  onTap: () => onSelect(cmd),
+                  onTap: () => widget.onSelect(cmd),
                   child: Row(
                     children: [
                       Text(
@@ -521,7 +578,7 @@ final class SlashCommandPopover extends StatelessWidget {
 
 /// Border-diet floating `@` workspace file & folder context picker using real
 /// bundled MIT Catppuccin SVGs (`mocha` / `latte`).
-final class WorkspaceMentionPopover extends StatelessWidget {
+final class WorkspaceMentionPopover extends StatefulWidget {
   const WorkspaceMentionPopover({
     super.key,
     required this.query,
@@ -536,6 +593,64 @@ final class WorkspaceMentionPopover extends StatelessWidget {
   final int selectedIndex;
   final bool isLoading;
   final ValueChanged<WorkspaceContextItem> onSelect;
+
+  @override
+  State<WorkspaceMentionPopover> createState() =>
+      _WorkspaceMentionPopoverState();
+}
+
+final class _WorkspaceMentionPopoverState
+    extends State<WorkspaceMentionPopover> {
+  static const double _rowHeight = 34;
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSelectedVisible());
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkspaceMentionPopover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final listChanged =
+        widget.items.length != oldWidget.items.length ||
+        widget.query != oldWidget.query;
+    if (listChanged) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _ensureSelectedVisible(),
+      );
+    } else if (widget.selectedIndex != oldWidget.selectedIndex) {
+      _ensureSelectedVisible();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _ensureSelectedVisible() {
+    if (!mounted || widget.items.isEmpty) return;
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          _scrollIndexIntoView(
+            _scrollController,
+            widget.selectedIndex.clamp(0, widget.items.length - 1),
+            _rowHeight,
+          );
+        }
+      });
+      return;
+    }
+    _scrollIndexIntoView(
+      _scrollController,
+      widget.selectedIndex.clamp(0, widget.items.length - 1),
+      _rowHeight,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -568,9 +683,9 @@ final class WorkspaceMentionPopover extends StatelessWidget {
             child: Row(
               children: [
                 Text(
-                  query.isEmpty
+                  widget.query.isEmpty
                       ? 'ADD WORKSPACE CONTEXT'
-                      : 'ADD WORKSPACE CONTEXT · @$query',
+                      : 'ADD WORKSPACE CONTEXT · @${widget.query}',
                   style: PolyglotTypography.mono(
                     colors.textMuted,
                     size: 10,
@@ -579,9 +694,9 @@ final class WorkspaceMentionPopover extends StatelessWidget {
                 ),
                 const Spacer(),
                 Text(
-                  isLoading
+                  widget.isLoading
                       ? 'Scanning…'
-                      : '${items.length} ${items.length == 1 ? 'match' : 'matches'}',
+                      : '${widget.items.length} ${widget.items.length == 1 ? 'match' : 'matches'}',
                   style: PolyglotTypography.mono(
                     colors.textMuted.withValues(alpha: 0.8),
                     size: 10,
@@ -590,7 +705,7 @@ final class WorkspaceMentionPopover extends StatelessWidget {
               ],
             ),
           ),
-          if (items.isEmpty && !isLoading)
+          if (widget.items.isEmpty && !widget.isLoading)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
               child: Text(
@@ -605,14 +720,17 @@ final class WorkspaceMentionPopover extends StatelessWidget {
           else
             Flexible(
               child: ListView.builder(
+                controller: _scrollController,
+                padding: EdgeInsets.zero,
                 shrinkWrap: true,
-                itemCount: items.length,
+                itemExtent: _rowHeight,
+                itemCount: widget.items.length,
                 itemBuilder: (context, index) {
-                  final item = items[index];
-                  final active = index == selectedIndex;
+                  final item = widget.items[index];
+                  final active = index == widget.selectedIndex;
                   return _TonalPopoverRow(
                     selected: active,
-                    onTap: () => onSelect(item),
+                    onTap: () => widget.onSelect(item),
                     child: Row(
                       children: [
                         if (item.isDirectory)
@@ -686,6 +804,26 @@ final class WorkspaceMentionPopover extends StatelessWidget {
   }
 }
 
+void _scrollIndexIntoView(
+  ScrollController controller,
+  int index,
+  double rowHeight,
+) {
+  if (!controller.hasClients) return;
+  final pos = controller.position;
+  final rowTop = index * rowHeight;
+  final rowBottom = rowTop + rowHeight;
+  if (rowTop < pos.pixels) {
+    controller.jumpTo(rowTop.clamp(0.0, pos.maxScrollExtent));
+  } else if (rowBottom > pos.pixels + pos.viewportDimension) {
+    final target = (rowBottom - pos.viewportDimension).clamp(
+      0.0,
+      pos.maxScrollExtent,
+    );
+    controller.jumpTo(target);
+  }
+}
+
 final class _TonalPopoverRow extends StatefulWidget {
   const _TonalPopoverRow({
     required this.child,
@@ -715,7 +853,8 @@ final class _TonalPopoverRowState extends State<_TonalPopoverRow> {
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
             color: widget.selected || _hovered
                 ? colors.bgHover

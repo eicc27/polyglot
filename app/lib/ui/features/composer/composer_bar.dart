@@ -327,9 +327,12 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final isKeyDown = event is KeyDownEvent;
+    final isKeyRepeat = event is KeyRepeatEvent;
+    if (!isKeyDown && !isKeyRepeat) return KeyEventResult.ignored;
 
-    // Popover keyboard navigation (↑ / ↓ / Enter / Tab / Esc)
+    // Popover keyboard navigation (↑ / ↓ / Enter / Tab / Esc).
+    // Arrow keys accept KeyRepeatEvent so holding ↑/↓ scrolls continuously.
     if (_hasSlashPopover) {
       if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
         setState(
@@ -346,20 +349,21 @@ final class _ComposerBarState extends State<ComposerBar> {
         );
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
         setState(() => _filteredSlashCommands = const []);
         return KeyEventResult.handled;
       }
-      if (event.logicalKey == LogicalKeyboardKey.tab ||
-          event.logicalKey == LogicalKeyboardKey.enter ||
-          event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      if (isKeyDown &&
+          (event.logicalKey == LogicalKeyboardKey.tab ||
+              event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
         _applySlashCommand(_filteredSlashCommands[_slashSelectedIndex]);
         return KeyEventResult.handled;
       }
     }
 
     if (_hasMentionPopover) {
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
         setState(_clearMentionState);
         return KeyEventResult.handled;
       }
@@ -379,14 +383,17 @@ final class _ComposerBarState extends State<ComposerBar> {
           );
           return KeyEventResult.handled;
         }
-        if (event.logicalKey == LogicalKeyboardKey.tab ||
-            event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+        if (isKeyDown &&
+            (event.logicalKey == LogicalKeyboardKey.tab ||
+                event.logicalKey == LogicalKeyboardKey.enter ||
+                event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
           _applyMentionItem(_mentionMatches[_mentionSelectedIndex]);
           return KeyEventResult.handled;
         }
       }
     }
+
+    if (!isKeyDown) return KeyEventResult.ignored;
 
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
