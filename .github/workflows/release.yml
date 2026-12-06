@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.3.0-pre.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify (ACP + Flutter)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Analyze & test packages/acp
+        working-directory: packages/acp
+        shell: bash
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - name: Analyze & test app
+        working-directory: app
+        shell: bash
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+  build-windows:
+    name: Package Windows x64 ZIP
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build Windows Release
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter build windows --release
+      - name: Zip Windows Release & checksum
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipName = "polyglot-$env:TAG_NAME-windows-x64.zip"
+          $zipPath = Join-Path "dist" $zipName
+          Compress-Archive -Path "app/build/windows/x64/runner/Release/*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii -NoNewline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/*
+
+  build-macos:
+    name: Package macOS DMG (ad-hoc signed)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Build macOS Release
+        working-directory: app
+        shell: bash
+        run: |
+          flutter pub get
+          flutter build macos --release
+      - name: Ad-hoc sign & create DMG
+        shell: bash
+        env:
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist dmg_stage
+          APP_BUNDLE="$(find app/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "No .app bundle found" >&2
+            exit 1
+          fi
+          codesign --force --deep --sign - "$APP_BUNDLE"
+          cp -R "$APP_BUNDLE" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          DMG_NAME="polyglot-${TAG_NAME}-macos.dmg"
+          hdiutil create -volname "Polyglot ${TAG_NAME}" -srcfolder dmg_stage -ov -format UDZO "dist/${DMG_NAME}"
+          (cd dist && shasum -a 256 "${DMG_NAME}" > "${DMG_NAME}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          IS_PRERELEASE=""
+          if [[ "$TAG_NAME" == *-* ]]; then
+            IS_PRERELEASE="--prerelease"
+          fi
+          NOTES_FILE="release_notes.md"
+          if [ -f CHANGELOG.md ]; then
+            cp CHANGELOG.md "$NOTES_FILE"
+          else
+            echo "Polyglot ${TAG_NAME}" > "$NOTES_FILE"
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-assets/* --clobber
+          else
+            gh release create "$TAG_NAME" release-assets/* \
+              --title "Polyglot ${TAG_NAME}" \
+              --notes-file "$NOTES_FILE" \
+              $IS_PRERELEASE
+          fi

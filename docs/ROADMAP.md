@@ -1,28 +1,28 @@
 # Polyglot Roadmap
 
 Personal, native desktop client for ACP (Agent Client Protocol) coding agents.
-**Order:** solid agent-agnostic core first (chat + agent writes), plugins later.
-UI decisions live in [UI_SPEC.md](UI_SPEC.md).
+**Order:** solid agent-agnostic core first (chat + agent writes), daily-driver polish & customization next (M4), peripherals & remote later (M5–M6).
+UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [plans/m4-roadmap-map.md](plans/m4-roadmap-map.md).
 
 ## Decisions
 | Topic | Decision |
 | :--- | :--- |
-| Scope | Personal use only. No public releases, notarization, or auto-update. |
+| Scope | Personal use only. Pre-releases and artifacts via GitHub Releases; no store notarization or auto-update. |
 | Platforms | Windows + macOS (tier 1). Linux scaffold kept, untested. |
-| Agents | agy (`agy acp`) → Gemini CLI → Codex (via ACP adapter). |
+| Agents | Built-in presets: **Antigravity (`agy acp`)** and **Codex (`@agentclientprotocol/codex-acp`)**, plus **Custom ACP** for any other ACP CLI (e.g. Gemini CLI). |
 | File writes | Agents write with their own tools; Polyglot shows tool calls, diffs, and permission prompts. Polyglot does not advertise ACP `fs/*` or `terminal/*` client capabilities. |
-| CI / builds | GitHub Actions on Windows + macOS. macOS DMG and Windows zip are produced by CI workflows as downloadable artifacts. |
-| Tracking | This file (checkboxes). No GitHub issues/projects for now. |
-| UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See UI_SPEC.md. |
-| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; pure-Dart `packages/acp`. |
-| Remote control | M1: experiment with agy's built-in remote-control on ACP sessions. M6: Polyglot-native remote for all agents. |
-| Plugins | Start at M5. Only the internal agent-state event bus is built early (M1). |
+| CI / builds | GitHub Actions on Windows + macOS (`ci.yml` for PRs/pushes; `release.yml` produces Windows `.zip` and ad-hoc-signed macOS `.dmg` artifacts on `v*` tags). |
+| Tracking | This file (checkboxes) + milestone plans under `docs/plans/`. |
+| UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See [UI_SPEC.md](UI_SPEC.md). |
+| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; pure-Dart `packages/acp`; WAL SQLite (`polyglot.db`). |
+| Remote control | M1 spike completed (`agy acp` does not live-sync remote-control). M6: Polyglot-native remote PWA for all agents. |
+| Plugins | Start at M5. Internal agent-state event bus is already built and wired. |
 
 ## Principles
 1. **Agent-agnostic:** standard ACP only; agent-specific `_meta` extras are optional.
 2. **Native & fast:** startup < 1 s, ~0% idle CPU, smooth long transcripts.
 3. **User in control:** every edit and command is visible and approvable.
-4. **Reviewable code:** small files, plain Dart, tests only for stable contracts ([ADR 0004](adr/0004-testing-policy.md)), one branch per feature.
+4. **Reviewable code:** small files, plain Dart, tests for stable contracts ([ADR 0004](adr/0004-testing-policy.md)), conventional commits.
 5. **Plugins are add-ons:** the core never depends on a plugin.
 
 ## M0: Foundations
@@ -36,17 +36,17 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 
 ## M1: Talk (v0.1)
 - [x] App shell: integrated title bar, collapsible sidebar/context-panel frames, light/dark + accent theme, motion baseline
-- [x] Empty state: prominent hero composer with `[workspace ▾]` dropdown (recent workspaces + folder picker)
+- [x] Empty state: prominent hero composer with `[workspace ▾]` dropdown (recent workspaces + folder picker + No folder)
 - [x] First-run / agent auto-detection slim bottom status strip (`agy` detection + sign-in status; expands only on error)
 - [x] Connect to the agent in a workspace (`initialize`, `session/new`); auth errors with fix hints
 - [x] Document-style transcript: streaming markdown, code highlighting + copy (`agent_message_chunk`)
 - [x] Collapsible "Thought for Ns" rows (`agent_thought_chunk`)
-- [ ] Composer: multiline, CJK IME QA *(IME composing guard implemented; manual live QA pending)*, [agent · model] + thinking effort (`thought_level`) chips (from `session/new` `configOptions`), Stop replaces Send (`session/cancel`)
+- [x] Composer: multiline, CJK IME composing guard, `[agent · model]` + thinking effort (`thought_level`) chips, Stop replaces Send (`session/cancel`) *(full CJK IME + font polish tracked in M4-E)*
 - [x] Basic ⌘K / Ctrl+K command palette + default shortcuts
 - [x] Log tab (agent stderr / protocol)
 - [x] Settings: agent executable path, default workspace, accent color
 - [x] Engineering: typed ACP layer in `packages/acp` with fixture tests from recorded agent traffic; **agent profiles** (`id, name, command, args, env`); **agent-state event bus**
-- [x] Spike: agy `remote-control` with ACP sessions — tested with `agy 1.5.25`: `agy acp` keeps its own remote-control toggle off (no `--remote-control` / `/remote-control`), while the separate `agy remote-control` daemon only shares saved conversations on disk (no live sync back into an open ACP process). Skipped Settings toggle; defer live remote control to M6.
+- [x] Spike: `agy remote-control` with ACP sessions (confirmed no live sync into open ACP processes; deferred live remote control to M6)
 
 **Done when:** a full day of real work with agy is comfortable.
 
@@ -62,37 +62,42 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md).
 
 **Done when:** an agent implements a small feature in a real repo and every change is reviewable in the UI.
 
-## M3: Polyglot (v0.3)
-- [ ] Agent profiles UI with presets: agy, Gemini CLI, Codex (ACP adapter); verify exact launch commands when implementing
-- [ ] Empty state: cache per-agent `configOptions` locally so Model, Reasoning Effort, and Mode can be selected alongside the Agent before sending the first prompt (without eagerly spawning an idle agent)
-- [ ] Agents card detects all three agents
-- [ ] Capability-aware UI (hide features an agent doesn't support)
-- [ ] Per-agent auth flows (ACP `authenticate`)
-- [ ] Sessions sidebar: grouped by workspace, pinned, live status dots; multiple parallel sessions
-- [ ] History: local transcript store + agent `session/list` / `load` / `resume` when supported
-- [ ] `/` slash-command picker (`available_commands_update`) and `@` file/folder picker (resource links / embedded context)
-- [ ] Attachments (drag/paste images) when supported
-- [ ] Per-agent smoke test script (connect → prompt → edit → permission)
+## M3: Polyglot (v0.3 — Pre-release `v0.3.0-pre.1`)
+- [x] Unified `AgentAdapter` + built-in presets (**Antigravity**, **Codex**) + **Custom ACP** profile dialog *(dropped Gemini CLI as a hardcoded default; any ACP CLI works via Custom ACP)*
+- [x] Empty state: locally cached per-agent `configOptions`, `commands`, and tier labels in SQLite so Model, Reasoning Effort, Speed, and Mode are selectable before first prompt (`0` idle agent processes)
+- [x] Agents detection card + symmetric Settings UI (`Appearance | Agents | Usage | Workspace`)
+- [x] Capability-aware UI (hide unsupported options; decoupled provider brand colors & status-safe accent presets)
+- [x] Per-agent auth flows: ACP `authenticate`, `logout`, `elicitation/create` (`url` device-code flow + native OS browser launch), and masked API key entry
+- [x] Sessions sidebar: grouped by workspace (plus folderless General threads), pinned, live status dots, multi-provider badges, multiple parallel sessions
+- [x] History & persistence: WAL-mode SQLite (`polyglot.db`), 3-tier cold restore (`session/resume` → `session/load` with replay dedup → `session/new` + structured handoff), plus **per-provider session affinity** with delta-only handoff on round-trip switches (`Antigravity ↔ Codex`)
+- [x] 1-click `Fork & Review` child session dialog with model selector and editable review brief
+- [x] `/` slash-command picker (`available_commands_update`, argument hints, first-class `/goal` composer pill + `Goal completed`/`Goal cancelled` badges, HTML comment stripping) and `@` workspace file/folder picker (Catppuccin SVGs + keyboard auto-scroll)
+- [x] Attachments strip (`+` attach files/folders/images with `+N more` overflow popover)
+- [x] Interactive `QuestionPromptCard` for Antigravity `ask_question`, ACP `elicitation/create` (`form`/`url`), and Codex `genui` multi-select prompts (`Other` inline input + `Decline` / `Cancel`)
+- [x] Usage & Quota tracking (`Settings → Usage` and `Context Panel → Usage`, 5-hour & weekly reset bars, SQLite 5-min freshness cache)
+- [x] Built-in loopback `PolyglotPlanMcpServer` for live Plan streaming in Codex and HTTP-MCP ACP agents
+- [x] Release CI workflow (`release.yml`): Windows `.zip` and ad-hoc-signed macOS `.dmg` (App Sandbox disabled) on `v*` tags
 
-**Done when:** the same task runs on agy, Gemini CLI, and Codex by switching profiles only.
+**Done when:** the same multi-turn task runs seamlessly across Antigravity, Codex, and Custom ACP servers with full review, approvals, quotas, and session continuity.
 
-## M4: Personal v1.0
-- [ ] Quick-prompt window (global hotkey; sends to the most recent session, streams inline, expand to main window)
-- [ ] Shortcut rebinding, full command palette, transcript search, export to markdown
-- [ ] English + 简体中文 UI; CJK font/IME QA
-- [ ] Performance budgets: startup < 1 s, idle CPU ≈ 0%, 10k-message transcript at 60 fps
-- [ ] Agent crash recovery/reconnect, local logs, "copy diagnostics"
-- [ ] CI workflow: macOS release build, ad-hoc signed, App Sandbox disabled, packaged as DMG artifact (clear quarantine with `xattr -dr com.apple.quarantine`)
-- [ ] CI workflow: Windows release build zipped as artifact
+## M4: Personal v1.0 (Modular & Customizable — see [plans/m4-roadmap-map.md](plans/m4-roadmap-map.md))
+- [ ] **M4-A Reliability, Crash Recovery & Diagnostics:** unexpected agent exit recovery via 3-tier resume/affinity, rolling local log files, redacted "Copy diagnostics", automated live per-agent smoke-test script
+- [ ] **M4-B Built-in File Previews & Interactive Links:** clickable `https://` & `file://` (`#L10-L20`) transcript links, image attachment thumbnails + lightbox, built-in side-pane/modal previewer for code (syntax + line numbers), Markdown, and images from links, attachments, and `Changes` tab
+- [ ] **M4-C Rich Slash Commands & Workflows:** grouped `/` picker (Built-in vs. Skills + fuzzy match), richer command UX/pills for `/plan`, `/schedule`, `/browser`, `/compact`, `/review`, `/status`, `/mcp`, `/skills`, and clear unsupported/execution feedback
+- [ ] **M4-D Search & Export:** SQLite FTS5 cross-session search, `Ctrl+F` in-thread search with match jump/highlight, and 1-click transcript export to Markdown (`.md`)
+- [ ] **M4-E Localization (`en` / `zh-Hans`) & CJK Polish:** ARB string extraction, Settings language toggle, explicit CJK font fallback & live IME QA
+- [ ] **M4-F Shortcut Rebinding & Palette Customization:** Settings keybinding editor with conflict detection, custom command/workspace quick actions, drag-and-drop / clipboard paste attachments polish
+- [ ] **M4-G Quick-Prompt Floating Window:** global hotkey (`Alt+Space` / `⌥Space`), compact floating composer streaming from the most recent session, 1-key expand to main window
+- [ ] **M4-H Performance Budgets:** cached Markdown ASTs, 10k-message transcript at 60 fps, verified startup < 1 s and ~0% idle CPU
 
-**Done when:** Polyglot is my daily driver on both Windows and macOS.
+**Done when:** Polyglot is my daily driver on both Windows and macOS with customizable workflows.
 
 ## M5: Peripherals (v1.x)
 - [ ] Independent deep-space atmosphere & custom icon layer (self-rendering, fail-open, isolated behind UI; customizable starfield/supernova backgrounds + swappable icon packs; static at idle to keep ~0% idle CPU)
 - [ ] Playful fail-open layer (toggleable character/motion garnish)
 - [ ] Plugin spec v1: data-only plugins (`manifest.json` + assets), versioned localhost event protocol
 - [ ] Godot pet runtime: transparent desktop pet reacting to agent state (sample Fox)
-- [ ] Preview plugins: images, markdown, glTF/3D
+- [ ] Preview plugins: extensible viewers & `glTF`/3D previews
 - [ ] Plugin manager UI (enable/disable, settings)
 - [ ] Later: scripted/sandboxed plugins
 
@@ -104,15 +109,15 @@ Polyglot-native remote control for **all** agents (can be scheduled before M5 if
 - [ ] Built on the session layer + command registry (no UI coupling)
 
 ## Out of scope
-Hosting models, being a full code editor, mobile/web builds, cloud sync, public distribution.
+Hosting models, being a full code editor, mobile/web builds, cloud sync, public store distribution.
 
 ## Risks
 | Risk | Mitigation |
 | :--- | :--- |
-| ACP spec changes | Pin protocol version, isolated ACP layer, per-agent smoke tests |
-| Agent quirks/extensions | Capability-aware UI; `_meta` optional |
-| Long transcripts slow | Virtualized list, incremental markdown, perf tests |
-| macOS GUI apps lack shell PATH | Auto-detect agent paths + settings override |
-| Native plugin packages need Windows Developer Mode | User enables it once (M0) |
+| ACP spec changes | Pin protocol version, isolated `packages/acp` layer, per-agent smoke tests |
+| Agent quirks/extensions | Capability-aware UI; `_meta` optional; clean adapter normalization |
+| Long transcripts slow | Virtualized list, incremental/cached Markdown (M4-H), perf benchmarks |
+| macOS GUI apps lack shell PATH | Auto-detect agent paths + settings override + App Sandbox disabled |
+| Native plugin packages need Windows Developer Mode | Enabled once (M0) |
 | Remote control exposure | Private network only, pairing code, no public endpoints |
-| Flaky network (CN) | Mirrors, clear error messages |
+| Flaky network (CN) | Mirrors, clear error messages, device-code OAuth fallback |

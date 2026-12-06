@@ -1,17 +1,32 @@
-# polyglot
+# Polyglot Desktop App (`app/`)
 
-Native desktop client for ACP coding agents
+Flutter desktop host for Polyglot (Windows + macOS tier 1; Linux scaffolded).
 
-## Getting Started
+## Common Commands
 
-This project is a starting point for a Flutter application.
+```powershell
+# Dependencies & static checks
+flutter pub get
+flutter analyze
+flutter test
 
-A few resources to get you started if this is your first Flutter project:
+# Run locally
+flutter run -d windows
+flutter run -d macos
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+# Release builds
+flutter build windows --release
+flutter build macos --release
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 2x DPI Visual QA Captures
+
+The widget QA suite (`test/ui/m3_workbench_qa_test.dart`) can render 2x DPI PNG snapshots on demand without touching the repository tree:
+
+```powershell
+$env:POLYGLOT_CAPTURE_M3_QA='1'
+$env:POLYGLOT_QA_OUT_DIR='C:\temp\polyglot_qa'
+flutter test test/ui/m3_workbench_qa_test.dart
+```
+
+For architecture boundaries and design tokens, see [../docs/architecture.md](../docs/architecture.md) and [../docs/UI_SPEC.md](../docs/UI_SPEC.md).

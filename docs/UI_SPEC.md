@@ -1,108 +1,106 @@
-# Polyglot UI Spec (v1)
+# Polyglot UI Spec (v1.1 — Synced for `v0.3.0-pre.1`)
 
-Decided in a design interview on 2026-12-05. This is the source of truth for UI work; change it via a commit when decisions change.
+Established on 2026-12-05 and updated through M3 (`v0.3.0-pre.1`). Source of truth for UI craft; update via commit when visual or interaction decisions evolve.
 
 ## Design philosophy: progressive exposure
 | Layer | Reference | Rule |
 | :--- | :--- | :--- |
-| **First sight** | Linear / Raycast | Calm, minimal, polished. Everything reachable within **one click** or the command palette. |
+| **First sight** | Linear / Raycast | Calm, minimal, border-diet tonal surfaces. Everything reachable within **one click** or the command palette. |
 | **Depth & interaction** | Zed agent panel | Dense details on demand, keyboard-first, nothing hidden from power use. |
-| **Garnish** | Playful / expressive | Separate, **fail-open** layer (toggleable, never blocks input, never the only place information appears). Designed later (M5). |
+| **Garnish** | Playful / expressive | Separate, **fail-open** layer (toggleable, never blocks input, never the only place information appears). Built in M5. |
 
 ## Window layout
+```text
+┌────────────────────────────────────────────────────────────────────┐
+│ ● ● ●  [≡]  Session title          [plan 3/7] [Fork] [⌘K] [◧]     │  ← integrated title bar
+├────────────┬──────────────────────────────────┬────────────────────┤
+│ Sessions   │                                  │ Review │ Plan      │
+│ (by ws /   │     Transcript (document)        │ Changes│ Usage     │
+│  General)  │                                  │ Log (collapsed by  │
+│            │                                  │  default)          │
+│            ├──────────────────────────────────┤                    │
+│            │ [ApprovalBar or QuestionCard]    │                    │
+│            │ ┌──────────────────────────────┐ │                    │
+│            │ │ [Goal mode pill] [Attach]    │ │                    │
+│            │ │ Composer                     │ │                    │
+│            │ │ [+] [Provider Model ⌄] [◐]   │ │                    │
+│            │ └──────────────────────────────┘ │                    │
+└────────────┴──────────────────────────────────┴────────────────────┘
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ ● ● ●  [≡]  Session title            [plan 3/7]   [⌘K]  [◧] │  ← integrated title bar
-├────────────┬────────────────────────────────┬────────────────┤
-│ Sessions   │                                │ Review │ Plan  │
-│ (collapsed │     Transcript (document)      │ Changes│ Log   │
-│ by default)│                                │ (collapsed by  │
-│            │                                │  default)      │
-│            ├────────────────────────────────┤                │
-│            │ [approval bar, when needed]    │                │
-│            │ ┌────────────────────────────┐ │                │
-│            │ │ Composer                   │ │                │
-│            │ └────────────────────────────┘ │                │
-│            │ [agent · model] [mode] [ws]    │                │
-└────────────┴────────────────────────────────┴────────────────┘
-```
-- **Center:** focused chat column. Sidebar (left) and context panel (right) are collapsed by default, each one click / one shortcut away.
-- **Quick-prompt window** (M4): global hotkey (e.g. Alt+Space / ⌥Space) opens a small floating window. It sends to the **most recent session** and streams the answer inline; ↵/⌘↵ "Expand" opens it in the main window.
+- **Center:** focused chat column (`maxWidth: 740`). Sidebar (left) and Right Context Panel are collapsible, each one click / one shortcut away.
+- **Quick-prompt window** (M4-G): global hotkey (`Alt+Space` / `⌥Space`) opens a small floating window streaming from the most recent session with 1-key expand into the main window.
 
 ## Components
 ### Title bar
-- Custom integrated title bar: content reaches the top edge, with native traffic lights (macOS) / caption buttons (Windows).
-- Contains: sidebar toggle, session title, plan progress pill (e.g. `3/7`, opens the Plan tab), palette button, context-panel toggle.
+- Custom integrated title bar with native caption buttons (Windows) / traffic lights (macOS).
+- Contains: sidebar toggle, session title + provider icon(s), plan progress pill (e.g. `3/7`, opens Plan tab), `Fork & Review` button, palette button (`⌘K`/`Ctrl+K`), context-panel toggle.
 
 ### Transcript (document style)
-- No bubbles. User prompts are subtle cards; agent output is full-width prose (markdown, code blocks with copy).
-- Agent work collapses into **one-line summary rows** that expand inline: `Thought for 4s`, `Edited 3 files, ran 2 commands`.
-- Expanded rows are dense (Zed-like): tool kind, status, output, compact diffs.
+- No chat bubbles. User prompts are subtle tinted cards with a vertical accent rail; `/goal` prompts show a crisp **`GOAL`** badge above clean task text.
+- Agent output is full-width Markdown prose (`Newsreader` headings, `Inter` prose, `JetBrains Mono` code blocks with copy). HTML comments (`<!-- ... -->`) are stripped outside code blocks; `/goal` completion renders a quiet **`Goal completed`** / **`Goal cancelled`** status pill.
+- Multi-model/multi-provider threads show quiet provider headers whenever the responding provider/model changes, plus clean `Switched provider` handoff dividers.
+- Agent work collapses into **one-line summary rows** (`Thought for Ns`, tool calls) that expand inline into dense Zed-style details (status, terminal ANSI output, compact diffs).
 
-### Approval bar (permission prompts)
-- Docked directly **above the composer**.
-- Shows the command or a compact diff, plus the agent's options as buttons with shortcuts (⌘↵ / Ctrl+↵ allow, Esc reject).
-- "View full diff" opens the **Review** tab in the context panel.
-- OS notification when the window is unfocused.
+### Approval bar & Question Prompt Card
+- Both dock directly **above the composer** using border-diet elevated surfaces with a quiet 2px top accent signal edge.
+- **ApprovalBar (`session/request_permission`):** compact command or diff preview, agent options with keyboard shortcuts (`Enter`/`Ctrl+Enter` allow, `Esc` reject), `"View full diff"` jump to Review tab, OS notification when unfocused.
+- **QuestionPromptCard (`ask_question`, ACP `elicitation/create` `form`/`url`, Codex `genui` multi-select):** single-select radios, multi-select checkboxes, multi-step chip navigation, single-layer inline **`Other — type your own answer…`** input (no double-boxed frames), explicit **`Decline`** button vs. top-right `×` / `Esc` (`Cancel`), and browser launch UI for URL elicitations.
 
 ### Composer
-- Multiline (Enter sends, Shift+Enter adds a newline), good CJK IME behavior.
-- One quiet chip row underneath: **[agent · model] [mode] [workspace]**; each chip opens a small picker.
-- `/` opens the agent's slash commands, `@` mentions files/folders; drag/paste attachments.
-- **Stop replaces Send** while the agent is working.
+- Multiline (`Enter` sends, `Shift+Enter` newline, safe CJK IME composing guard); **Stop replaces Send** while busy.
+- Uniform `28px` attachment strip above input with automatic `+N more ⌄` overflow popover; borderless `+` attach trigger.
+- Active **`Goal mode`** tonal pill when `/goal` is selected or typed (prevents accidental bare `/goal` sends; exits cleanly on `×`, `Esc`, or `Backspace` when empty).
+- Unified quiet control row underneath: **`[+]` `[ProviderIcon Model ⌄]` `·` `[Lunar Effort ⌄]` `·` `[Mode ⌄]`** plus clickable context-usage ring meter (opens `Usage` tab).
+- Auto-scrolling `/` slash-command picker (with `<task>` parameter hints and key-repeat `↑`/`↓`) and `@` workspace file/folder picker (MIT Catppuccin SVGs).
 
-### Sessions sidebar (collapsed by default)
-- Grouped by **workspace** (project folder); pinned sessions on top.
-- Row: title, agent icon, live status dot (running / needs approval / done / error).
+### Sessions sidebar
+- Grouped by **workspace** (project folder) plus folderless **General** threads; pinned sessions on top.
+- Row: title, fixed-brand provider icon(s), live status dot (running / needs attention / done / error).
 
-### Context panel (collapsed by default)
-- Tabs: **Review** (diffs) | **Plan** | **Changes** (files touched) | **Log** (agent stderr / protocol).
-- **Never opens by itself**; only on click, shortcut, the plan pill, or "view full diff".
+### Right Context Panel & Settings
+- **Right Context Panel tabs:** **Review** (diffs) | **Plan** | **Changes** (files touched) | **Usage** (5h/weekly quota bars) | **Log** (agent stderr / protocol, hidden from default prominence unless diagnostics enabled). Never opens on its own.
+- **Settings dialog tabs:** **Appearance** | **Agents** | **Usage** | **Workspace** (including per-provider Account sign-in/switch/sign-out & executable override).
 
 ### Empty state & first run
-- Prominent centered **hero composer** (tall, elevated focal point) with a single `[workspace ▾]` chip whose dropdown holds the 3 most recent workspaces + "Open folder…" (no verbose project list cluttering the canvas).
-- First-run / agent auto-detection lives in a **slim quiet bottom status strip** (subordinate to the composer) showing installed agent + sign-in status (`agy` in M1; all three in M3). It stays one line when healthy and expands into an actionable callout with fix hints only when sign-in or installation is needed. No multi-step wizard.
+- Prominent centered **hero composer** with `[workspace ▾]` dropdown (recent workspaces, `Open folder…`, and `No folder` with `folder_off` icon).
+- Slim quiet bottom status strip showing detected providers & auth state; expands into an actionable callout only when sign-in or installation is needed.
 
-## Keyboard (all rebindable in M4)
+## Keyboard (rebindable in M4-F)
 | Action | macOS | Windows |
 | :--- | :--- | :--- |
-| Command palette (actions, sessions, workspaces) | ⌘K | Ctrl+K |
+| Command palette | ⌘K | Ctrl+K |
 | New session | ⌘N | Ctrl+N |
 | Toggle sidebar | ⌘B | Ctrl+B |
 | Toggle context panel | ⌘J | Ctrl+J |
+| Context panel tabs (Review / Plan / Changes / Usage) | ⌘1–⌘4 | Ctrl+1–Ctrl+4 |
 | Stop agent | ⌘. | Ctrl+. |
 | Focus composer | ⌘L | Ctrl+L |
-| Approve once / Allow in workspace / Reject | ↵ / ⌘↵ / Esc | Enter / Ctrl+↵ / Esc |
+| Approve once / Allow / Reject | ↵ / ⌘↵ / Esc | Enter / Ctrl+↵ / Esc |
 
 ## Visual style (Aerospace / Flight Manual)
-- Follows the system light/dark setting; **both themes designed equally**.
-- Grounded in NASA Graphics Standards (PMS 185 vermilion, Warm Gray 1C), spacecraft Kapton gold foil, JWST deep-field thermal palettes, and Roscosmos/Soyuz anti-fatigue cockpit turquoise:
-  - **Dark (*"Deep Field"*):** `#0B0D14` void canvas, `#111520` hull, `#171C2A` flight deck, `#F3EFE6` starlight ivory text, `#F05A28` NASA vermilion accent, `#D9A45B` Kapton gold secondary, `#3B9E8C` Soyuz turquoise status, `#ED3B52` Roscosmos red danger.
-  - **Light (*"Flight Manual"*):** `#F8F5EE` Apollo checklist paper, `#EFECE3` stock, `#FFFDF9` vellum deck, `#181B22` carbon ink text, `#DF4619` NASA PMS 185 accent, `#B58030` Kapton ochre, `#2A6F68` Soyuz turquoise, `#D91E3C` Roscosmos red.
-- **User-selectable aerospace accent presets:** Supernova (NASA 185, default), Kapton Gold, NASA Orbit (Pantone 286), Soyuz Teal, Roscosmos Red.
-- **Fonts:** `Newsreader` (editorial serif for empty-state greeting, markdown headings, settings title) + `Inter` (UI sans) + `JetBrains Mono` (code & telemetry), all SIL OFL 1.1; explicit CJK system fallback.
-- Generous whitespace on first view; compact density inside expanded details.
-- Reference Figma draft: `https://www.figma.com/design/5rMMUrca0jIubdhIAQBF2Z`
-
-### Deep-space atmosphere & icon customization layer (post-M1, deferred to M5)
-- **Out of scope for M1 PoC** (M1 ships only a lightweight static subtle glow/arc on the empty state and clean semantic icon tokens in `ui/design/`).
-- **Target architecture (M5):** an **independent, self-rendering, fail-open layer** (behind the main UI via isolated `RepaintBoundary` + `IgnorePointer`) supporting customizable deep-space backgrounds (starfields, supernova/nebula shaders, orbital visuals) and swappable custom icon packs/emblems.
-- **Hard constraints:** never blocks main UI input or layout frames; toggleable off with zero overhead; pauses/freezes when idle or unfocused to preserve the `~0% idle CPU` budget; automatically dims/recedes behind active transcripts to protect reading contrast; honors OS reduce-motion.
+- Follows the system light/dark setting (or explicit override in Settings); **both themes designed equally**.
+- Grounded in NASA Graphics Standards and spacecraft flight manuals:
+  - **Dark (*"Deep Field"*):** `#0B0D14` void canvas, `#111520` hull, `#171C2A` flight deck, `#F3EFE6` starlight ivory text, semantic `#3B9E8C` ok turquoise, `#ED3B52` danger red.
+  - **Light (*"Flight Manual"*):** `#F8F5EE` Apollo checklist paper, `#EFECE3` stock, `#FFFDF9` vellum deck, `#181B22` carbon ink text, semantic `#2A6F68` ok turquoise, `#D91E3C` danger red.
+- **User-selectable accent presets (status-safe — no pure red or pure green):**
+  1. **Supernova** *(default)* — NASA PMS 185 International Orange (`#F06428` / `#D94E18`)
+  2. **Kapton Gold** — Spacecraft MLI thermal foil ochre (`#D9A45B` / `#B57E28`)
+  3. **NASA Orbit** — NASA Pantone 286 Orbital Cobalt (`#4B8BF5` / `#1B56C4`)
+  4. **Ion Cyan** — Hall-effect thruster plasma cyan (`#38BDF8` / `#0277BD`)
+  5. **Nebula Violet** — Deep-space ultraviolet telemetry (`#9B7BFF` / `#6B46E5`)
+- **Provider icons:** Rendered with fixed brand colors (`branded: true`) so switching theme accents never recolors Antigravity or Codex marks.
+- **Fonts:** `Newsreader` (editorial serif) + `Inter` (UI sans) + `JetBrains Mono` (code & telemetry), all SIL OFL 1.1, with CJK system fallback.
 
 ## Motion
-- Subtle baseline: 120–200 ms ease-out for panels/expansions, gentle fade-in of streamed text, animated status dots.
-- Honors the OS "reduce motion" setting.
-- Playful/character motion belongs to the later fail-open layer.
+- 120–200 ms ease-out transitions, subtle entrance glides, pulsing status dots; honors OS reduce-motion.
+- Independent deep-space atmosphere & custom icon layer remains deferred to **M5** (fail-open, `~0%` idle CPU).
 
 ## Milestone mapping
 | Milestone | UI delivered |
 | :--- | :--- |
-| **M1** | App shell (integrated title bar, collapsible sidebar/panel frames), hero empty state (on-demand workspace dropdown) + slim bottom Agents status strip (`agy` only), document transcript with thinking rows, composer with `[agent · model]` chip + Stop, basic ⌘K palette, aerospace light/dark + accent presets, Log tab |
+| **M1** | App shell, hero empty state, document transcript with thinking rows, composer + Stop, ⌘K palette, aerospace themes, Log tab |
 | **M2** | Tool summary rows, approval bar, Review / Plan / Changes tabs, plan pill, mode chip, OS notifications |
-| **M3** | Sidebar grouped by workspace with status dots, `@` and `/` pickers, attachments, multi-agent chip |
-| **M4** | Quick-prompt window (global hotkey), shortcut rebinding, polish |
-| **M5** | Independent deep-space atmosphere & custom icon pack layer (fail-open, self-rendering), playful garnish, pets/previews |
-
-## Technical notes
-- Integrated title bar, notifications and the global hotkey need **native Flutter plugin packages** (candidates: `window_manager`, a local-notifications package, `hotkey_manager`; choose and verify during each milestone's plan).
-- On Windows, native plugins require **Developer Mode** (Settings → System → For developers), which the user will enable once.
+| **M3 (`v0.3.0-pre.1`)** | Multi-provider sidebar & relay, unified model/effort/mode/speed controls, Usage tabs, auth & device-code sheets, QuestionPromptCard, `/goal` mode pill, `@` & `/` auto-scrolling popovers, attachments strip, `Fork & Review` |
+| **M4** | Built-in file previews & clickable links, rich slash commands, search & `.md` export, `en`/`zh-Hans` localization, shortcut rebinding, Quick-Prompt window, crash recovery & 10k-msg perf |
+| **M5** | Independent deep-space atmosphere & icon pack layer, playful garnish, Godot pets, extensible preview plugins (`glTF`/3D) |
+| **M6** | Phone-friendly private-network remote PWA companion |

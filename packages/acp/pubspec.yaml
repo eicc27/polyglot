@@ -1,6 +1,6 @@
 name: acp
 description: Pure-Dart Agent Client Protocol (ACP) JSON-RPC transport and typed messages.
-version: 0.1.0
+version: 0.3.0
 publish_to: none
 
 environment:
