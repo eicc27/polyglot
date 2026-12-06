@@ -236,13 +236,18 @@ abstract class AgentAdapter {
     String? executableOverride,
   }) async => false;
 
+  /// Normalizes live `configOptions` returned by `session/new`,
+  /// `session/set_config_option`, or `config_option_update` (no-op by default).
+  List<ConfigOption> normalizeConfigOptions(List<ConfigOption> options) =>
+      options;
+
   /// Extracts normalized [ConfigOption]s from live `initialize` / `session/new`
   /// payloads (preferring explicit `configOptions`, with provider-specific
   /// normalization when an agent reports `models`, `modes`, or `_meta`).
   List<ConfigOption> extractConfigOptions({
     InitializeResult? initResult,
     SessionNewResult? sessionResult,
-  }) => sessionResult?.configOptions ?? const [];
+  }) => normalizeConfigOptions(sessionResult?.configOptions ?? const []);
 
   /// Extracts advertised slash commands from live `initialize` / `session/new`
   /// metadata when an agent reports them ahead of `available_commands_update`.
@@ -463,13 +468,13 @@ final class CodexAgentAdapter extends AgentAdapter {
     final trimmedDir = workingDirectory?.trim();
     if (trimmedDir != null &&
         trimmedDir.isNotEmpty &&
-        await Directory(trimmedDir).exists()) {
+        Directory(trimmedDir).existsSync()) {
       effectiveDir = trimmedDir;
     } else {
       final scratch = AppPaths.resolve(
         environment: environment,
       ).scratchWorkspaceDirPath;
-      await Directory(scratch).create(recursive: true);
+      Directory(scratch).createSync(recursive: true);
       effectiveDir = scratch;
     }
 
@@ -754,6 +759,77 @@ final class GrokAgentAdapter extends AgentAdapter {
   Duration get connectTimeout => const Duration(seconds: 30);
 
   @override
+  bool get supportsSubscriptionQuota => true;
+
+  @override
+  Future<AgentQuotaSnapshot?> fetchUsageQuota(
+    ProcessRunner runner, {
+    String? executableOverride,
+    String? workingDirectory,
+    String? tierLabel,
+    LogBuffer? logBuffer,
+  }) async {
+    String effectiveDir;
+    final trimmedDir = workingDirectory?.trim();
+    if (trimmedDir != null &&
+        trimmedDir.isNotEmpty &&
+        Directory(trimmedDir).existsSync()) {
+      effectiveDir = trimmedDir;
+    } else {
+      final scratch = AppPaths.resolve(
+        environment: environment,
+      ).scratchWorkspaceDirPath;
+      Directory(scratch).createSync(recursive: true);
+      effectiveDir = scratch;
+    }
+
+    AgentConnection? conn;
+    try {
+      conn = await connect(
+        runner,
+        workingDirectory: effectiveDir,
+        executableOverride: executableOverride,
+        logBuffer: logBuffer,
+      );
+
+      final billing = await conn.client
+          .sendExtensionRequest('_x.ai/billing')
+          .timeout(const Duration(seconds: 15));
+
+      String? email;
+      try {
+        final authInfo = await conn.client
+            .sendExtensionRequest('_x.ai/auth/info')
+            .timeout(const Duration(seconds: 6));
+        final rawEmail = authInfo['email'];
+        if (rawEmail is String && rawEmail.trim().isNotEmpty) {
+          email = rawEmail.trim();
+        }
+      } catch (_) {
+        // Optional metadata; billing snapshot still succeeds without email.
+      }
+
+      final parsed = AgentQuotaSnapshot.parseGrokBillingJson(
+        billing,
+        agentId: id,
+        accountEmail: email,
+        fallbackTierLabel: tierLabel,
+      );
+      if (parsed != null) return parsed;
+      throw StateError(
+        'Quota limits are unavailable for this Grok account (e.g., API key billing).',
+      );
+    } on AcpRpcException catch (error) {
+      if (error.isAuthRequired) {
+        throw StateError('Sign in to Grok to view subscription limits.');
+      }
+      rethrow;
+    } finally {
+      await conn?.disconnect();
+    }
+  }
+
+  @override
   Future<bool> logoutViaCli(
     ProcessRunner runner, {
     String? executableOverride,
@@ -917,7 +993,7 @@ final class GrokAgentAdapter extends AgentAdapter {
       final tier = _extractTierFromEntry(entry);
       return _GrokLocalAuthInfo(
         status: AgentAuthStatus.signedIn,
-        tierLabel: tier ?? 'Grok',
+        tierLabel: tier,
         detail: 'Signed in via ~/.grok',
       );
     }
@@ -970,12 +1046,16 @@ final class GrokAgentAdapter extends AgentAdapter {
   }
 
   @override
+  List<ConfigOption> normalizeConfigOptions(List<ConfigOption> options) =>
+      _normalizeThoughtOrder(options);
+
+  @override
   List<ConfigOption> extractConfigOptions({
     InitializeResult? initResult,
     SessionNewResult? sessionResult,
   }) {
     if (sessionResult != null && sessionResult.configOptions.isNotEmpty) {
-      return _normalizeThoughtOrder(sessionResult.configOptions);
+      return normalizeConfigOptions(sessionResult.configOptions);
     }
 
     final result = <ConfigOption>[];

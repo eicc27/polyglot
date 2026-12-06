@@ -530,5 +530,108 @@ void main() {
         expect(init.authMethods.single.id, equals('grok.com'));
       },
     );
+
+    test(
+      'bridges Grok _x.ai/ask_user_question onto elicitation handler and replies with accepted/cancelled outcome',
+      () async {
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        var replyAction = ElicitationAction.accept;
+
+        final client = AcpClient(
+          peer: JsonRpcPeer(
+            incomingLines: incoming.stream,
+            writeLine: (line) =>
+                outgoing.add(jsonDecode(line) as Map<String, Object?>),
+          ),
+          onElicitationRequest: (req) async {
+            expect(req.isFormMode, isTrue);
+            final props = req.requestedSchema?['properties'] as Map<Object?, Object?>;
+            expect(props.keys, containsAll(['Favorite color?', 'Favorite fruits?']));
+            if (replyAction != ElicitationAction.accept) {
+              return const ElicitationResponse.cancel();
+            }
+            return const ElicitationResponse.accept(<String, Object?>{
+              'Favorite color?': 'Red (Recommended)',
+              'Favorite fruits?': ['Apple', 'Banana'],
+            });
+          },
+        );
+
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 7,
+            'method': '_x.ai/ask_user_question',
+            'params': <String, Object?>{
+              'sessionId': 'grok-sess-1',
+              'toolCallId': 'call-q-1',
+              'questions': <Object?>[
+                <String, Object?>{
+                  'question': 'Favorite color?',
+                  'options': <Object?>[
+                    <String, Object?>{
+                      'label': 'Red (Recommended)',
+                      'description': 'Warm primary',
+                    },
+                    <String, Object?>{'label': 'Blue'},
+                  ],
+                  'multiSelect': false,
+                },
+                <String, Object?>{
+                  'question': 'Favorite fruits?',
+                  'options': <Object?>[
+                    <String, Object?>{'label': 'Apple'},
+                    <String, Object?>{'label': 'Banana'},
+                  ],
+                  'multiSelect': true,
+                },
+              ],
+            },
+          }),
+        );
+
+        await Future<void>.delayed(Duration.zero);
+        expect(outgoing, hasLength(1));
+        expect(outgoing.single['id'], equals(7));
+        expect(
+          outgoing.single['result'],
+          equals(<String, Object?>{
+            'outcome': 'accepted',
+            'answers': <String, Object?>{
+              'Favorite color?': 'Red (Recommended)',
+              'Favorite fruits?': 'Apple, Banana',
+            },
+          }),
+        );
+
+        // Cancelled flow returns {outcome: "cancelled"}
+        replyAction = ElicitationAction.cancel;
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 8,
+            'method': '_x.ai/ask_user_question',
+            'params': <String, Object?>{
+              'sessionId': 'grok-sess-1',
+              'toolCallId': 'call-q-2',
+              'questions': <Object?>[
+                <String, Object?>{'question': 'Favorite color?'},
+                <String, Object?>{'question': 'Favorite fruits?'},
+              ],
+            },
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(outgoing, hasLength(2));
+        expect(
+          outgoing.last['result'],
+          equals(<String, Object?>{'outcome': 'cancelled'}),
+        );
+
+        await client.close();
+        await incoming.close();
+      },
+    );
   });
 }

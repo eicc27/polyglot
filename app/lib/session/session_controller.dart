@@ -321,8 +321,7 @@ final class SessionController extends ChangeNotifier {
         initResult: conn.initializeResult,
         sessionResult: created,
       );
-      final effectiveCreated =
-          created.configOptions.isEmpty && extractedConfig.isNotEmpty
+      final effectiveCreated = extractedConfig.isNotEmpty
           ? SessionNewResult(
               sessionId: created.sessionId,
               models: created.models,
@@ -480,9 +479,17 @@ final class SessionController extends ChangeNotifier {
       return;
     }
 
+    final effectiveUpdate = update is ConfigOptionUpdate
+        ? ConfigOptionUpdate(
+            configOptions: AgentAdapterFactory.forProfile(
+              _profile,
+            ).normalizeConfigOptions(update.configOptions),
+          )
+        : update;
+
     final reduced = SessionReducer.reduceUpdate(
       _state,
-      update,
+      effectiveUpdate,
       now: _clock(),
       nextEntryId: _nextEntryId,
     );
@@ -745,7 +752,10 @@ final class SessionController extends ChangeNotifier {
       );
       if (_disposed) return true;
       if (result.configOptions.isNotEmpty) {
-        var nextState = _state.copyWith(configOptions: result.configOptions);
+        final normalizedOptions = AgentAdapterFactory.forProfile(
+          _profile,
+        ).normalizeConfigOptions(result.configOptions);
+        var nextState = _state.copyWith(configOptions: normalizedOptions);
         final modeOpt = nextState.modeConfigOption;
         if (modeOpt != null && nextState.modes != null) {
           nextState = nextState.copyWith(
@@ -761,7 +771,7 @@ final class SessionController extends ChangeNotifier {
         _updateState(nextState);
         onLiveCapabilities?.call(
           agentId: _profile.id,
-          configOptions: result.configOptions,
+          configOptions: normalizedOptions,
         );
       } else {
         _applyLocalConfigChoice(configId, value);

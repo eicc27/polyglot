@@ -110,7 +110,7 @@ final class AgentRegistry extends ChangeNotifier {
     }
     if (snapshot.tierLabel != null) {
       final existing = _capabilities[snapshot.agentId];
-      if (existing != null && existing.tierLabel == null) {
+      if (existing != null && existing.tierLabel != snapshot.tierLabel) {
         final updated = existing.copyWith(
           tierLabel: snapshot.tierLabel,
           updatedAt: DateTime.now(),
@@ -579,13 +579,19 @@ final class AgentRegistry extends ChangeNotifier {
             name: 'Model',
             category: 'model',
             type: 'select',
-            currentValue: 'grok-4.6',
+            currentValue: 'grok-4.7',
             options: [
               ConfigOptionChoice(
-                value: 'grok-4.6',
-                name: 'Grok 4.6',
-                description: "SpaceXSI's latest frontier model",
+                value: 'grok-4.7',
+                name: 'Grok 4.7',
+                description: "SpaceXAI's latest frontier model",
               ),
+              ConfigOptionChoice(
+                value: 'grok-4.7-build-fast',
+                name: 'Grok 4.7 Fast',
+                description: 'Fast variant. 2x the price.',
+              ),
+              ConfigOptionChoice(value: 'grok-4.6', name: 'Grok 4.6'),
               ConfigOptionChoice(value: 'grok-4.5', name: 'Grok 4.5'),
             ],
           ),
@@ -985,6 +991,11 @@ final class AgentRegistry extends ChangeNotifier {
       unawaited(conn?.disconnect());
     });
     final isGrok = adapter.providerKind == AgentProviderKind.grok;
+    final isGrokOauth =
+        isGrok &&
+        (methodId == GrokAgentAdapter.browserAuthMethodId ||
+            (methodId == GrokAgentAdapter.acpAuthMethodId &&
+                meta?['use_oauth'] == true));
     final grokStderrParser = isGrok ? GrokAuthStderrParser() : null;
     var openedBrowserUrl = '';
 
@@ -1002,7 +1013,10 @@ final class AgentRegistry extends ChangeNotifier {
                 final prompt = grokStderrParser.feedLine(line);
                 if (prompt == null) return;
                 onUrlPrompt?.call(prompt.toElicitationRequest());
-                if (openedBrowserUrl != prompt.url) {
+                // In OIDC browser mode (`use_oauth: true`), `grok` itself
+                // opens the default browser; only auto-launch for headless
+                // device-code mode so we never open duplicate browser tabs.
+                if (!isGrokOauth && openedBrowserUrl != prompt.url) {
                   openedBrowserUrl = prompt.url;
                   unawaited(PlatformBrowser.openUrl(prompt.url));
                 }
@@ -1036,15 +1050,11 @@ final class AgentRegistry extends ChangeNotifier {
       var wireMethodId = methodId;
       Map<String, Object?>? wireMeta = meta;
       if (isGrok) {
-        final useOauth =
-            methodId == GrokAgentAdapter.browserAuthMethodId ||
-            (methodId == GrokAgentAdapter.acpAuthMethodId &&
-                meta?['use_oauth'] == true);
         wireMethodId = GrokAgentAdapter.acpAuthMethodId;
         wireMeta = <String, Object?>{
           ...?meta,
           'headless': true,
-          if (useOauth) 'use_oauth': true,
+          if (isGrokOauth) 'use_oauth': true,
           if (logoutFirst) 'reauth': true,
         };
       }
