@@ -30,6 +30,7 @@ import 'package:polyglot/ui/features/review/fork_review_dialog.dart';
 import 'package:polyglot/ui/features/settings/agent_auth_dialog.dart';
 import 'package:polyglot/ui/features/settings/custom_agent_dialog.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
+import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/app_shell.dart';
 import 'package:polyglot/ui/shell/context_panel.dart';
 
@@ -1134,6 +1135,111 @@ void main() {
           tester,
           freeKey,
           '13_light_freetext_question.png',
+        );
+      },
+    );
+
+    testWidgets(
+      '14 Light Goal Mode Composer & Completed Goal Transcript (no raw HTML comments)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 1080);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.reset);
+
+        final now = DateTime.now();
+        db.saveSession(
+          SessionSnapshot(
+            id: 'qa-goal-1',
+            agentProfileId: 'agy',
+            workspacePath: '',
+            title: 'Autonomous Goal Test',
+            status: SessionStatus.idle,
+            activityState: AgentActivityState.done,
+            createdAt: now.subtract(const Duration(minutes: 3)),
+            updatedAt: now.subtract(const Duration(minutes: 1)),
+            configOptions: registry.capabilitiesFor('agy')!.configOptions,
+            availableCommands: const [
+              AvailableCommand(
+                name: 'goal',
+                description:
+                    'Run until the specified goal is completely finished.',
+                inputHint: '<task>',
+              ),
+              AvailableCommand(
+                name: 'compact',
+                description: 'Compact the conversation now.',
+              ),
+            ],
+            entries: [
+              UserPromptEntry(
+                id: 'u-goal-1',
+                timestamp: now.subtract(const Duration(minutes: 2)),
+                text:
+                    '/goal Fix all failing unit tests and verify Windows release build',
+              ),
+              AssistantMessageEntry(
+                id: 'a-goal-1',
+                timestamp: now.subtract(const Duration(minutes: 1)),
+                text:
+                    'All 54 unit tests pass and the Windows Release build succeeded with 0 analyzer issues.\n\n<!-- GOAL_COMPLETE -->',
+                isStreaming: false,
+                agentId: 'agy',
+                modelId: 'gemini-4-neon',
+                modelLabel: 'Gemini 4 Neon',
+              ),
+            ],
+          ),
+        );
+        sessionManager.restoreFromDatabase();
+        final goalSession = sessionManager.sessions.first;
+        final composerController = TextEditingController();
+        final composerFocus = FocusNode();
+        addTearDown(() {
+          composerController.dispose();
+          composerFocus.dispose();
+        });
+
+        final key = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: key,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: TranscriptView(
+                  controller: goalSession,
+                  composerController: composerController,
+                  composerFocusNode: composerFocus,
+                  recentWorkspaces: const [],
+                  onOpenLog: () {},
+                  onOpenDiffInReview: (_) {},
+                  onRetryConnect: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter Goal mode via `/goal ` so the screenshot shows BOTH the
+        // transcript GOAL card + Goal completed badge AND the active Goal mode pill.
+        await tester.tap(find.byType(TextField));
+        await tester.enterText(find.byType(TextField), '/goal ');
+        await tester.pumpAndSettle();
+
+        expect(find.text('GOAL'), findsOneWidget);
+        expect(find.text('Goal completed'), findsOneWidget);
+        expect(find.text('Goal mode'), findsOneWidget);
+        expect(find.textContaining('GOAL_COMPLETE'), findsNothing);
+
+        await _captureIfRequested(
+          tester,
+          key,
+          '14_light_goal_mode_transcript.png',
         );
       },
     );

@@ -13,6 +13,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
+import '../../../session/goal_format.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -136,6 +137,9 @@ final class _ComposerBarState extends State<ComposerBar> {
   List<AvailableCommand> _filteredSlashCommands = const [];
   int _slashSelectedIndex = 0;
 
+  // Active `/goal` autonomous mode pill (prevents bare `/goal` submission).
+  bool _goalMode = false;
+
   // Floating `@` workspace context picker state
   String? _activeMentionQuery;
   int _mentionStartOffset = -1;
@@ -146,6 +150,10 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   bool get _hasSlashPopover => _filteredSlashCommands.isNotEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
+  bool get _supportsGoalCommand =>
+      widget.availableCommands.any((c) => c.name.toLowerCase() == 'goal') ||
+      (widget.availableCommands.isEmpty &&
+          widget.providerKind == AgentProviderKind.antigravity);
 
   @override
   void initState() {
@@ -165,6 +173,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onTextChange);
       widget.controller.addListener(_onTextChange);
+    }
+    if (_goalMode && !_supportsGoalCommand) {
+      _goalMode = false;
     }
   }
 
@@ -188,6 +199,26 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   void _updateInlinePopovers() {
     final text = widget.controller.text;
+    // Automatically promote `/goal <...>` into the Goal Mode pill so the user
+    // gets clear autonomous-run feedback and cannot submit an empty `/goal`.
+    if (!_goalMode && _supportsGoalCommand) {
+      final goalMatch = RegExp(
+        r'^/goal\s+([\s\S]*)$',
+        caseSensitive: false,
+      ).firstMatch(text);
+      if (goalMatch != null) {
+        final remainder = goalMatch.group(1) ?? '';
+        _goalMode = true;
+        _filteredSlashCommands = const [];
+        _clearMentionState();
+        widget.controller.value = TextEditingValue(
+          text: remainder,
+          selection: TextSelection.collapsed(offset: remainder.length),
+        );
+        return;
+      }
+    }
+
     final sel = widget.controller.selection;
     final cursor = sel.isValid && sel.baseOffset >= 0
         ? sel.baseOffset.clamp(0, text.length)
@@ -195,7 +226,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     final beforeCursor = text.substring(0, cursor);
 
     // 1. Check leading `/` slash command trigger
-    if (beforeCursor.startsWith('/') &&
+    if (!_goalMode &&
+        beforeCursor.startsWith('/') &&
         !beforeCursor.contains(' ') &&
         !beforeCursor.contains('\n') &&
         widget.availableCommands.isNotEmpty) {
@@ -207,7 +239,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 c.name.toLowerCase().contains(q) ||
                 c.description.toLowerCase().contains(q),
           )
-          .take(8)
+          .take(30)
           .toList(growable: false);
       _filteredSlashCommands = matches;
       if (_slashSelectedIndex >= matches.length) _slashSelectedIndex = 0;
@@ -261,6 +293,15 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _applySlashCommand(AvailableCommand cmd) {
+    if (cmd.name.toLowerCase() == 'goal') {
+      setState(() {
+        _goalMode = true;
+        _filteredSlashCommands = const [];
+      });
+      widget.controller.clear();
+      widget.focusNode.requestFocus();
+      return;
+    }
     final inserted = '/${cmd.name} ';
     widget.controller.value = TextEditingValue(
       text: inserted,
@@ -314,11 +355,56 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   void _submitIfReady() {
     if (widget.isBusy) return;
-    final text = widget.controller.text.trim();
-    if (text.isEmpty && _attachments.isEmpty) return;
+    final rawText = widget.controller.text.trim();
+    if (rawText.isEmpty && _attachments.isEmpty) return;
+
+    // Intercept bare `/goal` (no task specified) and enter Goal mode cleanly
+    // instead of firing a doomed turn that returns GOAL_CANCELLED.
+    if (!_goalMode &&
+        _supportsGoalCommand &&
+        GoalPromptFormat.isBareGoalCommand(rawText) &&
+        _attachments.isEmpty) {
+      setState(() {
+        _goalMode = true;
+        _filteredSlashCommands = const [];
+      });
+      widget.controller.clear();
+      widget.focusNode.requestFocus();
+      return;
+    }
+
+    // Intercept other bare argument-requiring slash commands (e.g. `/browser`)
+    // and add a trailing space so the user can type the task.
+    if (!_goalMode && _attachments.isEmpty && rawText.startsWith('/')) {
+      final bareCmd = rawText.substring(1);
+      if (!bareCmd.contains(' ') &&
+          !bareCmd.contains('\n') &&
+          GoalPromptFormat.commandRequiresArgument(bareCmd)) {
+        final next = '/$bareCmd ';
+        widget.controller.value = TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: next.length),
+        );
+        setState(() => _filteredSlashCommands = const []);
+        widget.focusNode.requestFocus();
+        return;
+      }
+    }
+
+    final text = _goalMode
+        ? (rawText.toLowerCase().startsWith('/goal ')
+              ? rawText
+              : (rawText.isEmpty ? '/goal' : '/goal $rawText'))
+        : rawText;
+    if (_goalMode && rawText.isEmpty) {
+      widget.focusNode.requestFocus();
+      return;
+    }
+
     final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
     widget.controller.clear();
     setState(() {
+      _goalMode = false;
       _attachments.clear();
       _filteredSlashCommands = const [];
       _clearMentionState();
@@ -394,6 +480,15 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
 
     if (!isKeyDown) return KeyEventResult.ignored;
+
+    // Exit Goal mode cleanly on Backspace or Esc when the input is empty.
+    if (_goalMode &&
+        widget.controller.text.isEmpty &&
+        (event.logicalKey == LogicalKeyboardKey.backspace ||
+            event.logicalKey == LogicalKeyboardKey.escape)) {
+      setState(() => _goalMode = false);
+      return KeyEventResult.handled;
+    }
 
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
@@ -1428,7 +1523,10 @@ final class _ComposerBarState extends State<ComposerBar> {
     final colors = context.colors;
     final isDark = context.isDark;
     final canSend =
-        (widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty) &&
+        (_goalMode
+            ? widget.controller.text.trim().isNotEmpty
+            : (widget.controller.text.trim().isNotEmpty ||
+                  _attachments.isNotEmpty)) &&
         !widget.isBusy;
     final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
@@ -1512,6 +1610,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_goalMode) _buildGoalModePill(colors),
               if (_attachments.isNotEmpty)
                 ComposerAttachmentStrip(
                   attachments: _attachments,
@@ -1652,12 +1751,82 @@ final class _ComposerBarState extends State<ComposerBar> {
             ? 'Agent is awaiting permission…'
             : (widget.isBusy
                   ? 'Agent is responding…'
-                  : (widget.heroMode
-                        ? 'Describe a feature, inspect a repo, or start a conversation…'
-                        : 'Follow up with ${widget.agentName}… (/ commands, @ files)')),
+                  : (_goalMode
+                        ? 'Describe the goal to run autonomously until complete…'
+                        : (widget.heroMode
+                              ? 'Describe a feature, inspect a repo, or start a conversation…'
+                              : 'Follow up with ${widget.agentName}… (/ commands, @ files)'))),
         hintStyle: PolyglotTypography.body(
           widget.heroMode ? colors.textSecondary : colors.textMuted,
           size: widget.heroMode ? 15 : 13.5,
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildGoalModePill(PolyglotColors colors) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 3.5, 6, 3.5),
+        decoration: BoxDecoration(
+          color: colors.bgAccentSubtle,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.flag_outlined,
+              size: 13,
+              color: colors.accentPrimary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              'Goal mode',
+              style: PolyglotTypography.uiLabel(
+                colors.accentPrimary,
+                size: 11,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                'Runs autonomously until complete',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11,
+                  weight: FontWeight.w400,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Tooltip(
+              message: 'Exit Goal mode (Esc)',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() => _goalMode = false);
+                    widget.focusNode.requestFocus();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      PolyglotIcons.close,
+                      size: 12,
+                      color: colors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     ),

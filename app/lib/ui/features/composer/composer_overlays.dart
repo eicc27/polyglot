@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../services/workspace_file_indexer.dart';
+import '../../../session/goal_format.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -509,15 +510,19 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
                   color: colors.textMuted,
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  'SLASH COMMANDS · ${widget.providerName.toUpperCase()}',
-                  style: PolyglotTypography.mono(
-                    colors.textMuted,
-                    size: 10,
-                    weight: FontWeight.w500,
+                Expanded(
+                  child: Text(
+                    'SLASH COMMANDS · ${widget.providerName.toUpperCase()}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 10),
                 Text(
                   '↑↓ · ↵ insert · Esc',
                   style: PolyglotTypography.mono(
@@ -538,6 +543,10 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
               itemBuilder: (context, index) {
                 final cmd = widget.commands[index];
                 final active = index == widget.selectedIndex;
+                final argHint = GoalPromptFormat.slashCommandHint(
+                  cmd.name,
+                  advertisedHint: cmd.inputHint,
+                );
                 return _TonalPopoverRow(
                   selected: active,
                   onTap: () => widget.onSelect(cmd),
@@ -551,6 +560,26 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
                           weight: FontWeight.w600,
                         ),
                       ),
+                      if (argHint != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.bgSubtle,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            argHint,
+                            style: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 9.5,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
@@ -682,17 +711,21 @@ final class _WorkspaceMentionPopoverState
             padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
             child: Row(
               children: [
-                Text(
-                  widget.query.isEmpty
-                      ? 'ADD WORKSPACE CONTEXT'
-                      : 'ADD WORKSPACE CONTEXT · @${widget.query}',
-                  style: PolyglotTypography.mono(
-                    colors.textMuted,
-                    size: 10,
-                    weight: FontWeight.w500,
+                Expanded(
+                  child: Text(
+                    widget.query.isEmpty
+                        ? 'ADD WORKSPACE CONTEXT'
+                        : 'ADD WORKSPACE CONTEXT · @${widget.query}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 10),
                 Text(
                   widget.isLoading
                       ? 'Scanning…'

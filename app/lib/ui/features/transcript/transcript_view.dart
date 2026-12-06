@@ -10,6 +10,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/workspace_service.dart';
+import '../../../session/goal_format.dart';
 import '../../../session/session_controller.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
@@ -190,6 +191,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                     } else if (state.isBusy && index == entries.length) {
                       item = _StreamingIndicator(
                         isConnecting: state.status == SessionStatus.connecting,
+                        isGoalRun: _isActiveTurnGoalRun(entries),
                       );
                       revealKey = const ValueKey<String>('__streaming__');
                     } else {
@@ -473,13 +475,31 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           e.modelId != message.modelId))),
         );
 
+    final goalOutcome = message.isStreaming
+        ? null
+        : GoalPromptFormat.detectOutcome(message.text);
     final md = PolyglotMarkdownView(
       key: ValueKey<String>(message.id),
       data: message.text,
+      isStreaming: message.isStreaming,
     );
+    final body = goalOutcome == null
+        ? md
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              md,
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: _GoalOutcomePill(outcome: goalOutcome),
+              ),
+            ],
+          );
     if ((!changedFromPrev && !isFirstInMultiModelThread) ||
         message.agentId == null) {
-      return md;
+      return body;
     }
 
     final colors = context.colors;
@@ -523,9 +543,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
             ],
           ),
         ),
-        md,
+        body,
       ],
     );
+  }
+
+  bool _isActiveTurnGoalRun(List<TranscriptEntry> entries) {
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final entry = entries[i];
+      if (entry is UserPromptEntry) {
+        return GoalPromptFormat.parseGoalTask(entry.text) != null;
+      }
+    }
+    return false;
   }
 }
 
@@ -668,10 +698,47 @@ final class _UserPromptCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                   ],
-                  SelectableText(
-                    entry.text,
-                    style: PolyglotTypography.body(colors.textPrimary),
-                  ),
+                  if (GoalPromptFormat.parseGoalTask(entry.text)
+                      case final String goalTask) ...[
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgAccentSubtle,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.flag_outlined,
+                            size: 11.5,
+                            color: colors.accentPrimary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'GOAL',
+                            style: PolyglotTypography.mono(
+                              colors.accentPrimary,
+                              size: 10,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SelectableText(
+                      goalTask.isNotEmpty ? goalTask : '/goal',
+                      style: PolyglotTypography.body(colors.textPrimary),
+                    ),
+                  ] else
+                    SelectableText(
+                      entry.text,
+                      style: PolyglotTypography.body(colors.textPrimary),
+                    ),
                 ],
               ),
             ),
@@ -865,10 +932,54 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
   }
 }
 
+final class _GoalOutcomePill extends StatelessWidget {
+  const _GoalOutcomePill({required this.outcome});
+
+  final GoalOutcome outcome;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final completed = outcome == GoalOutcome.completed;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: completed
+            ? colors.statusOkSubtle.withValues(alpha: 0.78)
+            : colors.bgSubtle,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            completed ? PolyglotIcons.check : Icons.flag_outlined,
+            size: 12.5,
+            color: completed ? colors.statusOk : colors.textSecondary,
+          ),
+          const SizedBox(width: 5),
+          Text(
+            completed ? 'Goal completed' : 'Goal cancelled',
+            style: PolyglotTypography.mono(
+              completed ? colors.statusOk : colors.textSecondary,
+              size: 10.5,
+              weight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 final class _StreamingIndicator extends StatelessWidget {
-  const _StreamingIndicator({required this.isConnecting});
+  const _StreamingIndicator({
+    required this.isConnecting,
+    this.isGoalRun = false,
+  });
 
   final bool isConnecting;
+  final bool isGoalRun;
 
   @override
   Widget build(BuildContext context) {
@@ -890,7 +1001,9 @@ final class _StreamingIndicator extends StatelessWidget {
           child: Text(
             isConnecting
                 ? 'Connecting to agent…'
-                : 'Streaming response… (${DefaultShortcuts.stopAgent.platformLabel} to stop)',
+                : (isGoalRun
+                      ? 'Running goal autonomously… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'
+                      : 'Streaming response… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: PolyglotTypography.mono(colors.textMuted, size: 11),

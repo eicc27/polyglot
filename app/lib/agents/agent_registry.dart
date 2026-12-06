@@ -312,6 +312,56 @@ final class AgentRegistry extends ChangeNotifier {
             ],
           ),
         ],
+        commands: [
+          AvailableCommand(
+            name: 'goal',
+            description: 'Run until the specified goal is completely finished.',
+            inputHint: '<task>',
+          ),
+          AvailableCommand(
+            name: 'plan',
+            description: 'Plan carefully before executing a task.',
+            inputHint: '<task>',
+          ),
+          AvailableCommand(
+            name: 'compact',
+            description:
+                'Compact the conversation now (summarize history to free up the context window).',
+          ),
+          AvailableCommand(
+            name: 'schedule',
+            description:
+                'Run an instruction on a recurring schedule or as a one-time timer.',
+            inputHint: '<when & task>',
+          ),
+          AvailableCommand(
+            name: 'browser',
+            description: 'Invoke a browser agent for web tasks.',
+            inputHint: '<web task>',
+          ),
+          AvailableCommand(
+            name: 'grill-me',
+            description: 'Interview me to align on a plan.',
+            inputHint: '<topic>',
+          ),
+          AvailableCommand(
+            name: 'teamwork',
+            description:
+                'Invoke a team of agents to autonomously tackle large projects.',
+            inputHint: '<project>',
+          ),
+          AvailableCommand(
+            name: 'learn',
+            description:
+                'Reflect on recent successes or corrections to capture reusable skills or rules.',
+          ),
+          AvailableCommand(
+            name: 'boost',
+            description:
+                'Invoke the Boost multi-agent orchestrator for complex tasks.',
+            inputHint: '<task>',
+          ),
+        ],
       );
     }
 

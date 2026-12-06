@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:material_ui/material_ui.dart';
 
+import '../../../session/goal_format.dart';
 import '../../design/glow_layer.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -10,17 +11,28 @@ import '../../design/primitives.dart';
 /// Document-style Markdown renderer tuned for Polyglot's Aerospace typography
 /// (`Newsreader` headings, `Inter` prose, `JetBrainsMono` syntax-highlighted code).
 final class PolyglotMarkdownView extends StatelessWidget {
-  const PolyglotMarkdownView({super.key, required this.data});
+  const PolyglotMarkdownView({
+    super.key,
+    required this.data,
+    this.isStreaming = false,
+  });
 
   final String data;
+  final bool isStreaming;
 
   @override
   Widget build(BuildContext context) {
+    final sanitized = GoalPromptFormat.stripHtmlComments(
+      data,
+      hideTrailingPartialGoalMarker: isStreaming,
+    );
+    if (sanitized.trim().isEmpty) return const SizedBox.shrink();
+
     final document = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,
       encodeHtml: false,
     );
-    final nodes = document.parse(data);
+    final nodes = document.parse(sanitized);
     if (nodes.isEmpty) return const SizedBox.shrink();
 
     final children = <Widget>[];
@@ -46,7 +58,9 @@ final class PolyglotMarkdownView extends StatelessWidget {
     final colors = context.colors;
     if (node is md.Text) {
       final text = node.text.trim();
-      if (text.isEmpty) return null;
+      if (text.isEmpty || (text.startsWith('<!--') && text.endsWith('-->'))) {
+        return null;
+      }
       return Text(text, style: PolyglotTypography.body(colors.textPrimary));
     }
     if (node is! md.Element) return null;
