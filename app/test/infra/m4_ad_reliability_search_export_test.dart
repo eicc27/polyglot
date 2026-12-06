@@ -39,7 +39,12 @@ final class _CrashableAcpProcess implements ManagedProcess {
     _stdinController.stream
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .listen(_handleLine);
+        .listen(
+          _handleLine,
+          onDone: () {
+            if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
+          },
+        );
   }
 
   final List<String> recordedMethods;
