@@ -211,9 +211,18 @@ final class AgentRegistry extends ChangeNotifier {
     }
 
     final cached = database?.loadAllCapabilityProfiles() ?? const {};
-    _capabilities
-      ..clear()
-      ..addAll(cached);
+    _capabilities.clear();
+    for (final entry in cached.entries) {
+      final adapter = adapterById(entry.key);
+      final normalized = adapter != null
+          ? entry.value.copyWith(
+              configOptions: adapter.normalizeConfigOptions(
+                entry.value.configOptions,
+              ),
+            )
+          : entry.value;
+      _capabilities[entry.key] = normalized;
+    }
     final cachedQuotas = database?.loadAllQuotaSnapshots() ?? const {};
     _quotas
       ..clear()
@@ -780,13 +789,16 @@ final class AgentRegistry extends ChangeNotifier {
           sessionResult: sessionResult,
         ) ??
         const <ConfigOption>[];
-    final resolvedConfig = (configOptions != null && configOptions.isNotEmpty)
+    final rawResolvedConfig = (configOptions != null && configOptions.isNotEmpty)
         ? configOptions
         : (extractedConfig.isNotEmpty
               ? extractedConfig
               : (sessionResult != null && sessionResult.configOptions.isNotEmpty
                     ? sessionResult.configOptions
                     : prev.configOptions));
+    final resolvedConfig = adapter != null
+        ? adapter.normalizeConfigOptions(rawResolvedConfig)
+        : rawResolvedConfig;
 
     final extractedCommands =
         adapter?.extractCommands(

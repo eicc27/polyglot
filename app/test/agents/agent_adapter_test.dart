@@ -437,6 +437,44 @@ void main() {
           expect(registry.adapters, hasLength(3));
           expect(db.loadCustomAgentProfiles(), isEmpty);
 
+          // Pre-existing cached SQLite Grok capabilities with descending efforts
+          // normalize to ascending low -> xhigh on reload and live updates.
+          db.saveCapabilityProfile(
+            const AgentCapabilityProfile(
+              agentId: 'grok',
+              agentName: 'Grok',
+              capabilities: AgentCapabilities(),
+              configOptions: [
+                ConfigOption(
+                  id: 'reasoning_effort',
+                  name: 'Reasoning Effort',
+                  category: 'thought_level',
+                  type: 'select',
+                  currentValue: 'high',
+                  options: [
+                    ConfigOptionChoice(value: 'xhigh', name: 'Extra High'),
+                    ConfigOptionChoice(value: 'high', name: 'High'),
+                    ConfigOptionChoice(value: 'medium', name: 'Medium'),
+                    ConfigOptionChoice(value: 'low', name: 'Low'),
+                  ],
+                ),
+              ],
+            ),
+          );
+          final reloaded = AgentRegistry(
+            processRunner: _StubProcessRunner(),
+            settingsService: settings,
+            database: db,
+          );
+          final grokEfforts = reloaded
+              .capabilitiesFor('grok')
+              ?.optionForSlot(AgentConfigSlot.thoughtLevel)
+              ?.options
+              .map((o) => o.value)
+              .toList();
+          expect(grokEfforts, equals(['low', 'medium', 'high', 'xhigh']));
+
+          reloaded.dispose();
           registry.dispose();
           settings.dispose();
         } finally {

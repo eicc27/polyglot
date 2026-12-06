@@ -96,7 +96,12 @@ final class SessionController extends ChangeNotifier {
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
        _preferredModeId = snapshot.currentModeId,
        _clock = clock ?? DateTime.now,
-       _state = snapshot.copyWith(isColdRestored: true),
+       _state = snapshot.copyWith(
+         isColdRestored: true,
+         configOptions: AgentAdapterFactory.forProfile(
+           _profile,
+         ).normalizeConfigOptions(snapshot.configOptions),
+       ),
        _entryCounter = snapshot.entries.length;
 
   AgentProfile _profile;
