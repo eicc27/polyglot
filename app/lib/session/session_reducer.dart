@@ -289,7 +289,7 @@ abstract final class SessionReducer {
     required DateTime now,
   }) {
     var finalized = _finalizeStreamingTail(state.entries, now);
-    final pendingQ = state.pendingQuestion;
+    var pendingQ = state.pendingQuestion;
     if (pendingQ != null &&
         pendingQ.mode == QuestionReplyMode.followUpPrompt &&
         finalized.isNotEmpty &&
@@ -303,6 +303,28 @@ abstract final class SessionReducer {
         mutable[mutable.length - 1] = tail.copyWith(text: stripped);
       }
       finalized = List<TranscriptEntry>.unmodifiable(mutable);
+    } else if (pendingQ == null &&
+        result.stopReason != StopReason.cancelled &&
+        finalized.isNotEmpty &&
+        finalized.last is AssistantMessageEntry) {
+      final tail = finalized.last as AssistantMessageEntry;
+      final extracted = PendingQuestionPrompt.extractFromGenUiText(
+        tail.text,
+        id: 'genui-${tail.id}',
+        now: now,
+      );
+      if (extracted != null) {
+        pendingQ = extracted.prompt;
+        final mutable = List<TranscriptEntry>.of(finalized);
+        if (extracted.cleanedText.trim().isEmpty) {
+          mutable.removeLast();
+        } else {
+          mutable[mutable.length - 1] = tail.copyWith(
+            text: extracted.cleanedText,
+          );
+        }
+        finalized = List<TranscriptEntry>.unmodifiable(mutable);
+      }
     }
 
     final awaitingFollowUpQuestion =
@@ -322,6 +344,9 @@ abstract final class SessionReducer {
             : state.usage,
         lastStopReason: result.stopReason,
         updatedAt: now,
+        pendingQuestion: result.stopReason == StopReason.cancelled
+            ? null
+            : pendingQ,
         clearPendingPermission: true,
         clearPendingQuestion: result.stopReason == StopReason.cancelled,
       ),

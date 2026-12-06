@@ -14,11 +14,13 @@ final class QuestionPromptCard extends StatefulWidget {
     required this.prompt,
     required this.onSubmit,
     required this.onDismiss,
+    this.onDecline,
   });
 
   final PendingQuestionPrompt prompt;
   final ValueChanged<Map<String, UserQuestionAnswer>> onSubmit;
   final VoidCallback onDismiss;
+  final VoidCallback? onDecline;
 
   @override
   State<QuestionPromptCard> createState() => _QuestionPromptCardState();
@@ -249,7 +251,7 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                       ],
                       const Spacer(),
                       Tooltip(
-                        message: 'Dismiss (Esc)',
+                        message: 'Cancel (Esc)',
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -310,9 +312,16 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                         ),
                       if (isMultiStep && _activeIndex > 0) const Spacer(),
                       const SizedBox(width: 8),
-                      _FooterButton(
-                        label: 'Dismiss',
-                        onTap: widget.onDismiss,
+                      Tooltip(
+                        message: widget.prompt.isUrlPrompt
+                            ? 'Cancel opening link'
+                            : 'Decline to answer and let the agent continue',
+                        child: _FooterButton(
+                          label: widget.prompt.isUrlPrompt
+                              ? 'Cancel'
+                              : 'Decline',
+                          onTap: widget.onDecline ?? widget.onDismiss,
+                        ),
                       ),
                       const SizedBox(width: 8),
                       _FooterButton(
@@ -437,6 +446,7 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
             active: otherActive,
             multiSelect: q.isMultiSelect,
             isSecret: q.isSecret,
+            placeholder: q.customPlaceholder,
             controller: controller,
             focusNode: focusNode,
             onToggle: q.options.isNotEmpty ? () => _toggleOther(q) : null,
@@ -681,6 +691,7 @@ final class _OtherOptionRow extends StatefulWidget {
     required this.active,
     required this.multiSelect,
     required this.isSecret,
+    this.placeholder,
     required this.controller,
     required this.focusNode,
     required this.onToggle,
@@ -691,6 +702,7 @@ final class _OtherOptionRow extends StatefulWidget {
   final bool active;
   final bool multiSelect;
   final bool isSecret;
+  final String? placeholder;
   final TextEditingController controller;
   final FocusNode focusNode;
   final VoidCallback? onToggle;
@@ -740,7 +752,7 @@ final class _OtherOptionRowState extends State<_OtherOptionRow> {
             isDense: true,
             border: InputBorder.none,
             contentPadding: EdgeInsets.zero,
-            hintText: 'Type your answer…',
+            hintText: widget.placeholder ?? 'Type your answer…',
             hintStyle: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 12.5,
@@ -849,7 +861,8 @@ final class _OtherOptionRowState extends State<_OtherOptionRow> {
                           isDense: true,
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.zero,
-                          hintText: 'Type your own answer…',
+                          hintText:
+                              widget.placeholder ?? 'Type your own answer…',
                           hintStyle: PolyglotTypography.uiLabel(
                             colors.textMuted,
                             size: 12.5,
@@ -859,7 +872,9 @@ final class _OtherOptionRowState extends State<_OtherOptionRow> {
                         onSubmitted: (_) => widget.onSubmitted(),
                       )
                     : Text(
-                        'Other…',
+                        widget.placeholder != null
+                            ? 'Other — ${widget.placeholder}'
+                            : 'Other — type your own answer…',
                         style: PolyglotTypography.uiLabel(
                           colors.textSecondary,
                           size: 12.5,

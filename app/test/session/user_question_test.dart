@@ -549,8 +549,177 @@ void main() {
 
         expect(tester.takeException(), isNull);
         expect(find.text('Coffee'), findsOneWidget);
-        expect(find.text('Other…'), findsOneWidget);
+        expect(find.text('Other — type your own answer…'), findsOneWidget);
+        expect(find.text('Decline'), findsOneWidget);
       },
     );
+
+    test('extractFromGenUiText parses Codex inline ask_user_input_v2 multi_select and strips raw token', () {
+      final now = DateTime.utc(2026, 12, 6, 11, 0);
+      const raw =
+          'Select all that apply:\n\n'
+          'ṆgenuiÖ{"ask_user_input_v2":{"questions":[{"question":"Which of these animals are mammals?",'
+          '"options":["Dolphin","Bat","Penguin","Shark"],"type":"multi_select",'
+          '"free_text_placeholder":"Add a comment (optional)"}]}}Ộ';
+
+      final extracted = PendingQuestionPrompt.extractFromGenUiText(
+        raw,
+        id: 'genui-1',
+        now: now,
+      );
+      expect(extracted, isNotNull);
+      expect(extracted!.cleanedText, 'Select all that apply:');
+
+      final prompt = extracted.prompt;
+      expect(prompt.mode, QuestionReplyMode.followUpPrompt);
+      expect(prompt.questions, hasLength(1));
+
+      final q = prompt.questions.first;
+      expect(q.question, 'Which of these animals are mammals?');
+      expect(q.isMultiSelect, isTrue);
+      expect(q.allowOther, isTrue);
+      expect(q.customPlaceholder, 'Add a comment (optional)');
+      expect(q.options.map((o) => o.label).toList(), [
+        'Dolphin',
+        'Bat',
+        'Penguin',
+        'Shark',
+      ]);
+
+      expect(
+        prompt.formatFollowUpPrompt({
+          q.id: const UserQuestionAnswer(
+            selectedValues: ['Dolphin', 'Bat'],
+            customText: 'Also whales',
+          ),
+        }),
+        'Dolphin, Bat, Also whales',
+      );
+    });
+
+    test('SessionReducer.finishPrompt promotes inline genui multi_select into pendingQuestion', () {
+      var seq = 0;
+      String nextId() => 'e-${++seq}';
+      final now = DateTime.utc(2026, 12, 6, 11, 2);
+      var state = const SessionSnapshot(
+        id: 's-codex',
+        agentProfileId: 'codex',
+        workspacePath: '',
+      );
+
+      state = SessionReducer.startPrompt(
+        state,
+        text: 'Give me 4 choices where I can choose more than 1',
+        entryId: nextId(),
+        now: now,
+      ).state;
+
+      state = SessionReducer.reduceUpdate(
+        state,
+        const AgentMessageChunkUpdate(
+          content: TextContent(
+            'Select all that apply:\n\n'
+            'ṆgenuiÖ{"ask_user_input_v2":{"questions":[{"question":"Which of these animals are mammals?",'
+            '"options":["Dolphin","Bat","Penguin","Shark"],"type":"multi_select",'
+            '"free_text_placeholder":"Add a comment (optional)"}]}}Ộ',
+          ),
+        ),
+        now: now,
+        nextEntryId: nextId,
+      ).state;
+
+      state = SessionReducer.finishPrompt(
+        state,
+        result: const SessionPromptResult(stopReason: StopReason.endTurn),
+        now: now,
+      ).state;
+
+      expect(state.pendingQuestion, isNotNull);
+      expect(state.pendingQuestion!.questions.single.isMultiSelect, isTrue);
+      expect(state.pendingQuestion!.questions.single.options, hasLength(4));
+      expect(state.activityState, AgentActivityState.needsPermission);
+
+      final assistantEntries = state.entries.whereType<AssistantMessageEntry>().toList();
+      expect(assistantEntries, hasLength(1));
+      expect(assistantEntries.single.text, 'Select all that apply:');
+    });
+
+    test('fromElicitationRequest enables allowOther even without Codex isOther/_note metadata', () {
+      final now = DateTime.utc(2026, 12, 6, 11, 5);
+      final req = ElicitationRequest.fromJson(const {
+        'sessionId': 's-codex',
+        'toolCallId': 'call-no-other',
+        'mode': 'form',
+        'message': 'Pick a framework',
+        'requestedSchema': {
+          'type': 'object',
+          'required': ['fw'],
+          'properties': {
+            'fw': {
+              'type': 'string',
+              'title': 'Which framework do you prefer?',
+              'oneOf': [
+                {'const': 'flutter', 'title': 'Flutter'},
+                {'const': 'react', 'title': 'React'},
+              ],
+            },
+          },
+        },
+      });
+      final prompt = PendingQuestionPrompt.fromElicitationRequest(
+        req,
+        now: now,
+      );
+      expect(prompt.questions.single.allowOther, isTrue);
+      expect(
+        prompt.buildElicitationContent({
+          'fw': const UserQuestionAnswer(customText: 'Svelte'),
+        }),
+        {'fw': 'Svelte'},
+      );
+    });
+
+    testWidgets('QuestionPromptCard distinguishes Decline from Cancel and displays custom Other placeholder', (tester) async {
+      final now = DateTime.utc(2026, 12, 6, 11, 8);
+      final extracted = PendingQuestionPrompt.extractFromGenUiText(
+        'ṆgenuiÖ{"ask_user_input_v2":{"questions":[{"question":"Which of these animals are mammals?",'
+        '"options":["Dolphin","Bat","Penguin","Shark"],"type":"multi_select",'
+        '"free_text_placeholder":"Add a comment (optional)"}]}}Ộ',
+        id: 'genui-ui',
+        now: now,
+      )!;
+
+      var declined = false;
+      var dismissed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'orbit',
+          ),
+          home: Scaffold(
+            body: QuestionPromptCard(
+              prompt: extracted.prompt,
+              onSubmit: (_) {},
+              onDismiss: () => dismissed = true,
+              onDecline: () => declined = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Other — Add a comment (optional)'), findsOneWidget);
+      expect(find.text('Decline'), findsOneWidget);
+
+      await tester.tap(find.text('Decline'));
+      await tester.pumpAndSettle();
+      expect(declined, isTrue);
+      expect(dismissed, isFalse);
+
+      await tester.tap(find.byTooltip('Cancel (Esc)'));
+      await tester.pumpAndSettle();
+      expect(dismissed, isTrue);
+    });
   });
 }

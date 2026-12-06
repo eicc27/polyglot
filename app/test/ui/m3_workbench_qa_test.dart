@@ -1004,7 +1004,8 @@ void main() {
 
         expect(find.text('Which one would you like me to install?'), findsOneWidget);
         expect(find.text('Recommended'), findsOneWidget);
-        expect(find.text('Other…'), findsOneWidget);
+        expect(find.text('Other — type your own answer…'), findsOneWidget);
+        expect(find.text('Decline'), findsOneWidget);
 
         // Select the recommended option and verify submit works cleanly
         await tester.tap(find.textContaining('Microsoft PowerToys'));
@@ -1075,7 +1076,7 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(find.textContaining('Windows x64 installer'));
-        await tester.tap(find.text('Other…'));
+        await tester.tap(find.text('Other — type your own answer…'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextField), 'Windows ARM64 ZIP');
         await tester.pumpAndSettle();

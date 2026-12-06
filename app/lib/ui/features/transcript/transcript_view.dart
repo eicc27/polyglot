@@ -257,9 +257,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                           answers,
                                         ),
                                       ),
-                                      onDismiss: widget
-                                          .controller
-                                          .dismissPendingQuestion,
+                                      onDismiss: () => widget.controller
+                                          .dismissPendingQuestion(
+                                            decline: false,
+                                          ),
+                                      onDecline: () => widget.controller
+                                          .dismissPendingQuestion(
+                                            decline: true,
+                                          ),
                                     )
                                   : const SizedBox.shrink()),
                       ),

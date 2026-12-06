@@ -934,11 +934,13 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  /// Dismisses or cancels the active [SessionSnapshot.pendingQuestion].
+  /// Dismisses (`decline: false`) or explicitly declines (`decline: true`) the
+  /// active [SessionSnapshot.pendingQuestion].
   void dismissPendingQuestion({bool decline = false}) {
+    final pending = _state.pendingQuestion;
     final completer = _elicitationCompleter;
     _elicitationCompleter = null;
-    if (_state.pendingQuestion != null) {
+    if (pending != null) {
       _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
     }
     if (completer != null && !completer.isCompleted) {
@@ -947,6 +949,13 @@ final class SessionController extends ChangeNotifier {
             ? const ElicitationResponse.decline()
             : const ElicitationResponse.cancel(),
       );
+      return;
+    }
+    if (decline &&
+        pending != null &&
+        pending.mode == QuestionReplyMode.followUpPrompt &&
+        !_disposed) {
+      unawaited(sendPrompt('I prefer not to answer — please continue.'));
     }
   }
 

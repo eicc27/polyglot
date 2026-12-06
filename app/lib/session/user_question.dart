@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:acp/acp.dart';
 
 /// How answering a [PendingQuestionPrompt] sends the user's response back.
@@ -63,6 +65,7 @@ final class UserQuestionItem {
     this.options = const [],
     this.isMultiSelect = false,
     this.allowOther = true,
+    this.customPlaceholder,
     this.isSecret = false,
     this.noteFieldId,
     this.otherSentinelValue,
@@ -76,6 +79,7 @@ final class UserQuestionItem {
   final List<UserQuestionOption> options;
   final bool isMultiSelect;
   final bool allowOther;
+  final String? customPlaceholder;
   final bool isSecret;
   final String? noteFieldId;
   final String? otherSentinelValue;
@@ -154,8 +158,14 @@ final class PendingQuestionPrompt {
       final qText = (item['question'] as String?)?.trim();
       if (qText == null || qText.isEmpty) continue;
       final header = (item['header'] as String?)?.trim();
+      final rawType = (item['type'] as String?)?.toLowerCase().trim() ?? '';
       final multi =
-          item['is_multi_select'] == true || item['isMultiSelect'] == true;
+          item['is_multi_select'] == true ||
+          item['isMultiSelect'] == true ||
+          item['multi_select'] == true ||
+          item['multiSelect'] == true ||
+          rawType == 'multi_select' ||
+          rawType == 'multiselect';
       final rawOpts = item['options'];
       final options = <UserQuestionOption>[];
       if (rawOpts is List<Object?>) {
@@ -268,11 +278,14 @@ final class PendingQuestionPrompt {
           }
         }
       }
-      if (key.endsWith('_other') && key.length > 6) {
-        final parentId = key.substring(0, key.length - 6);
-        if (rawProps.containsKey(parentId)) {
-          noteFieldByParent[parentId] = key;
-          noteFieldIds.add(key);
+      for (final suffix in const ['__other', '_other', '_note']) {
+        if (key.endsWith(suffix) && key.length > suffix.length) {
+          final parentId = key.substring(0, key.length - suffix.length);
+          if (rawProps.containsKey(parentId)) {
+            noteFieldByParent[parentId] = key;
+            noteFieldIds.add(key);
+            break;
+          }
         }
       }
     }
@@ -349,7 +362,9 @@ final class PendingQuestionPrompt {
               : null,
           options: List<UserQuestionOption>.unmodifiable(options),
           isMultiSelect: isMulti,
-          allowOther: options.isEmpty || isCodexOther,
+          // Always allow typing a custom "Other" answer for string/array choice
+          // questions (Codex & Antigravity both accept custom answers).
+          allowOther: true,
           isSecret: isSecret,
           noteFieldId: noteFieldByParent[key],
           otherSentinelValue: sentinel,
@@ -539,5 +554,161 @@ final class PendingQuestionPrompt {
     }
     if (cutIndex < 0) return assistantText;
     return lines.sublist(0, cutIndex).join('\n').trimRight();
+  }
+
+  /// Extracts a generative-UI `ask_user_input_v2` / `ask_user_input` JSON block
+  /// emitted inline by Codex/GPT models (e.g. `ṆgenuiÖ{"ask_user_input_v2":{...}}Ộ`)
+  /// into a structured [PendingQuestionPrompt] and returns the cleaned message
+  /// with the raw delimiter token stripped.
+  static ({PendingQuestionPrompt prompt, String cleanedText})?
+  extractFromGenUiText(
+    String assistantText, {
+    required String id,
+    required DateTime now,
+  }) {
+    final markerMatch = RegExp(
+      r'[^\s\n{]*genui[^\s\n{]*\{|\{\s*"ask_user_input(?:_v2)?"\s*:',
+      caseSensitive: false,
+    ).firstMatch(assistantText);
+    if (markerMatch == null) return null;
+
+    final openBrace = assistantText.indexOf('{', markerMatch.start);
+    if (openBrace < 0) return null;
+
+    // Walk balanced JSON object braces (respecting quoted strings & escapes).
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    var closeBrace = -1;
+    for (var i = openBrace; i < assistantText.length; i++) {
+      final ch = assistantText.codeUnitAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == 0x5C) {
+          // '\'
+          escaped = true;
+        } else if (ch == 0x22) {
+          // '"'
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == 0x22) {
+        inString = true;
+      } else if (ch == 0x7B) {
+        // '{'
+        depth++;
+      } else if (ch == 0x7D) {
+        // '}'
+        depth--;
+        if (depth == 0) {
+          closeBrace = i;
+          break;
+        }
+      }
+    }
+    if (closeBrace < 0) return null;
+
+    final jsonText = assistantText.substring(openBrace, closeBrace + 1);
+    Object? decoded;
+    try {
+      decoded = jsonDecode(jsonText);
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map<Object?, Object?>) return null;
+
+    final payload =
+        decoded['ask_user_input_v2'] ?? decoded['ask_user_input'] ?? decoded;
+    if (payload is! Map<Object?, Object?>) return null;
+    final rawQuestions = payload['questions'];
+    if (rawQuestions is! List<Object?> || rawQuestions.isEmpty) return null;
+
+    final items = <UserQuestionItem>[];
+    for (var i = 0; i < rawQuestions.length; i++) {
+      final rawQ = rawQuestions[i];
+      if (rawQ is! Map<Object?, Object?>) continue;
+      final qText = (rawQ['question'] as String?)?.trim();
+      if (qText == null || qText.isEmpty) continue;
+      final rawType = (rawQ['type'] as String?)?.toLowerCase().trim() ?? '';
+      final isMulti =
+          rawType == 'multi_select' ||
+          rawType == 'multiselect' ||
+          rawQ['is_multi_select'] == true ||
+          rawQ['isMultiSelect'] == true;
+      final placeholder =
+          (rawQ['free_text_placeholder'] as String?)?.trim() ??
+          (rawQ['placeholder'] as String?)?.trim();
+
+      final options = <UserQuestionOption>[];
+      final rawOpts = rawQ['options'];
+      if (rawOpts is List<Object?>) {
+        for (final rawOpt in rawOpts) {
+          if (rawOpt is String && rawOpt.trim().isNotEmpty) {
+            options.add(UserQuestionOption.fromRawLabel(rawOpt));
+          } else if (rawOpt is Map<Object?, Object?>) {
+            final label =
+                (rawOpt['label'] as String?) ??
+                (rawOpt['title'] as String?) ??
+                (rawOpt['value'] as String?);
+            if (label != null && label.trim().isNotEmpty) {
+              options.add(
+                UserQuestionOption.fromRawLabel(
+                  label,
+                  value: (rawOpt['value'] as String?) ?? label.trim(),
+                  description: rawOpt['description'] as String?,
+                ),
+              );
+            }
+          }
+        }
+      }
+
+      items.add(
+        UserQuestionItem(
+          id: (rawQ['id'] as String?)?.trim().isNotEmpty == true
+              ? (rawQ['id']! as String).trim()
+              : 'q_$i',
+          question: qText,
+          header: (rawQ['header'] as String?)?.trim(),
+          options: List<UserQuestionOption>.unmodifiable(options),
+          isMultiSelect: isMulti,
+          allowOther: true,
+          customPlaceholder:
+              (placeholder != null && placeholder.isNotEmpty)
+              ? placeholder
+              : null,
+        ),
+      );
+    }
+    if (items.isEmpty) return null;
+
+    // Strip any trailing non-whitespace closing token delimiter (like `Ộ`) too.
+    var endCut = closeBrace + 1;
+    while (endCut < assistantText.length) {
+      final code = assistantText.codeUnitAt(endCut);
+      if (code > 127) {
+        endCut++;
+      } else {
+        break;
+      }
+    }
+    final before = assistantText.substring(0, markerMatch.start).trimRight();
+    final after = assistantText.substring(endCut).trimLeft();
+    final cleaned = [
+      if (before.isNotEmpty) before,
+      if (after.isNotEmpty) after,
+    ].join('\n\n');
+
+    return (
+      prompt: PendingQuestionPrompt(
+        id: id,
+        mode: QuestionReplyMode.followUpPrompt,
+        questions: List<UserQuestionItem>.unmodifiable(items),
+        receivedAt: now,
+      ),
+      cleanedText: cleaned,
+    );
   }
 }
