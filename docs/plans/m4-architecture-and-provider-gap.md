@@ -1,6 +1,6 @@
 # Polyglot M4 Architecture & Provider Capability Gap Spec
 
-> **Status:** Approved Blueprint (Phase 1 → Phase 2)  
+> **Status:** Phase 1 & Phase 2 Implemented (PR `#2`); Phase 3 Planned (M4-I)  
 > **Figma Reference:** [M4-B & M4-C Visual Specs](https://www.figma.com/design/5rMMUrca0jIubdhIAQBF2Z?node-id=85-150)  
 > **Empirical Baselines Audited:** `agy 1.5.25`, `@agentclientprotocol/codex-acp 2.13.0`, `grok 1.0.104`
 
@@ -117,8 +117,21 @@ All target providers share the **`SKILL.md` (YAML frontmatter + Markdown instruc
 - Add External Editor & Preview Plugin preferences to `AppSettings` & `Settings → Workspace` (fixing all icon/chevron alignments).
 - Verify: `flutter analyze`, full `flutter test`, 2× DPI QA visual checks, commit & push.
 
-### Phase 2 — Grouped `/` Picker, Cross-Provider Workflows & Centralized Skills Hub (M4-C + M4-D)
+### Phase 2 — Grouped `/` Picker, Cross-Provider Workflows & Centralized Skills Hub (M4-C) *(Implemented)*
 - Extend `packages/acp` + `SessionController` for unified cross-provider `/goal` (incl. Codex AIR `_session/goal` RPC + `ThreadGoalSnapshot` controls), cross-provider `/plan <task>` bridging, `/review` routing, and Polyglot universal commands (`/fork`, `/usage`, `/changes`, `/switch`, `/new`).
 - Build grouped fuzzy-ranked `SlashCommandPopover` (`Built-in Workflows`, `Polyglot Universal Commands`, `Skills Hub`), generalized Composer `WorkflowMode` pills, and unsupported-command provider switch banner.
 - Build `PolyglotSkillsRegistry`, `Settings → Skills` management view, and 3-tier cross-provider skill compatibility layer.
+- Ship real cached `WebsiteFavicon` across web URL chips, inline domain badges, and search `SOURCES` cards, plus unified `Review` + `Preview`, Focused Composer Mode (`Write | Split | Preview`), multi-color token makeup bars, and per-turn token stats.
 - Verify: `flutter analyze`, full `flutter test`, 2× DPI QA visual checks, commit & push.
+
+### Phase 3 — Prompt Queuing, Instant Send & Built-in Website Chip Presets (M4-I) *(Planned — Build Later)*
+- **Prompt Queuing (`SessionController` + `ComposerBar` + `ComposerFocusDialog`):**
+  - Keep composer input, `@` mentions, attachments, and `/` commands unlocked while `isBusy == true`.
+  - Maintain an in-memory per-session FIFO queue (`QueuedPromptItem`: `id`, `text`, `attachments`, `workflowMode`) surfaced in a compact docked **Queued tray** above the composer (`Edit`, `Reorder`, `Send now`, `Remove`).
+  - Auto-drain next queued prompt strictly on clean `StopReason.endTurn`; pause auto-drain on `cancelled`, errors, or pending permission/question gates with a 1-click `Resume` trigger.
+- **Instant Prompt Sending (`Steer / Interrupt`):**
+  - Audit live provider schemas (`agy`, `codex-acp`, `grok`) for any native mid-turn steer RPC and expose an optional `supportsNativeSteer` capability hook on `AgentAdapter`.
+  - Universal baseline across all ACP providers: **Cancel-and-Send** (`session/cancel` → await active turn settle with bounded timeout → immediate `session/prompt` keeping partial assistant text and completed tool calls in context), triggered explicitly via `Ctrl+Enter` or the ⚡ **Interrupt & Send** button so users never accidentally abort long turns when intending to queue.
+- **Built-in Website Chip Preset Registry (`WebChipPresetRegistry`):**
+  - Declarative pure-Dart URI matcher registry (`match(Uri) -> WebChipDescriptor?`) layered over `WebsiteFavicon` (unmatched URLs continue falling back to `WebsiteFavicon` + shortened path).
+  - Built-in presets covering: **Code Hosting** (GitHub PR/Issue/Commit/Blob+line range/Release/Gist, GitLab, Bitbucket, Codeberg, Hugging Face), **Package Registries & Docs** (pub.dev, npm, PyPI, crates.io, pkg.go.dev, MDN, Flutter/Dart API docs, RFC/IETF), **Research & Q&A** (arXiv, Stack Overflow/Stack Exchange, Wikipedia, Hacker News), **Social & Media** (X/Twitter `@handle · Post`, Reddit `r/sub`, YouTube + `@timestamp`), **Design & PM** (Figma Design/FigJam/Slides, Linear & Jira ticket pills, Notion UUID-stripped titles, Google Docs/Sheets/Slides), and **Major News** publishers.
