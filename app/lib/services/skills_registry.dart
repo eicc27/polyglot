@@ -299,9 +299,8 @@ abstract final class SkillCompatibilityBridge {
       return null;
     }
     if (slashPath == './' || slashPath == '../') return null;
-    final resolved = p
-        .normalize(p.join(skillDir, slashPath))
-        .replaceAll('\\', '/');
+    final normalizedBase = skillDir.replaceAll('\\', '/');
+    final resolved = p.posix.normalize(p.posix.join(normalizedBase, slashPath));
     return '$resolved$fragment';
   }
 

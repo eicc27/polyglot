@@ -11,7 +11,7 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Recommended delivery order:** Ship foundational backend/UX primitives first (**A → B → C → D**), then personal customization & localization (**E → F**), then native multi-window & 10k-message perf (**G → H**).
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Reliability, Crash Recovery, Diagnostics + FTS5 Search & Export)* → **E+F+G+I** *(Localization/CJK, Shortcuts/Clipboard Paste, Quick-Prompt Window, Prompt Queue/Instant Send & Website Chips)* → **H** *(10k-message Performance Budgets & AST caching)*.
 
 ```mermaid
 flowchart LR
