@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_reducer.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/session/user_question.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/question/question_prompt_card.dart';
 
 void main() {
   group('PendingQuestionPrompt parsing & formatting', () {
@@ -296,5 +299,258 @@ void main() {
       expect(outgoing.first, contains('"action":"accept"'));
       expect(completed, ['el-1']);
     });
+
+    test('parses Antigravity elicitation/create q1 + q1_other (single & multi-select) without extra question step', () {
+      final now = DateTime.utc(2026, 12, 6, 10, 50);
+
+      // Single-select with q1_other
+      final singleReq = ElicitationRequest.fromJson(const {
+        'sessionId': 's-agy',
+        'toolCallId': 'call_11896441715780893445',
+        'mode': 'form',
+        'message': 'The agent has a question.',
+        'requestedSchema': {
+          'type': 'object',
+          'properties': {
+            'q1': {
+              'type': 'string',
+              'title': 'Which morning drink do you prefer?',
+              'oneOf': [
+                {'const': '1', 'title': '(Recommended) Coffee'},
+                {'const': '2', 'title': 'Tea'},
+              ],
+            },
+            'q1_other': {
+              'type': 'string',
+              'title': 'Other',
+              'description':
+                  'Optional free-form answer to: Which morning drink do you prefer?',
+            },
+          },
+        },
+      });
+      final singlePrompt = PendingQuestionPrompt.fromElicitationRequest(
+        singleReq,
+        now: now,
+      );
+      expect(singlePrompt.questions, hasLength(1));
+      expect(singlePrompt.questions.first.id, 'q1');
+      expect(singlePrompt.questions.first.noteFieldId, 'q1_other');
+      expect(singlePrompt.questions.first.allowOther, isTrue);
+      expect(singlePrompt.questions.first.options[0].isRecommended, isTrue);
+      expect(singlePrompt.questions.first.options[0].label, 'Coffee');
+
+      // Standard choice -> {"q1": "1"}
+      expect(
+        singlePrompt.buildElicitationContent({
+          'q1': const UserQuestionAnswer(selectedValues: ['1']),
+        }),
+        {'q1': '1'},
+      );
+      // Custom Other -> {"q1_other": "Matcha"} (no bogus Codex sentinel!)
+      expect(
+        singlePrompt.buildElicitationContent({
+          'q1': const UserQuestionAnswer(customText: 'Matcha'),
+        }),
+        {'q1_other': 'Matcha'},
+      );
+
+      // Multi-select array + q1_other
+      final multiReq = ElicitationRequest.fromJson(const {
+        'sessionId': 's-agy',
+        'toolCallId': 'call_15037180477999376910',
+        'mode': 'form',
+        'message': 'The agent has a question.',
+        'requestedSchema': {
+          'type': 'object',
+          'properties': {
+            'q1': {
+              'type': 'array',
+              'title': 'Which 2 fruits do you like?',
+              'items': {
+                'anyOf': [
+                  {'const': '1', 'title': 'Apple'},
+                  {'const': '2', 'title': 'Banana'},
+                  {'const': '3', 'title': 'Cherry'},
+                ],
+              },
+            },
+            'q1_other': {
+              'type': 'string',
+              'title': 'Other',
+            },
+          },
+        },
+      });
+      final multiPrompt = PendingQuestionPrompt.fromElicitationRequest(
+        multiReq,
+        now: now,
+      );
+      expect(multiPrompt.questions, hasLength(1));
+      expect(multiPrompt.questions.first.isMultiSelect, isTrue);
+      expect(
+        multiPrompt.buildElicitationContent({
+          'q1': const UserQuestionAnswer(
+            selectedValues: ['1', '3'],
+            customText: 'Mango',
+          ),
+        }),
+        {
+          'q1': ['1', '3'],
+          'q1_other': 'Mango',
+        },
+      );
+    });
+
+    test('completed tool_call_update does not reopen answered ask_question or downgrade live elicitation', () {
+      var seq = 0;
+      String nextId() => 'e-${++seq}';
+      final now = DateTime.utc(2026, 12, 6, 10, 50);
+      var state = const SessionSnapshot(
+        id: 's1',
+        agentProfileId: 'agy',
+        workspacePath: '',
+        status: SessionStatus.running,
+      );
+
+      // Live elicitation/create sets elicitationForm
+      final livePrompt = PendingQuestionPrompt.fromElicitationRequest(
+        ElicitationRequest.fromJson(const {
+          'toolCallId': 'call_same',
+          'mode': 'form',
+          'message': 'The agent has a question.',
+          'requestedSchema': {
+            'type': 'object',
+            'properties': {
+              'q1': {
+                'type': 'string',
+                'title': 'Pick one',
+                'oneOf': [
+                  {'const': '1', 'title': 'A'},
+                ],
+              },
+            },
+          },
+        }),
+        now: now,
+      );
+      state = SessionReducer.setPendingQuestion(
+        state,
+        prompt: livePrompt,
+        now: now,
+      ).state;
+
+      // Pending patch with same toolCallId must NOT downgrade elicitationForm -> followUpPrompt
+      state = SessionReducer.reduceUpdate(
+        state,
+        const ToolCallPatchUpdate(
+          toolCallId: 'call_same',
+          name: 'ask_question',
+          status: ToolCallStatus.pending,
+          rawInput: {
+            'questions': [
+              {'question': 'Pick one', 'options': ['A']},
+            ],
+          },
+        ),
+        now: now,
+        nextEntryId: nextId,
+      ).state;
+      expect(state.pendingQuestion?.mode, QuestionReplyMode.elicitationForm);
+
+      // Completed patch clears / never reopens pendingQuestion
+      state = SessionReducer.clearPendingQuestion(state).state;
+      state = SessionReducer.reduceUpdate(
+        state,
+        const ToolCallPatchUpdate(
+          toolCallId: 'call_same',
+          name: 'ask_question',
+          status: ToolCallStatus.completed,
+          rawInput: {
+            'questions': [
+              {'question': 'Pick one', 'options': ['A']},
+            ],
+          },
+        ),
+        now: now,
+        nextEntryId: nextId,
+      ).state;
+      expect(state.pendingQuestion, isNull);
+    });
+
+    testWidgets(
+      'QuestionPromptCard upgrades smoothly when same toolCallId transitions from tool_call (q_0) to elicitation/create (q1)',
+      (tester) async {
+        final now = DateTime.utc(2026, 12, 6, 10, 50);
+        final toolPrompt = PendingQuestionPrompt.tryFromAskQuestionTool(
+          toolCallId: 'call_shared_id',
+          name: 'ask_question',
+          title: 'Run ask_question',
+          rawInput: const {
+            'questions': [
+              {
+                'question': 'Which morning drink do you prefer?',
+                'options': ['(Recommended) Coffee', 'Tea'],
+              },
+            ],
+          },
+          now: now,
+        )!;
+        final elicitPrompt = PendingQuestionPrompt.fromElicitationRequest(
+          ElicitationRequest.fromJson(const {
+            'toolCallId': 'call_shared_id',
+            'mode': 'form',
+            'message': 'The agent has a question.',
+            'requestedSchema': {
+              'type': 'object',
+              'properties': {
+                'q1': {
+                  'type': 'string',
+                  'title': 'Which morning drink do you prefer?',
+                  'oneOf': [
+                    {'const': '1', 'title': '(Recommended) Coffee'},
+                    {'const': '2', 'title': 'Tea'},
+                  ],
+                },
+                'q1_other': {'type': 'string', 'title': 'Other'},
+              },
+            },
+          }),
+          now: now,
+        );
+
+        final notifier = ValueNotifier<PendingQuestionPrompt>(toolPrompt);
+        addTearDown(notifier.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: ValueListenableBuilder<PendingQuestionPrompt>(
+                valueListenable: notifier,
+                builder: (context, prompt, _) => QuestionPromptCard(
+                  prompt: prompt,
+                  onSubmit: (_) {},
+                  onDismiss: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Coffee'), findsOneWidget);
+
+        // Live upgrade with SAME prompt.id but different question ID (`q_0` -> `q1`)
+        notifier.value = elicitPrompt;
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Coffee'), findsOneWidget);
+        expect(find.text('Other…'), findsOneWidget);
+      },
+    );
   });
 }

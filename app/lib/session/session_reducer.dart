@@ -696,6 +696,32 @@ abstract final class SessionReducer {
           patch.title ?? existingTitle,
         ) ||
         state.pendingQuestion?.id == patch.toolCallId) {
+      if (existingIdx >= 0) {
+        entries.removeAt(existingIdx);
+      }
+      final isTerminal =
+          patch.status == ToolCallStatus.completed ||
+          patch.status == ToolCallStatus.failed;
+      if (isTerminal) {
+        return SessionReduceResult(
+          state.copyWith(
+            entries: List<TranscriptEntry>.unmodifiable(entries),
+            clearPendingQuestion: state.pendingQuestion?.id == patch.toolCallId,
+          ),
+        );
+      }
+      // Never downgrade a live mid-turn ACP `elicitation/create` form prompt
+      // back to a turn-based `followUpPrompt` when a status patch arrives.
+      final alreadyLiveForm =
+          state.pendingQuestion?.id == patch.toolCallId &&
+          state.pendingQuestion?.mode == QuestionReplyMode.elicitationForm;
+      if (alreadyLiveForm) {
+        return SessionReduceResult(
+          state.copyWith(
+            entries: List<TranscriptEntry>.unmodifiable(entries),
+          ),
+        );
+      }
       final candidateInput = patch.hasRawInput
           ? patch.rawInput
           : (existingIdx >= 0
@@ -708,9 +734,6 @@ abstract final class SessionReducer {
         rawInput: candidateInput,
         now: now,
       );
-      if (existingIdx >= 0) {
-        entries.removeAt(existingIdx);
-      }
       return SessionReduceResult(
         state.copyWith(
           entries: List<TranscriptEntry>.unmodifiable(entries),

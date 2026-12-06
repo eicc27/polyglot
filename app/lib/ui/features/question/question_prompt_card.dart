@@ -40,22 +40,33 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
   @override
   void didUpdateWidget(covariant QuestionPromptCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.prompt.id != widget.prompt.id) {
+    if (oldWidget.prompt.id != widget.prompt.id ||
+        oldWidget.prompt.mode != widget.prompt.mode) {
       _disposeControllers();
       _selectedByQuestion.clear();
       _otherEnabledByQuestion.clear();
       _activeIndex = 0;
-      _syncControllers();
+    }
+    _syncControllers();
+    if (widget.prompt.questions.isNotEmpty &&
+        _activeIndex >= widget.prompt.questions.length) {
+      _activeIndex = widget.prompt.questions.length - 1;
     }
   }
 
-  void _syncControllers() {
-    for (final q in widget.prompt.questions) {
+  TextEditingController _controllerFor(String questionId) =>
       _otherControllers.putIfAbsent(
-        q.id,
+        questionId,
         () => TextEditingController()..addListener(_onTextChanged),
       );
-      _otherFocusNodes.putIfAbsent(q.id, FocusNode.new);
+
+  FocusNode _focusNodeFor(String questionId) =>
+      _otherFocusNodes.putIfAbsent(questionId, FocusNode.new);
+
+  void _syncControllers() {
+    for (final q in widget.prompt.questions) {
+      _controllerFor(q.id);
+      _focusNodeFor(q.id);
       if (q.options.isEmpty) {
         _otherEnabledByQuestion[q.id] = true;
       }
@@ -359,8 +370,8 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
     final selected = _selectedByQuestion[q.id] ?? const <String>{};
     final otherActive =
         q.options.isEmpty || (_otherEnabledByQuestion[q.id] ?? false);
-    final controller = _otherControllers[q.id]!;
-    final focusNode = _otherFocusNodes[q.id]!;
+    final controller = _controllerFor(q.id);
+    final focusNode = _focusNodeFor(q.id);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -246,8 +246,10 @@ final class PendingQuestionPrompt {
       );
     }
 
-    // Identify Codex companion note fields (`_meta.codex.role == 'user_note'`)
-    // so they fold seamlessly into the parent question's inline "Other…" input.
+    // Identify companion free-text note/other fields so they fold seamlessly
+    // into the parent question's inline "Other…" input:
+    // - Codex: `_meta.codex.role == 'user_note'` (`<id>_note`)
+    // - Antigravity: `<id>_other` companion property alongside `<id>`
     final noteFieldByParent = <String, String>{};
     final noteFieldIds = <String>{};
     for (final entry in rawProps.entries) {
@@ -262,7 +264,15 @@ final class PendingQuestionPrompt {
           if (parentId != null && parentId.isNotEmpty) {
             noteFieldByParent[parentId] = key;
             noteFieldIds.add(key);
+            continue;
           }
+        }
+      }
+      if (key.endsWith('_other') && key.length > 6) {
+        final parentId = key.substring(0, key.length - 6);
+        if (rawProps.containsKey(parentId)) {
+          noteFieldByParent[parentId] = key;
+          noteFieldIds.add(key);
         }
       }
     }
@@ -453,12 +463,21 @@ final class PendingQuestionPrompt {
       }
 
       if (item.isMultiSelect) {
-        final values = <String>[
-          ...ans.selectedValues,
-          if (ans.hasCustomText) ans.customText!.trim(),
-        ];
-        if (values.isNotEmpty) {
-          content[item.id] = values;
+        if (item.noteFieldId != null) {
+          if (ans.selectedValues.isNotEmpty) {
+            content[item.id] = List<String>.of(ans.selectedValues);
+          }
+          if (ans.hasCustomText) {
+            content[item.noteFieldId!] = ans.customText!.trim();
+          }
+        } else {
+          final values = <String>[
+            ...ans.selectedValues,
+            if (ans.hasCustomText) ans.customText!.trim(),
+          ];
+          if (values.isNotEmpty) {
+            content[item.id] = values;
+          }
         }
         continue;
       }
@@ -466,8 +485,8 @@ final class PendingQuestionPrompt {
       if (item.noteFieldId != null) {
         if (ans.selectedValues.isNotEmpty) {
           content[item.id] = ans.selectedValues.first;
-        } else if (ans.hasCustomText) {
-          content[item.id] = item.otherSentinelValue ?? 'None of the above';
+        } else if (ans.hasCustomText && item.otherSentinelValue != null) {
+          content[item.id] = item.otherSentinelValue!;
         }
         if (ans.hasCustomText) {
           content[item.noteFieldId!] = ans.customText!.trim();
