@@ -560,5 +560,71 @@ void main() {
         registry.dispose();
       },
     );
+
+    test(
+      'pending provider handoff banner updates when switching models and disappears when reverting to origin provider',
+      () async {
+        final runner = _ScriptedProcessRunner(
+          supportsResume: true,
+          supportsLoad: true,
+        );
+        final registry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settings,
+          database: db,
+        );
+        final manager = SessionManager(
+          processRunner: runner,
+          eventBus: eventBus,
+          database: db,
+          agentRegistry: registry,
+        );
+
+        final session = manager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: tempDir.path,
+        );
+        await session.sendPrompt('Hello from Antigravity');
+        final originalAcpId = session.state.acpSessionId;
+
+        // 1. Switch from Antigravity -> Codex (6.2 Astra)
+        await session.switchProvider(
+          targetProfile: AgentPresets.codex(),
+          targetModelId: '6.2-astra',
+          cachedCapabilities: registry.capabilitiesFor('codex'),
+        );
+        var handoffs = session.state.entries
+            .whereType<ProviderHandoffEntry>()
+            .toList();
+        expect(handoffs, hasLength(1));
+        expect(handoffs.single.toAgentId, equals('codex'));
+        expect(handoffs.single.toModelLabel, equals('6.2 Astra'));
+
+        // 2. Before sending a turn, switch model within Codex -> 6.1 Sol
+        await session.selectModel('6.1-sol');
+        handoffs = session.state.entries
+            .whereType<ProviderHandoffEntry>()
+            .toList();
+        expect(handoffs, hasLength(1));
+        expect(handoffs.single.toModelLabel, equals('6.1 Sol'));
+
+        // 3. Before sending a turn, switch BACK to Antigravity -> banner disappears!
+        await session.switchProvider(
+          targetProfile: AgentPresets.agy(),
+          targetModelId: 'gemini-4-neon',
+          cachedCapabilities: registry.capabilitiesFor('agy'),
+        );
+        expect(
+          session.state.entries.whereType<ProviderHandoffEntry>(),
+          isEmpty,
+        );
+        expect(session.state.participatingAgentIds, equals(['agy']));
+        expect(session.state.acpSessionId, equals(originalAcpId));
+
+        await manager.closeAll();
+        manager.dispose();
+        registry.dispose();
+      },
+    );
   });
 }

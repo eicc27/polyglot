@@ -74,7 +74,10 @@ abstract final class SessionReducer {
   }
 
   /// Switches the active provider mid-thread (in-thread cross-provider relay)
-  /// and appends a subtle [ProviderHandoffEntry] divider.
+  /// and manages the pending trailing [ProviderHandoffEntry] divider:
+  /// - Switching from A → B appends a pending handoff banner (`from: A, to: B`).
+  /// - Switching again before sending a turn (B → C) coalesces/replaces it (`from: A, to: C`).
+  /// - Switching back to A before sending a turn cancels and removes the banner.
   static SessionReduceResult applyProviderSwitch(
     SessionSnapshot state, {
     required String toAgentId,
@@ -85,43 +88,87 @@ abstract final class SessionReducer {
     List<ConfigOption> cachedConfigOptions = const [],
     List<AvailableCommand> cachedCommands = const [],
     String? tierLabel,
+    String? restoredAcpSessionId,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
+    final hasPendingTail =
+        finalized.isNotEmpty && finalized.last is ProviderHandoffEntry;
+    final pendingTail = hasPendingTail
+        ? finalized.last as ProviderHandoffEntry
+        : null;
+    final originAgentId = pendingTail?.fromAgentId ?? state.agentProfileId;
+    final baseEntries = hasPendingTail
+        ? List<TranscriptEntry>.unmodifiable(
+            finalized.sublist(0, finalized.length - 1),
+          )
+        : finalized;
+
+    final revertedToOrigin = toAgentId == originAgentId;
     final diffCount = state.allDiffs.length;
     final note = diffCount > 0
         ? 'Summary + $diffCount ${diffCount == 1 ? 'diff' : 'diffs'} carried over'
-        : (finalized.isNotEmpty ? 'Conversation summary carried over' : null);
+        : (baseEntries.isNotEmpty ? 'Conversation summary carried over' : null);
 
-    final nextEntries = finalized.isNotEmpty
+    final nextEntries = (!revertedToOrigin && baseEntries.isNotEmpty)
         ? List<TranscriptEntry>.unmodifiable([
-            ...finalized,
+            ...baseEntries,
             ProviderHandoffEntry(
-              id: entryId,
+              id: pendingTail?.id ?? entryId,
               timestamp: now,
-              fromAgentId: state.agentProfileId,
+              fromAgentId: originAgentId,
               toAgentId: toAgentId,
               toAgentName: toAgentName,
               toModelLabel: toModelLabel,
               summaryNote: note,
             ),
           ])
-        : finalized;
+        : baseEntries;
 
-    final nextParticipants = <String>[
-      ...state.effectiveParticipatingAgentIds,
-      if (!state.effectiveParticipatingAgentIds.contains(toAgentId)) toAgentId,
-    ];
+    // Derive participating agents cleanly from committed history + active target
+    // so cancelling a pending switch never leaves an unused ghost provider icon.
+    final nextParticipants = <String>[];
+    void addParticipant(String? aid) {
+      if (aid != null && aid.isNotEmpty && !nextParticipants.contains(aid)) {
+        nextParticipants.add(aid);
+      }
+    }
+
+    for (final entry in baseEntries) {
+      switch (entry) {
+        case AssistantMessageEntry(:final agentId):
+          addParticipant(agentId);
+        case ToolCallEntry(:final agentId):
+          addParticipant(agentId);
+        case ThoughtEntry(:final agentId):
+          addParticipant(agentId);
+        case ProviderHandoffEntry(:final fromAgentId, :final toAgentId):
+          addParticipant(fromAgentId);
+          addParticipant(toAgentId);
+        case UserPromptEntry():
+          break;
+      }
+    }
+    if (nextParticipants.isEmpty) {
+      addParticipant(originAgentId);
+    }
+    addParticipant(toAgentId);
+
+    final canRestoreAcp =
+        revertedToOrigin &&
+        restoredAcpSessionId != null &&
+        restoredAcpSessionId.isNotEmpty;
 
     return SessionReduceResult(
       state.copyWith(
         agentProfileId: toAgentId,
-        clearAcpSessionId: true,
+        acpSessionId: canRestoreAcp ? restoredAcpSessionId : null,
+        clearAcpSessionId: !canRestoreAcp,
         status: SessionStatus.idle,
         activityState: AgentActivityState.idle,
         entries: nextEntries,
         configOptions: cachedConfigOptions,
         availableCommands: cachedCommands,
-        isColdRestored: false,
+        isColdRestored: canRestoreAcp,
         participatingAgentIds: List<String>.unmodifiable(nextParticipants),
         activeTierLabel: tierLabel,
         updatedAt: now,
@@ -129,6 +176,36 @@ abstract final class SessionReducer {
         clearError: true,
       ),
       activityTransition: AgentActivityState.idle,
+    );
+  }
+
+  /// Updates the displayed target model label on a pending trailing
+  /// [ProviderHandoffEntry] when the user picks another model on the newly
+  /// selected provider before sending the next prompt.
+  static SessionSnapshot updatePendingHandoffModel(
+    SessionSnapshot state, {
+    required String? modelLabel,
+  }) {
+    if (state.entries.isEmpty || state.entries.last is! ProviderHandoffEntry) {
+      return state;
+    }
+    final tail = state.entries.last as ProviderHandoffEntry;
+    if (tail.toAgentId != state.agentProfileId ||
+        tail.toModelLabel == modelLabel) {
+      return state;
+    }
+    final updatedEntries = List<TranscriptEntry>.of(state.entries);
+    updatedEntries[updatedEntries.length - 1] = ProviderHandoffEntry(
+      id: tail.id,
+      timestamp: tail.timestamp,
+      fromAgentId: tail.fromAgentId,
+      toAgentId: tail.toAgentId,
+      toAgentName: tail.toAgentName,
+      toModelLabel: modelLabel,
+      summaryNote: tail.summaryNote,
+    );
+    return state.copyWith(
+      entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
     );
   }
 

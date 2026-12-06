@@ -119,6 +119,7 @@ final class SessionController extends ChangeNotifier {
   bool _disposed = false;
   bool _suppressReplayChunks = false;
   final Set<String> _suppressedPlanToolIds = <String>{};
+  final Map<String, String> _stashedAcpSessionIds = <String, String>{};
 
   /// Optional structured handoff context prepended on the very next prompt
   /// (populated after in-thread provider relay or Tier-3 cold restart fallback).
@@ -529,9 +530,23 @@ final class SessionController extends ChangeNotifier {
       return;
     }
 
+    // Stash current agent's ACP session ID so if the user changes their mind
+    // and switches back before sending a prompt, we can natively resume it.
+    final prevAcpId = _state.acpSessionId;
+    if (prevAcpId != null && prevAcpId.isNotEmpty) {
+      _stashedAcpSessionIds[_profile.id] = prevAcpId;
+    }
+
+    final pendingTail =
+        _state.entries.isNotEmpty && _state.entries.last is ProviderHandoffEntry
+        ? _state.entries.last as ProviderHandoffEntry
+        : null;
+    final revertingToOrigin =
+        pendingTail != null && pendingTail.fromAgentId == targetProfile.id;
+
     // Build structured context BEFORE clearing active connection so the next
     // prompt turn seamlessly carries prior conversation + diffs into the new agent.
-    final handoff = _state.entries.isNotEmpty
+    final handoff = (!revertingToOrigin && _state.entries.isNotEmpty)
         ? _state.buildHandoffContext()
         : null;
 
@@ -548,7 +563,11 @@ final class SessionController extends ChangeNotifier {
     _executableOverride = executableOverride;
     _preferredModelId = targetModelId;
     _preferredThoughtLevel = targetThoughtLevel;
-    _pendingHandoffContext = (handoff != null && handoff.isNotEmpty)
+    final restoredAcpId = revertingToOrigin
+        ? _stashedAcpSessionIds[targetProfile.id]
+        : null;
+    _pendingHandoffContext =
+        (restoredAcpId == null && handoff != null && handoff.isNotEmpty)
         ? handoff
         : null;
 
@@ -584,6 +603,7 @@ final class SessionController extends ChangeNotifier {
         cachedConfigOptions: cachedOptions,
         cachedCommands: cachedCapabilities?.commands ?? const [],
         tierLabel: cachedCapabilities?.tierLabel,
+        restoredAcpSessionId: restoredAcpId,
       ),
     );
     _persistNow();
@@ -632,6 +652,10 @@ final class SessionController extends ChangeNotifier {
             ),
           );
         }
+        nextState = SessionReducer.updatePendingHandoffModel(
+          nextState,
+          modelLabel: nextState.currentModelLabel,
+        );
         _updateState(nextState);
         onLiveCapabilities?.call(
           agentId: _profile.id,
@@ -649,12 +673,20 @@ final class SessionController extends ChangeNotifier {
     final updated = _state.configOptions
         .map((opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt)
         .toList(growable: false);
-    if (configId == _state.modelConfigOption?.id) _preferredModelId = value;
+    final isModel = configId == _state.modelConfigOption?.id;
+    if (isModel) _preferredModelId = value;
     if (configId == _state.thoughtLevelConfigOption?.id) {
       _preferredThoughtLevel = value;
     }
     if (configId == _state.modeConfigOption?.id) _preferredModeId = value;
-    _updateState(_state.copyWith(configOptions: updated));
+    var nextState = _state.copyWith(configOptions: updated);
+    if (isModel) {
+      nextState = SessionReducer.updatePendingHandoffModel(
+        nextState,
+        modelLabel: nextState.currentModelLabel,
+      );
+    }
+    _updateState(nextState);
   }
 
   /// Switches the active model, preferring `session/set_config_option` and
