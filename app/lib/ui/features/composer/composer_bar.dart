@@ -614,7 +614,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         child: Row(
           children: [
             Icon(
-              PolyglotIcons.spark,
+              PolyglotIcons.folderOff,
               size: 14,
               color: isFolderless ? colors.accentPrimary : colors.textMuted,
             ),
@@ -1882,7 +1882,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            PolyglotIcons.folder,
+            hasFolder ? PolyglotIcons.folder : PolyglotIcons.folderOff,
             size: 13.5,
             color: hasFolder ? colors.textSecondary : colors.textMuted,
           ),

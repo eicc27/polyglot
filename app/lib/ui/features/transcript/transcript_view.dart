@@ -19,6 +19,7 @@ import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
+import '../question/question_prompt_card.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
 
@@ -248,7 +249,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                     ),
                                 onViewFullDiff: widget.onOpenDiffInReview,
                               )
-                            : const SizedBox.shrink(),
+                            : (state.pendingQuestion != null
+                                  ? QuestionPromptCard(
+                                      prompt: state.pendingQuestion!,
+                                      onSubmit: (answers) => unawaited(
+                                        widget.controller.submitQuestionAnswers(
+                                          answers,
+                                        ),
+                                      ),
+                                      onDismiss: widget
+                                          .controller
+                                          .dismissPendingQuestion,
+                                    )
+                                  : const SizedBox.shrink()),
                       ),
                       ComposerBar(
                         controller: widget.composerController,

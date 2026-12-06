@@ -196,6 +196,7 @@ abstract class AgentAdapter {
     String? executableOverride,
     LogBuffer? logBuffer,
     PermissionRequestHandler? onPermissionRequest,
+    ElicitationRequestHandler? onElicitationRequest,
   }) => AgentConnection.connect(
     profile: profile,
     processRunner: runner,
@@ -203,6 +204,7 @@ abstract class AgentAdapter {
     executableOverride: executableOverride,
     logBuffer: logBuffer,
     onPermissionRequest: onPermissionRequest,
+    onElicitationRequest: onElicitationRequest,
     initializeTimeout: connectTimeout,
   );
 

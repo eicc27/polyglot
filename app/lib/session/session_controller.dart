@@ -11,12 +11,14 @@ import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/app_paths.dart';
 import '../infra/log_buffer.dart';
+import '../infra/platform_browser.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
 import 'session_reducer.dart';
 import 'transcript_models.dart';
+import 'user_question.dart';
 
 /// Factory hook for establishing an [AgentConnection] (injectable for tests).
 typedef AgentConnectionFactory = Future<AgentConnection> Function({
@@ -114,11 +116,14 @@ final class SessionController extends ChangeNotifier {
   SessionSnapshot _state;
   AgentConnection? _connection;
   StreamSubscription<SessionUpdateEvent>? _updateSub;
+  StreamSubscription<ElicitationCompleteEvent>? _elicitationCompleteSub;
   Completer<PermissionOutcome>? _permissionCompleter;
+  Completer<ElicitationResponse>? _elicitationCompleter;
   int _entryCounter = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
   final Set<String> _suppressedPlanToolIds = <String>{};
+  final Set<String> _suppressedQuestionToolIds = <String>{};
   final Map<String, String> _stashedAcpSessionIds = <String, String>{};
 
   /// Optional structured handoff context prepended on the very next prompt
@@ -190,7 +195,15 @@ final class SessionController extends ChangeNotifier {
       // Subscribe before session/load so non-replay updates (commands, options)
       // are captured while duplicate replayed history chunks are suppressed.
       await _updateSub?.cancel();
+      await _elicitationCompleteSub?.cancel();
+      conn.client.onElicitationRequest = _handleElicitationRequest;
       _updateSub = conn.client.updates.listen(_handleSessionUpdate);
+      _elicitationCompleteSub = conn.client.elicitationCompletions.listen((ev) {
+        if (_disposed) return;
+        if (_state.pendingQuestion?.id == ev.elicitationId) {
+          _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+        }
+      });
 
       // Attach Polyglot's built-in local loopback Plan MCP server & strict
       // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
@@ -397,14 +410,21 @@ final class SessionController extends ChangeNotifier {
       return;
     }
 
-    // Track internal plan checklist / Guardian Review tool calls so follow-up
-    // status patches never create phantom "Tool call" transcript cards.
+    // Track internal plan checklist / Guardian Review & ask_question tool calls
+    // so follow-up status patches never create phantom "Tool call" rows.
     if (update is ToolCallStartUpdate &&
         SessionReducer.isInternalPlanToolCall(update)) {
       _suppressedPlanToolIds.add(update.toolCallId);
+    } else if (update is ToolCallStartUpdate &&
+        PendingQuestionPrompt.isAskQuestionTool(update.name, update.title)) {
+      _suppressedQuestionToolIds.add(update.toolCallId);
     } else if (update is ToolCallPatchUpdate &&
         (_suppressedPlanToolIds.contains(update.toolCallId) ||
             update.toolCallId.startsWith('plan-review:'))) {
+      return;
+    } else if (update is ToolCallPatchUpdate &&
+        _suppressedQuestionToolIds.contains(update.toolCallId) &&
+        !update.hasRawInput) {
       return;
     }
 
@@ -551,8 +571,14 @@ final class SessionController extends ChangeNotifier {
         : null;
 
     // Tear down old agent connection cleanly (without marking controller disposed).
+    if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
+      _elicitationCompleter!.complete(const ElicitationResponse.cancel());
+      _elicitationCompleter = null;
+    }
     await _updateSub?.cancel();
     _updateSub = null;
+    await _elicitationCompleteSub?.cancel();
+    _elicitationCompleteSub = null;
     final oldConn = _connection;
     _connection = null;
     if (oldConn != null) {
@@ -611,6 +637,11 @@ final class SessionController extends ChangeNotifier {
 
   /// Cancels the currently running turn via `session/cancel`.
   void cancelTurn() {
+    if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
+      _elicitationCompleter!.complete(const ElicitationResponse.cancel());
+      _elicitationCompleter = null;
+      _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+    }
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || !_state.isBusy) return;
@@ -865,6 +896,83 @@ final class SessionController extends ChangeNotifier {
     return completer.future;
   }
 
+  /// Submits answers for the active [SessionSnapshot.pendingQuestion], whether
+  /// it originated from Antigravity's turn-based `ask_question` tool or a live
+  /// ACP `elicitation/create` (`form` / `url`) request.
+  Future<void> submitQuestionAnswers(
+    Map<String, UserQuestionAnswer> answers,
+  ) async {
+    final pending = _state.pendingQuestion;
+    if (pending == null || _disposed) return;
+
+    switch (pending.mode) {
+      case QuestionReplyMode.followUpPrompt:
+        final formatted = pending.formatFollowUpPrompt(answers).trim();
+        _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+        if (formatted.isNotEmpty) {
+          await sendPrompt(formatted);
+        }
+      case QuestionReplyMode.elicitationForm:
+        final completer = _elicitationCompleter;
+        _elicitationCompleter = null;
+        final content = pending.buildElicitationContent(answers);
+        _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(ElicitationResponse.accept(content));
+        }
+      case QuestionReplyMode.elicitationUrl:
+        final url = pending.url;
+        if (url != null && url.trim().isNotEmpty) {
+          await PlatformBrowser.openUrl(url);
+        }
+        final completer = _elicitationCompleter;
+        _elicitationCompleter = null;
+        _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(const ElicitationResponse.accept());
+        }
+    }
+  }
+
+  /// Dismisses or cancels the active [SessionSnapshot.pendingQuestion].
+  void dismissPendingQuestion({bool decline = false}) {
+    final completer = _elicitationCompleter;
+    _elicitationCompleter = null;
+    if (_state.pendingQuestion != null) {
+      _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+    }
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(
+        decline
+            ? const ElicitationResponse.decline()
+            : const ElicitationResponse.cancel(),
+      );
+    }
+  }
+
+  Future<ElicitationResponse> _handleElicitationRequest(
+    ElicitationRequest request,
+  ) async {
+    if (_disposed || autoCancelPermissions) {
+      return const ElicitationResponse.cancel();
+    }
+    final prompt = PendingQuestionPrompt.fromElicitationRequest(
+      request,
+      now: _clock(),
+    );
+    final completer = Completer<ElicitationResponse>();
+    _elicitationCompleter = completer;
+    _applyReduceResult(
+      SessionReducer.setPendingQuestion(
+        _state,
+        prompt: prompt,
+        now: _clock(),
+      ),
+      errorDetail: prompt.questions.firstOrNull?.question ?? prompt.message,
+    );
+    return completer.future;
+  }
+
   void _applyReduceResult(SessionReduceResult result, {String? errorDetail}) {
     _updateState(result.state, persist: false);
     final transition = result.activityTransition;
@@ -906,8 +1014,14 @@ final class SessionController extends ChangeNotifier {
       _permissionCompleter!.complete(const PermissionCancelled());
       _permissionCompleter = null;
     }
+    if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
+      _elicitationCompleter!.complete(const ElicitationResponse.cancel());
+      _elicitationCompleter = null;
+    }
     await _updateSub?.cancel();
     _updateSub = null;
+    await _elicitationCompleteSub?.cancel();
+    _elicitationCompleteSub = null;
     final conn = _connection;
     _connection = null;
     if (conn != null) {

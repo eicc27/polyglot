@@ -86,6 +86,7 @@ final class AgentConnection extends ChangeNotifier {
     String? workingDirectory,
     LogBuffer? logBuffer,
     PermissionRequestHandler? onPermissionRequest,
+    ElicitationRequestHandler? onElicitationRequest,
     ClientInfo clientInfo = const ClientInfo(
       name: 'polyglot',
       version: '0.1.0',
@@ -134,6 +135,7 @@ final class AgentConnection extends ChangeNotifier {
       incomingBytes: process.stdout,
       outgoingSink: process.stdin,
       onPermissionRequest: onPermissionRequest,
+      onElicitationRequest: onElicitationRequest,
     );
 
     // Subscribe once before initialize so startup errors and wire frames are logged.
@@ -166,7 +168,9 @@ final class AgentConnection extends ChangeNotifier {
       final initResult = await client
           .initialize(
             clientInfo: clientInfo,
-            clientCapabilities: const ClientCapabilities(),
+            clientCapabilities: const ClientCapabilities(
+              elicitation: ElicitationCapabilities(form: true, url: true),
+            ),
           )
           .timeout(initializeTimeout);
 

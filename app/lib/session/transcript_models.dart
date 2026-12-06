@@ -7,6 +7,7 @@ import '../agents/agent_adapter.dart';
 import '../agents/agent_connection.dart';
 import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
+import 'user_question.dart';
 
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
@@ -477,6 +478,7 @@ final class SessionSnapshot {
     this.plan = const [],
     this.usage = const SessionUsage(),
     this.pendingPermission,
+    this.pendingQuestion,
     this.lastStopReason,
     this.error,
     this.isColdRestored = false,
@@ -506,6 +508,7 @@ final class SessionSnapshot {
   final List<PlanEntry> plan;
   final SessionUsage usage;
   final PendingPermission? pendingPermission;
+  final PendingQuestionPrompt? pendingQuestion;
   final StopReason? lastStopReason;
   final AgentError? error;
   final bool isColdRestored;
@@ -856,6 +859,8 @@ final class SessionSnapshot {
     SessionUsage? usage,
     PendingPermission? pendingPermission,
     bool clearPendingPermission = false,
+    PendingQuestionPrompt? pendingQuestion,
+    bool clearPendingQuestion = false,
     StopReason? lastStopReason,
     AgentError? error,
     bool clearError = false,
@@ -886,6 +891,9 @@ final class SessionSnapshot {
     pendingPermission: clearPendingPermission
         ? null
         : (pendingPermission ?? this.pendingPermission),
+    pendingQuestion: clearPendingQuestion
+        ? null
+        : (pendingQuestion ?? this.pendingQuestion),
     lastStopReason: lastStopReason ?? this.lastStopReason,
     error: clearError ? null : (error ?? this.error),
     isColdRestored: isColdRestored ?? this.isColdRestored,

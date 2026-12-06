@@ -39,17 +39,36 @@ final class AgentInfo {
   };
 }
 
+/// Elicitation capabilities advertised by the client in `initialize`.
+///
+/// Enables ACP agents (such as Codex) to send structured `elicitation/create`
+/// requests for interactive form questions (`form`) and OAuth / browser URL
+/// flows (`url`).
+final class ElicitationCapabilities {
+  const ElicitationCapabilities({this.form = true, this.url = true});
+
+  final bool form;
+  final bool url;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (form) 'form': <String, Object?>{},
+    if (url) 'url': <String, Object?>{},
+  };
+}
+
 /// Client capabilities advertised in `initialize`.
 ///
 /// Per ADR 0002, Polyglot does not advertise `fs/*` or `terminal/*` client
 /// capabilities; agents execute file and shell actions with their own tools.
 final class ClientCapabilities {
-  const ClientCapabilities({this.meta});
+  const ClientCapabilities({this.elicitation, this.meta});
 
+  final ElicitationCapabilities? elicitation;
   final Map<String, Object?>? meta;
 
   Map<String, Object?> toJson() => <String, Object?>{
-    if (meta != null) '_meta': meta,
+    if (elicitation != null) 'elicitation': elicitation!.toJson(),
+    '_meta': ?meta,
   };
 }
 
@@ -149,6 +168,7 @@ final class McpCapabilities {
 final class AgentCapabilities {
   const AgentCapabilities({
     this.loadSession = false,
+    this.supportsLogout = false,
     this.promptCapabilities = const PromptCapabilities(),
     this.sessionCapabilities = const SessionCapabilities(),
     this.mcpCapabilities = const McpCapabilities(),
@@ -168,11 +188,15 @@ final class AgentCapabilities {
       json['mcpCapabilities'] ?? json['mcp_capabilities'],
       context: 'mcpCapabilities',
     );
+    final authMap = optionalJsonMap(json['auth'], context: 'auth');
+    final supportsLogout =
+        authMap != null && authMap['logout'] != null && authMap['logout'] != false;
     return AgentCapabilities(
       loadSession:
           optionalBool(json, 'loadSession') ??
           optionalBool(json, 'load_session') ??
           false,
+      supportsLogout: supportsLogout,
       promptCapabilities: promptMap != null
           ? PromptCapabilities.fromJson(promptMap)
           : const PromptCapabilities(),
@@ -187,6 +211,7 @@ final class AgentCapabilities {
   }
 
   final bool loadSession;
+  final bool supportsLogout;
   final PromptCapabilities promptCapabilities;
   final SessionCapabilities sessionCapabilities;
   final McpCapabilities mcpCapabilities;
@@ -194,16 +219,22 @@ final class AgentCapabilities {
 
   Map<String, Object?> toJson() => <String, Object?>{
     'loadSession': loadSession,
+    if (supportsLogout) 'auth': <String, Object?>{'logout': <String, Object?>{}},
     'promptCapabilities': promptCapabilities.toJson(),
     'sessionCapabilities': sessionCapabilities.toJson(),
     'mcpCapabilities': mcpCapabilities.toJson(),
-    if (meta != null) '_meta': meta,
+    '_meta': ?meta,
   };
 }
 
 /// Authentication method offered by an agent.
 final class AuthMethod {
-  const AuthMethod({required this.id, required this.name, this.description});
+  const AuthMethod({
+    required this.id,
+    required this.name,
+    this.description,
+    this.meta,
+  });
 
   factory AuthMethod.fromJson(Map<String, Object?> json) => AuthMethod(
     id: requireString(json, 'id', context: 'AuthMethod'),
@@ -211,16 +242,24 @@ final class AuthMethod {
         optionalString(json, 'name') ??
         requireString(json, 'id', context: 'AuthMethod'),
     description: optionalString(json, 'description'),
+    meta: optionalJsonMap(json['_meta'], context: 'AuthMethod._meta'),
   );
 
   final String id;
   final String name;
   final String? description;
+  final Map<String, Object?>? meta;
+
+  bool get isApiKey =>
+      id.toLowerCase().contains('api-key') ||
+      id.toLowerCase().contains('apikey') ||
+      (meta?.containsKey('api-key') ?? false);
 
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
     'name': name,
-    if (description != null) 'description': description,
+    'description': ?description,
+    '_meta': ?meta,
   };
 }
 
@@ -1041,4 +1080,109 @@ final class PermissionCancelled extends PermissionOutcome {
   Map<String, Object?> toResponseJson() => <String, Object?>{
     'outcome': <String, Object?>{'outcome': 'cancelled'},
   };
+}
+
+/// Incoming ACP `elicitation/create` request sent by an agent to gather
+/// structured user form input (`mode: "form"`) or prompt the user to visit an
+/// external OAuth / verification URL (`mode: "url"`).
+final class ElicitationRequest {
+  const ElicitationRequest({
+    required this.mode,
+    required this.message,
+    this.sessionId,
+    this.toolCallId,
+    this.requestId,
+    this.elicitationId,
+    this.url,
+    this.requestedSchema,
+    this.meta,
+  });
+
+  factory ElicitationRequest.fromJson(Map<String, Object?> json) =>
+      ElicitationRequest(
+        mode: optionalString(json, 'mode') ?? 'form',
+        message: optionalString(json, 'message') ?? '',
+        sessionId: optionalString(json, 'sessionId'),
+        toolCallId: optionalString(json, 'toolCallId'),
+        requestId: json['requestId'],
+        elicitationId: optionalString(json, 'elicitationId'),
+        url: optionalString(json, 'url'),
+        requestedSchema: optionalJsonMap(
+          json['requestedSchema'],
+          context: 'ElicitationRequest.requestedSchema',
+        ),
+        meta: optionalJsonMap(json['_meta'], context: 'ElicitationRequest._meta'),
+      );
+
+  final String mode;
+  final String message;
+  final String? sessionId;
+  final String? toolCallId;
+  final Object? requestId;
+  final String? elicitationId;
+  final String? url;
+  final Map<String, Object?>? requestedSchema;
+  final Map<String, Object?>? meta;
+
+  bool get isUrlMode => mode == 'url';
+  bool get isFormMode => mode == 'form' || mode == 'openai/form';
+}
+
+/// User decision returned for an ACP `elicitation/create` request.
+enum ElicitationAction {
+  accept('accept'),
+  decline('decline'),
+  cancel('cancel');
+
+  const ElicitationAction(this.wireValue);
+  final String wireValue;
+}
+
+/// Response payload returned to the agent for `elicitation/create`.
+final class ElicitationResponse {
+  const ElicitationResponse({
+    required this.action,
+    this.content,
+    this.meta,
+  });
+
+  const ElicitationResponse.accept([this.content, this.meta])
+    : action = ElicitationAction.accept;
+
+  const ElicitationResponse.decline()
+    : action = ElicitationAction.decline,
+      content = null,
+      meta = null;
+
+  const ElicitationResponse.cancel()
+    : action = ElicitationAction.cancel,
+      content = null,
+      meta = null;
+
+  final ElicitationAction action;
+  final Map<String, Object?>? content;
+  final Map<String, Object?>? meta;
+
+  Map<String, Object?> toResponseJson() => <String, Object?>{
+    'action': action.wireValue,
+    'content': ?content,
+    '_meta': ?meta,
+  };
+}
+
+/// Incoming ACP `elicitation/complete` notification sent when an out-of-band
+/// URL elicitation finishes.
+final class ElicitationCompleteEvent {
+  const ElicitationCompleteEvent({required this.elicitationId});
+
+  factory ElicitationCompleteEvent.fromJson(Map<String, Object?> json) =>
+      ElicitationCompleteEvent(
+        elicitationId: requireString(
+          json,
+          'elicitationId',
+          context: 'ElicitationCompleteEvent',
+        ),
+      );
+
+  final String elicitationId;
 }

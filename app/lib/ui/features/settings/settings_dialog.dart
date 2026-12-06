@@ -951,6 +951,7 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
                 child: ProviderIcon(
                   kind: widget.adapter.providerKind,
                   size: 18,
+                  branded: true,
                 ),
               ),
             ),

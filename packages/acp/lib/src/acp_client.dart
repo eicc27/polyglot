@@ -9,6 +9,11 @@ typedef PermissionRequestHandler = Future<PermissionOutcome> Function(
   PermissionRequest request,
 );
 
+/// Callback invoked when the agent sends `elicitation/create` (`form` or `url`).
+typedef ElicitationRequestHandler = Future<ElicitationResponse> Function(
+  ElicitationRequest request,
+);
+
 /// Typed client for speaking the Agent Client Protocol (ACP) over [JsonRpcPeer].
 final class AcpClient {
   /// Creates an [AcpClient] backed by raw stdio byte streams.
@@ -16,6 +21,7 @@ final class AcpClient {
     required Stream<List<int>> incomingBytes,
     required StreamSink<List<int>> outgoingSink,
     PermissionRequestHandler? onPermissionRequest,
+    ElicitationRequestHandler? onElicitationRequest,
     DateTime Function()? clock,
   }) => AcpClient(
     peer: JsonRpcPeer.fromByteStreams(
@@ -24,13 +30,22 @@ final class AcpClient {
       clock: clock,
     ),
     onPermissionRequest: onPermissionRequest,
+    onElicitationRequest: onElicitationRequest,
   );
 
   /// Creates an [AcpClient] over an existing [JsonRpcPeer].
-  AcpClient({required this._peer, this._onPermissionRequest}) {
+  AcpClient({
+    required this._peer,
+    this._onPermissionRequest,
+    this._onElicitationRequest,
+  }) {
     _peer.registerRequestHandler(
       'session/request_permission',
       _handlePermissionRequest,
+    );
+    _peer.registerRequestHandler(
+      'elicitation/create',
+      _handleElicitationRequest,
     );
     _notificationSub = _peer.notifications.listen(
       _handleNotification,
@@ -38,20 +53,30 @@ final class AcpClient {
         if (!_updates.isClosed) {
           unawaited(_updates.close());
         }
+        if (!_elicitationCompletions.isClosed) {
+          unawaited(_elicitationCompletions.close());
+        }
       },
     );
   }
 
   final JsonRpcPeer _peer;
   PermissionRequestHandler? _onPermissionRequest;
+  ElicitationRequestHandler? _onElicitationRequest;
   final StreamController<SessionUpdateEvent> _updates =
       StreamController<SessionUpdateEvent>.broadcast();
+  final StreamController<ElicitationCompleteEvent> _elicitationCompletions =
+      StreamController<ElicitationCompleteEvent>.broadcast();
   final StreamController<AcpTransportException> _parseErrors =
       StreamController<AcpTransportException>.broadcast();
   late final StreamSubscription<JsonRpcNotification> _notificationSub;
 
   /// Stream of typed `session/update` notifications from the agent.
   Stream<SessionUpdateEvent> get updates => _updates.stream;
+
+  /// Stream of `elicitation/complete` notifications from the agent.
+  Stream<ElicitationCompleteEvent> get elicitationCompletions =>
+      _elicitationCompletions.stream;
 
   /// Stream of raw incoming and outgoing NDJSON lines.
   Stream<AcpWireLogEntry> get wireLogs => _peer.wireLogs;
@@ -69,6 +94,11 @@ final class AcpClient {
   /// Sets or replaces the handler for incoming `session/request_permission` calls.
   set onPermissionRequest(PermissionRequestHandler? handler) {
     _onPermissionRequest = handler;
+  }
+
+  /// Sets or replaces the handler for incoming `elicitation/create` calls.
+  set onElicitationRequest(ElicitationRequestHandler? handler) {
+    _onElicitationRequest = handler;
   }
 
   /// Performs the initial ACP capability negotiation (`initialize`).
@@ -89,10 +119,19 @@ final class AcpClient {
   }
 
   /// Triggers an agent-offered authentication method (`authenticate`).
-  Future<void> authenticate({required String methodId}) async {
+  Future<void> authenticate({
+    required String methodId,
+    Map<String, Object?>? meta,
+  }) async {
     await _peer.sendRequest('authenticate', <String, Object?>{
       'methodId': methodId,
+      '_meta': ?meta,
     });
+  }
+
+  /// Signs out of the current agent account (`logout`).
+  Future<void> logout() async {
+    await _peer.sendRequest('logout', const <String, Object?>{});
   }
 
   /// Starts a new session in [cwd] (`session/new`).
@@ -234,6 +273,25 @@ final class AcpClient {
   }
 
   void _handleNotification(JsonRpcNotification notification) {
+    if (notification.method == 'elicitation/complete') {
+      final params = notification.params;
+      if (params != null) {
+        try {
+          final event = ElicitationCompleteEvent.fromJson(params);
+          if (!_elicitationCompletions.isClosed) {
+            _elicitationCompletions.add(event);
+          }
+        } on FormatException catch (error) {
+          _emitParseError(
+            AcpTransportException(
+              'Failed to parse elicitation/complete: ${error.message}',
+              cause: error,
+            ),
+          );
+        }
+      }
+      return;
+    }
     if (notification.method != 'session/update') return;
     final params = notification.params;
     if (params == null) {
@@ -278,6 +336,25 @@ final class AcpClient {
     return outcome.toResponseJson();
   }
 
+  Future<Map<String, Object?>> _handleElicitationRequest(
+    JsonRpcIncomingRequest request,
+  ) async {
+    final params = request.params;
+    if (params == null) {
+      throw const JsonRpcError(
+        code: AcpErrorCodes.invalidParams,
+        message: 'Missing params for elicitation/create.',
+      );
+    }
+    final parsed = ElicitationRequest.fromJson(params);
+    final handler = _onElicitationRequest;
+    if (handler == null) {
+      return const ElicitationResponse.cancel().toResponseJson();
+    }
+    final outcome = await handler(parsed);
+    return outcome.toResponseJson();
+  }
+
   void _emitParseError(AcpTransportException error) {
     if (!_parseErrors.isClosed) {
       _parseErrors.add(error);
@@ -289,6 +366,9 @@ final class AcpClient {
     await _notificationSub.cancel();
     await _peer.close();
     if (!_updates.isClosed) await _updates.close();
+    if (!_elicitationCompletions.isClosed) {
+      await _elicitationCompletions.close();
+    }
     if (!_parseErrors.isClosed) await _parseErrors.close();
   }
 }

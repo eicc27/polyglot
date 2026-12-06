@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
+import '../infra/app_paths.dart';
 import '../infra/log_buffer.dart';
+import '../infra/platform_browser.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/process_runner.dart';
 import '../services/app_settings.dart';
@@ -335,15 +337,21 @@ final class AgentRegistry extends ChangeNotifier {
         authMethods: [
           AuthMethod(
             id: 'chat-gpt',
-            name: 'ChatGPT Subscription (OAuth)',
+            name: 'ChatGPT',
             description:
                 'Sign in with your ChatGPT Plus / Pro account in the browser.',
+          ),
+          AuthMethod(
+            id: 'chat-gpt-device-code',
+            name: 'ChatGPT (device code)',
+            description:
+                'Sign in to ChatGPT by opening a verification page and entering a one-time code.',
           ),
           AuthMethod(
             id: 'api-key',
             name: 'OpenAI API Key',
             description:
-                'Use a pay-as-you-go OPENAI_API_KEY from your environment or keychain.',
+                'Use a pay-as-you-go OPENAI_API_KEY from your environment or input.',
           ),
         ],
         configOptions: [
@@ -686,10 +694,129 @@ final class AgentRegistry extends ChangeNotifier {
     }
   }
 
-  /// Runs ACP `authenticate(methodId)` for [agentId] (e.g., Codex ChatGPT OAuth or API key).
+  /// Resolves an existing directory safe for short-lived agent connections
+  /// (prefers [workingDirectory] when valid, otherwise Polyglot's scratch dir).
+  Future<String> _resolveAuthCwd(String? workingDirectory) async {
+    final trimmed = workingDirectory?.trim();
+    if (trimmed != null &&
+        trimmed.isNotEmpty &&
+        await Directory(trimmed).exists()) {
+      return trimmed;
+    }
+    final scratch = AppPaths.resolve(
+      environment: _environment,
+    ).scratchWorkspaceDirPath;
+    await Directory(scratch).create(recursive: true);
+    return scratch;
+  }
+
+  /// Queries live `authMethods` via a quick `initialize` handshake and caches
+  /// them so newly supported methods (like `chat-gpt-device-code`) appear.
+  Future<List<AuthMethod>> refreshAuthMethods(
+    String agentId, {
+    String? workingDirectory,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null) return const [];
+    final override = settingsService.settings.executableOverrideFor(agentId);
+    AgentConnection? conn;
+    try {
+      final cwd = await _resolveAuthCwd(workingDirectory);
+      conn = await adapter.connect(
+        processRunner,
+        workingDirectory: cwd,
+        executableOverride: override,
+        logBuffer: logBuffer,
+      );
+      final init = conn.initializeResult;
+      if (init.authMethods.isNotEmpty) {
+        recordLiveCapabilities(agentId: agentId, initResult: init);
+        return init.authMethods;
+      }
+      return _capabilities[agentId]?.authMethods ?? const [];
+    } catch (_) {
+      return _capabilities[agentId]?.authMethods ?? const [];
+    } finally {
+      await conn?.disconnect();
+    }
+  }
+
+  /// Runs ACP `authenticate(methodId)` for [agentId] (e.g., Codex ChatGPT OAuth,
+  /// ChatGPT device-code URL elicitation, or API key).
+  ///
+  /// When [logoutFirst] is `true`, calls ACP `logout` first so already-signed-in
+  /// agents open a fresh browser sign-in instead of returning immediately.
+  /// When the agent issues an `elicitation/create` (`mode: "url"`) request,
+  /// Polyglot opens the user's default browser directly via [PlatformBrowser]
+  /// and notifies [onUrlPrompt] so the dialog can display the URL / one-time code.
   Future<String?> runAuthenticate({
     required String agentId,
     required String methodId,
+    Map<String, Object?>? meta,
+    bool logoutFirst = false,
+    String? workingDirectory,
+    void Function(ElicitationRequest request)? onUrlPrompt,
+    void Function(VoidCallback cancel)? onRegisterCancel,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null) return 'Agent "$agentId" not found.';
+    final override = settingsService.settings.executableOverrideFor(agentId);
+    AgentConnection? conn;
+    var cancelledByUser = false;
+    onRegisterCancel?.call(() {
+      cancelledByUser = true;
+      unawaited(conn?.disconnect());
+    });
+    try {
+      final cwd = await _resolveAuthCwd(workingDirectory);
+      conn = await adapter.connect(
+        processRunner,
+        workingDirectory: cwd,
+        executableOverride: override,
+        logBuffer: logBuffer,
+        onElicitationRequest: (request) async {
+          if (request.isUrlMode &&
+              request.url != null &&
+              request.url!.trim().isNotEmpty) {
+            onUrlPrompt?.call(request);
+            await PlatformBrowser.openUrl(request.url!);
+            return const ElicitationResponse.accept();
+          }
+          return const ElicitationResponse.cancel();
+        },
+      );
+      if (cancelledByUser) return 'Sign-in cancelled.';
+
+      final init = conn.initializeResult;
+      if (init.authMethods.isNotEmpty) {
+        recordLiveCapabilities(agentId: agentId, initResult: init);
+      }
+
+      if (logoutFirst && init.agentCapabilities.supportsLogout) {
+        try {
+          await conn.client.logout().timeout(const Duration(seconds: 15));
+        } catch (_) {
+          // Proceed to authenticate even if there was no active session.
+        }
+      }
+
+      await conn.client
+          .authenticate(methodId: methodId, meta: meta)
+          .timeout(const Duration(minutes: 3));
+      await detectAgent(agentId, checkAuth: true);
+      unawaited(refreshQuota(agentId, force: true, workingDirectory: cwd));
+      return null;
+    } catch (error) {
+      if (cancelledByUser) return 'Sign-in cancelled.';
+      return AgentConnection.classifyError(error, adapter.profile).message;
+    } finally {
+      await conn?.disconnect();
+    }
+  }
+
+  /// Runs ACP `logout` for [agentId] and refreshes local auth detection.
+  Future<String?> runLogout({
+    required String agentId,
     String? workingDirectory,
   }) async {
     final adapter = adapterById(agentId);
@@ -697,15 +824,15 @@ final class AgentRegistry extends ChangeNotifier {
     final override = settingsService.settings.executableOverrideFor(agentId);
     AgentConnection? conn;
     try {
+      final cwd = await _resolveAuthCwd(workingDirectory);
       conn = await adapter.connect(
         processRunner,
-        workingDirectory: workingDirectory ?? Directory.current.path,
+        workingDirectory: cwd,
         executableOverride: override,
         logBuffer: logBuffer,
       );
-      await conn.client
-          .authenticate(methodId: methodId)
-          .timeout(const Duration(minutes: 2));
+      await conn.client.logout().timeout(const Duration(seconds: 20));
+      _quotas.remove(agentId);
       await detectAgent(agentId, checkAuth: true);
       return null;
     } catch (error) {

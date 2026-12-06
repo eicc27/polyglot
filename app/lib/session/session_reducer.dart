@@ -5,6 +5,7 @@ import 'package:acp/acp.dart';
 import '../agents/agent_connection.dart';
 import 'agent_state_event.dart';
 import 'transcript_models.dart';
+import 'user_question.dart';
 
 /// Output of a pure session state transition.
 final class SessionReduceResult {
@@ -67,6 +68,7 @@ abstract final class SessionReducer {
         entries: updated,
         participatingAgentIds: state.effectiveParticipatingAgentIds,
         updatedAt: now,
+        clearPendingQuestion: true,
         clearError: true,
       ),
       activityTransition: AgentActivityState.thinking,
@@ -173,6 +175,7 @@ abstract final class SessionReducer {
         activeTierLabel: tierLabel,
         updatedAt: now,
         clearPendingPermission: true,
+        clearPendingQuestion: true,
         clearError: true,
       ),
       activityTransition: AgentActivityState.idle,
@@ -285,10 +288,30 @@ abstract final class SessionReducer {
     required SessionPromptResult result,
     required DateTime now,
   }) {
-    final finalized = _finalizeStreamingTail(state.entries, now);
+    var finalized = _finalizeStreamingTail(state.entries, now);
+    final pendingQ = state.pendingQuestion;
+    if (pendingQ != null &&
+        pendingQ.mode == QuestionReplyMode.followUpPrompt &&
+        finalized.isNotEmpty &&
+        finalized.last is AssistantMessageEntry) {
+      final tail = finalized.last as AssistantMessageEntry;
+      final stripped = pendingQ.stripDuplicateFallbackText(tail.text);
+      final mutable = List<TranscriptEntry>.of(finalized);
+      if (stripped.trim().isEmpty) {
+        mutable.removeLast();
+      } else if (stripped != tail.text) {
+        mutable[mutable.length - 1] = tail.copyWith(text: stripped);
+      }
+      finalized = List<TranscriptEntry>.unmodifiable(mutable);
+    }
+
+    final awaitingFollowUpQuestion =
+        pendingQ != null && result.stopReason != StopReason.cancelled;
     final nextActivity = result.stopReason == StopReason.cancelled
         ? AgentActivityState.idle
-        : AgentActivityState.done;
+        : (awaitingFollowUpQuestion
+              ? AgentActivityState.needsPermission
+              : AgentActivityState.done);
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
@@ -300,6 +323,7 @@ abstract final class SessionReducer {
         lastStopReason: result.stopReason,
         updatedAt: now,
         clearPendingPermission: true,
+        clearPendingQuestion: result.stopReason == StopReason.cancelled,
       ),
       activityTransition: nextActivity,
     );
@@ -319,6 +343,7 @@ abstract final class SessionReducer {
         entries: finalized,
         error: error,
         clearPendingPermission: true,
+        clearPendingQuestion: true,
       ),
       activityTransition: AgentActivityState.error,
     );
@@ -395,6 +420,37 @@ abstract final class SessionReducer {
         ),
         activityTransition: AgentActivityState.working,
       );
+
+  /// Records a live incoming ACP `elicitation/create` user question/URL prompt.
+  static SessionReduceResult setPendingQuestion(
+    SessionSnapshot state, {
+    required PendingQuestionPrompt prompt,
+    required DateTime now,
+  }) {
+    final finalized = _finalizeStreamingTail(state.entries, now);
+    return SessionReduceResult(
+      state.copyWith(
+        entries: finalized,
+        pendingQuestion: prompt,
+        activityState: AgentActivityState.needsPermission,
+      ),
+      activityTransition: AgentActivityState.needsPermission,
+    );
+  }
+
+  /// Clears a resolved or dismissed question prompt.
+  static SessionReduceResult clearPendingQuestion(SessionSnapshot state) {
+    final nextActivity = state.status == SessionStatus.running
+        ? AgentActivityState.working
+        : AgentActivityState.idle;
+    return SessionReduceResult(
+      state.copyWith(
+        activityState: nextActivity,
+        clearPendingQuestion: true,
+      ),
+      activityTransition: nextActivity,
+    );
+  }
 
   static SessionReduceResult _applyThoughtChunk(
     SessionSnapshot state,
@@ -537,6 +593,30 @@ abstract final class SessionReducer {
       );
     }
 
+    // Intercept interactive `ask_question` tool calls (e.g. Antigravity) into
+    // a first-class structured Question Card instead of an opaque tool row.
+    final askQuestion = PendingQuestionPrompt.tryFromAskQuestionTool(
+      toolCallId: tool.toolCallId,
+      name: tool.name,
+      title: tool.title,
+      rawInput: tool.rawInput,
+      now: now,
+    );
+    if (askQuestion != null) {
+      final entries = List<TranscriptEntry>.of(
+        _finalizeStreamingTail(state.entries, now),
+      )..removeWhere(
+          (entry) =>
+              entry is ToolCallEntry && entry.toolCallId == tool.toolCallId,
+        );
+      return SessionReduceResult(
+        state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(entries),
+          pendingQuestion: askQuestion,
+        ),
+      );
+    }
+
     final entries = List<TranscriptEntry>.of(
       _finalizeStreamingTail(state.entries, now),
     );
@@ -609,6 +689,34 @@ abstract final class SessionReducer {
           ),
         );
       }
+    }
+
+    if (PendingQuestionPrompt.isAskQuestionTool(
+          patch.name,
+          patch.title ?? existingTitle,
+        ) ||
+        state.pendingQuestion?.id == patch.toolCallId) {
+      final candidateInput = patch.hasRawInput
+          ? patch.rawInput
+          : (existingIdx >= 0
+                ? (entries[existingIdx] as ToolCallEntry).rawInput
+                : null);
+      final parsed = PendingQuestionPrompt.tryFromAskQuestionTool(
+        toolCallId: patch.toolCallId,
+        name: patch.name ?? 'ask_question',
+        title: patch.title ?? existingTitle,
+        rawInput: candidateInput,
+        now: now,
+      );
+      if (existingIdx >= 0) {
+        entries.removeAt(existingIdx);
+      }
+      return SessionReduceResult(
+        state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(entries),
+          pendingQuestion: parsed ?? state.pendingQuestion,
+        ),
+      );
     }
 
     if (existingIdx >= 0) {

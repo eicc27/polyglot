@@ -22,8 +22,10 @@ import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/session/user_question.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
+import 'package:polyglot/ui/features/question/question_prompt_card.dart';
 import 'package:polyglot/ui/features/review/fork_review_dialog.dart';
 import 'package:polyglot/ui/features/settings/agent_auth_dialog.dart';
 import 'package:polyglot/ui/features/settings/custom_agent_dialog.dart';
@@ -644,7 +646,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('ChatGPT Subscription (OAuth)'), findsOneWidget);
+        expect(find.text('ChatGPT'), findsOneWidget);
+        expect(find.text('ChatGPT (device code)'), findsOneWidget);
         expect(find.text('OpenAI API Key'), findsOneWidget);
         expect(find.textContaining('Recommended'), findsNothing);
         await _captureIfRequested(tester, authKey, '05_dark_auth_neutral.png');
@@ -940,6 +943,149 @@ void main() {
           tester,
           contextUsageKey,
           '10_light_context_usage.png',
+        );
+      },
+    );
+
+    testWidgets(
+      '11 Light QuestionPromptCard (ask_question) & 12 Dark Multi-Question Card',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 1080);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.reset);
+
+        final now = DateTime.now();
+        final lightPrompt = PendingQuestionPrompt.tryFromAskQuestionTool(
+          toolCallId: 'qa-ask-1',
+          name: 'ask_question',
+          title: 'Run ask_question',
+          rawInput: const {
+            'questions': [
+              {
+                'question': 'Which one would you like me to install?',
+                'is_multi_select': false,
+                'options': [
+                  '(Recommended) Microsoft PowerToys — official Microsoft suite with Light Switch',
+                  'Auto Dark Mode — lightweight, dedicated app with wallpaper/cursor/Office theme switching',
+                ],
+              },
+            ],
+          },
+          now: now,
+        )!;
+
+        Map<String, UserQuestionAnswer>? submitted;
+        final lightKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: lightKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'supernova',
+              ),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 620,
+                    child: QuestionPromptCard(
+                      prompt: lightPrompt,
+                      onSubmit: (ans) => submitted = ans,
+                      onDismiss: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Which one would you like me to install?'), findsOneWidget);
+        expect(find.text('Recommended'), findsOneWidget);
+        expect(find.text('Other…'), findsOneWidget);
+
+        // Select the recommended option and verify submit works cleanly
+        await tester.tap(find.textContaining('Microsoft PowerToys'));
+        await tester.pumpAndSettle();
+        await _captureIfRequested(
+          tester,
+          lightKey,
+          '11_light_question_card.png',
+        );
+        await tester.tap(find.text('Send answer →'));
+        await tester.pumpAndSettle();
+        expect(submitted, isNotNull);
+        expect(submitted!.values.first.selectedValues, hasLength(1));
+
+        // 12 Dark Multi-Question + Multi-Select Card with Other expanded
+        final darkPrompt = PendingQuestionPrompt.tryFromAskQuestionTool(
+          toolCallId: 'qa-ask-2',
+          name: 'ask_question',
+          title: 'Run ask_question',
+          rawInput: const {
+            'questions': [
+              {
+                'header': 'Deployment',
+                'question': 'Which targets should the release build include?',
+                'is_multi_select': true,
+                'options': [
+                  '(Recommended) Windows x64 installer',
+                  'macOS Universal DMG',
+                  'Linux AppImage',
+                ],
+              },
+              {
+                'header': 'Signing',
+                'question': 'Should we sign the artifacts automatically?',
+                'is_multi_select': false,
+                'options': ['Yes, use CI certificate', 'No, unsigned preview'],
+              },
+            ],
+          },
+          now: now,
+        )!;
+
+        final darkKey = GlobalKey();
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: darkKey,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 620,
+                    child: QuestionPromptCard(
+                      prompt: darkPrompt,
+                      onSubmit: (_) {},
+                      onDismiss: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.textContaining('Windows x64 installer'));
+        await tester.tap(find.text('Other…'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Windows ARM64 ZIP');
+        await tester.pumpAndSettle();
+
+        expect(find.text('Question 1 of 2'), findsOneWidget);
+        expect(find.text('Next →'), findsOneWidget);
+        await _captureIfRequested(
+          tester,
+          darkKey,
+          '12_dark_multi_question_card.png',
         );
       },
     );
