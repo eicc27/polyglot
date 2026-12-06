@@ -373,7 +373,6 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       if (selfHostablePlugins.isNotEmpty) ...[
                         SettingsSegmentedControl<_CustomRuleFormMode>(
                           value: _ruleFormMode,
-                          onElevatedSurface: false,
                           expand: true,
                           items: const [
                             (
@@ -868,7 +867,6 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                     label: 'Add',
                     icon: PolyglotIcons.check,
                     variant: SettingsButtonVariant.primary,
-                    compact: true,
                     onTap: () => unawaited(_saveInlinePluginHost(plugin)),
                   ),
                 ],
