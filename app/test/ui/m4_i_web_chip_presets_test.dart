@@ -197,7 +197,8 @@ void main() {
       final xPost = registry.resolveUrl(
         'https://x.com/eicc27/status/1899999999999999999',
       );
-      expect(xPost?.label, '@eicc27 · Post');
+      expect(xPost?.kindBadge, 'Post');
+      expect(xPost?.label, '@eicc27');
 
       final reddit = registry.resolveUrl(
         'https://www.reddit.com/r/FlutterDev/comments/abc123/desktop_architecture_guide/',
@@ -209,6 +210,7 @@ void main() {
       );
       expect(yt?.effectiveCompactBadge, 'YouTube @2:05');
       expect(yt?.kindBadge, '@2:05');
+      expect(yt?.label, 'YouTube · dQw4w9WgXcQ');
 
       final figma = registry.resolveUrl(
         'https://www.figma.com/board/abc123/System-Flow?node-id=10-20',
@@ -220,7 +222,7 @@ void main() {
         'https://linear.app/polyglot/issue/ENG-412/prompt-queue-design',
       );
       expect(linear?.kindBadge, 'ENG-412');
-      expect(linear?.label, contains('ENG-412'));
+      expect(linear?.label, 'Prompt queue design');
 
       final jira = registry.resolveUrl(
         'https://acme.atlassian.net/browse/PLAT-88',

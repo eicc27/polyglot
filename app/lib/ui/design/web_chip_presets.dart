@@ -1582,7 +1582,7 @@ final class XTwitterWebChipPlugin extends WebChipPresetPlugin {
       return WebChipDescriptor(
         pluginId: id,
         siteName: 'X',
-        label: '@$handle · Post',
+        label: '@$handle',
         compactBadge: '@$handle on X',
         kindBadge: 'Post',
         category: category,
@@ -1703,11 +1703,14 @@ final class YouTubeWebChipPlugin extends WebChipPresetPlugin {
       return WebChipDescriptor(
         pluginId: id,
         siteName: 'YouTube',
-        label: ts != null ? 'YouTube · $videoId @$ts' : 'YouTube · $videoId',
+        label: 'YouTube · $videoId',
         compactBadge: ts != null ? 'YouTube @$ts' : 'YouTube',
         kindBadge: ts != null ? '@$ts' : 'Video',
         category: category,
         brandIconId: brandIconId,
+        tooltipSubtitle: ts != null
+            ? 'YouTube video $videoId at $ts'
+            : 'YouTube video $videoId',
       );
     }
     if (segs.isNotEmpty && segs[0] == 'watch') {
@@ -1716,11 +1719,14 @@ final class YouTubeWebChipPlugin extends WebChipPresetPlugin {
         return WebChipDescriptor(
           pluginId: id,
           siteName: 'YouTube',
-          label: ts != null ? 'YouTube · $videoId @$ts' : 'YouTube · $videoId',
+          label: 'YouTube · $videoId',
           compactBadge: ts != null ? 'YouTube @$ts' : 'YouTube',
           kindBadge: ts != null ? '@$ts' : 'Video',
           category: category,
           brandIconId: brandIconId,
+          tooltipSubtitle: ts != null
+              ? 'YouTube video $videoId at $ts'
+              : 'YouTube video $videoId',
         );
       }
     }
@@ -1866,11 +1872,14 @@ final class LinearWebChipPlugin extends WebChipPresetPlugin {
       return WebChipDescriptor(
         pluginId: id,
         siteName: 'Linear',
-        label: slug != null ? _truncate('$ticket · $slug', 48) : ticket,
+        label: slug != null ? _truncate(slug, 44) : ticket,
         compactBadge: 'Linear $ticket',
-        kindBadge: ticket,
+        kindBadge: slug != null ? ticket : 'Linear',
         category: category,
         brandIconId: brandIconId,
+        tooltipSubtitle: slug != null
+            ? 'Linear $ticket · $slug'
+            : 'Linear $ticket',
       );
     }
     return null;
