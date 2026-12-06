@@ -745,6 +745,11 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           const SizedBox(width: 8),
           _QuietActionChip(
+            label: 'Account…',
+            onTap: () => unawaited(_openAuthenticate(adapter)),
+          ),
+          const SizedBox(width: 6),
+          _QuietActionChip(
             label: probing ? 'Checking…' : 'Re-check',
             onTap: probing
                 ? null
@@ -1033,13 +1038,10 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
                   ),
                   const SizedBox(width: 6),
                 ],
-                if (needsSignIn ||
-                    (widget.adapter.providerKind == AgentProviderKind.codex &&
-                        (widget.capabilities?.authMethods.isNotEmpty ??
-                            false))) ...[
+                if (needsSignIn) ...[
                   _QuietActionChip(
                     label: 'Sign in',
-                    accented: needsSignIn,
+                    accented: true,
                     onTap: widget.onSignIn,
                   ),
                   const SizedBox(width: 6),
