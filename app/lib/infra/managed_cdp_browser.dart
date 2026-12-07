@@ -348,6 +348,13 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       return _endpointUrl;
     }
 
+    await Directory(userDataDir).create(recursive: true);
+
+    final reusedEndpoint = await _reclaimOrReuseExistingProfileInstance();
+    if (reusedEndpoint != null) {
+      return reusedEndpoint;
+    }
+
     final exe = resolveChromiumExecutable();
     if (exe == null) {
       _lastError =
@@ -362,8 +369,6 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       _safeNotify();
       return null;
     }
-
-    await Directory(userDataDir).create(recursive: true);
 
     try {
       final proc = await Process.start(exe, <String>[
@@ -426,6 +431,93 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _cdpPort = port;
     _browserVersion = readyProbe.browserVersion;
     await _connectBrowserSocket(readyProbe);
+    _safeNotify();
+    return _endpointUrl;
+  }
+
+  /// Detects an orphaned headless Chromium process still holding
+  /// [userDataDir]'s `SingletonLock` (e.g. after an app upgrade or abrupt
+  /// termination) via `DevToolsActivePort`.
+  ///
+  /// Attempts a graceful CDP `Browser.close` so the fresh launch inherits the
+  /// latest flags (e.g. Retina DPR); if the orphan stays alive, attaches to it
+  /// directly instead of failing with a startup timeout.
+  Future<String?> _reclaimOrReuseExistingProfileInstance() async {
+    final portFile = File(p.join(userDataDir, 'DevToolsActivePort'));
+    if (!portFile.existsSync()) return null;
+
+    int? existingPort;
+    try {
+      final lines = const LineSplitter().convert(
+        await portFile.readAsString(),
+      );
+      if (lines.isNotEmpty) {
+        final parsed = int.tryParse(lines.first.trim());
+        if (parsed != null && parsed >= 1 && parsed <= 65535) {
+          existingPort = parsed;
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    if (existingPort == null) return null;
+
+    final existingEndpoint = 'http://127.0.0.1:$existingPort';
+    final probe = await cdpBridge.probe(
+      existingEndpoint,
+      timeout: const Duration(milliseconds: 900),
+    );
+    if (!probe.connected ||
+        probe.webSocketDebuggerUrl == null ||
+        probe.webSocketDebuggerUrl!.isEmpty) {
+      return null;
+    }
+
+    try {
+      final ws = await WebSocket.connect(
+        probe.webSocketDebuggerUrl!,
+      ).timeout(const Duration(seconds: 2));
+      try {
+        ws.add(
+          jsonEncode(const <String, Object?>{
+            'id': 1,
+            'method': 'Browser.close',
+            'params': <String, Object?>{},
+          }),
+        );
+      } finally {
+        await ws.close();
+      }
+    } catch (_) {}
+
+    final closeDeadline = DateTime.now().add(const Duration(seconds: 2));
+    while (!_disposed && DateTime.now().isBefore(closeDeadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final stillUp = await cdpBridge.probe(
+        existingEndpoint,
+        timeout: const Duration(milliseconds: 400),
+      );
+      if (!stillUp.connected) {
+        return null;
+      }
+    }
+
+    if (_disposed) return null;
+    final liveProbe = await cdpBridge.probe(
+      existingEndpoint,
+      timeout: const Duration(milliseconds: 900),
+    );
+    if (!liveProbe.connected ||
+        liveProbe.webSocketDebuggerUrl == null ||
+        liveProbe.webSocketDebuggerUrl!.isEmpty) {
+      return null;
+    }
+
+    _attachedExternal = false;
+    _endpointUrl = existingEndpoint;
+    _cdpPort = existingPort;
+    _browserVersion = liveProbe.browserVersion;
+    await _connectBrowserSocket(liveProbe);
     _safeNotify();
     return _endpointUrl;
   }

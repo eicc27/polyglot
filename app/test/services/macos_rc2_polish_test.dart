@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:polyglot/agents/agent_detector.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/http_client_factory.dart';
+import 'package:polyglot/infra/managed_cdp_browser.dart';
 import 'package:polyglot/infra/process_runner.dart';
 
 final class _FakeProcessRunner implements ProcessRunner {
@@ -228,5 +230,78 @@ env_key = "MULERUN_API_KEY"
         isFalse,
       );
     });
+  });
+
+  group('ManagedCdpBrowserEngine stale DevToolsActivePort recovery', () {
+    test(
+      'sends Browser.close and falls back to reusing live orphan endpoint',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'polyglot_stale_cdp_profile_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        });
+
+        var browserCloseCount = 0;
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'Browser': 'Chrome/158.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${server.port}/devtools/browser/orphan',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write('[]');
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/orphan') {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((Object? raw) {
+              if (raw is! String) return;
+              final msg = jsonDecode(raw) as Map<String, Object?>;
+              final method = msg['method'] as String?;
+              if (method == 'Browser.close') {
+                browserCloseCount += 1;
+              } else if (msg['id'] != null) {
+                ws.add(
+                  jsonEncode(<String, Object?>{
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+              }
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        await File(
+          p.join(tmp.path, 'DevToolsActivePort'),
+        ).writeAsString('${server.port}\n/devtools/browser/orphan\n');
+
+        final engine = ManagedCdpBrowserEngine(userDataDir: tmp.path);
+        addTearDown(() async => engine.dispose());
+
+        final endpoint = await engine.ensureRunning();
+        expect(browserCloseCount, greaterThanOrEqualTo(1));
+        expect(endpoint, 'http://127.0.0.1:${server.port}');
+      },
+    );
   });
 }
