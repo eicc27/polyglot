@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -131,8 +132,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
   int _programmaticScrollCount = 0;
+  double? _lastMaxScrollExtent;
 
   void _resetAnchorFor(int entryCount) {
+    _lastMaxScrollExtent = null;
     if (entryCount > _bottomAnchorThreshold) {
       _bottomAnchored = true;
       _anchorIndex = entryCount;
@@ -358,31 +361,69 @@ final class _TranscriptViewState extends State<TranscriptView> {
     });
   }
 
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent && event.scrollDelta.dy < -0.5) {
+      _pinnedToBottom = false;
+    }
+  }
+
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
+    if (notification is UserScrollNotification) {
+      // ScrollDirection.forward moves toward smaller offsets (upward toward
+      // older messages); unpin immediately so auto-scroll never snaps back.
+      if (notification.direction == ScrollDirection.forward) {
+        _pinnedToBottom = false;
+      }
+      return false;
+    }
     final isUserDrag = switch (notification) {
       final ScrollUpdateNotification u => u.dragDetails != null,
       final OverscrollNotification o => o.dragDetails != null,
-      final UserScrollNotification u => u.direction != ScrollDirection.idle,
       _ => false,
     };
     if (_programmaticScrollCount > 0 && !isUserDrag) {
       return false;
     }
-    if (notification is ScrollUpdateNotification ||
-        notification is OverscrollNotification ||
-        notification is ScrollEndNotification) {
-      final metrics = notification.metrics;
-      final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
-      _pinnedToBottom = distanceFromBottom <= 48;
+    final metrics = notification.metrics;
+    final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
+    if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0.0;
+      if (delta < -0.5) {
+        // Any upward scroll (trackpad, mouse wheel, drag, or scrollbar) unpins
+        // immediately instead of keeping small upward steps trapped inside a
+        // bottom snap band.
+        _pinnedToBottom = false;
+      } else if (delta > 0.5) {
+        _pinnedToBottom = distanceFromBottom <= 24;
+      }
+    } else if (notification is OverscrollNotification) {
+      if (notification.overscroll < 0) {
+        _pinnedToBottom = false;
+      } else if (notification.overscroll > 0) {
+        _pinnedToBottom = true;
+      }
+    } else if (notification is ScrollEndNotification) {
+      // Only re-pin when resting right at the bottom edge; stopping slightly
+      // above the bottom after scrolling up stays unpinned.
+      if (distanceFromBottom <= 2.0) {
+        _pinnedToBottom = true;
+      }
     }
     return false;
   }
 
   bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
     if (notification.depth != 0) return false;
-    if (!_pinnedToBottom) return false;
     final metrics = notification.metrics;
+    final prevMax = _lastMaxScrollExtent;
+    _lastMaxScrollExtent = metrics.maxScrollExtent;
+    if (!_pinnedToBottom) return false;
+    // Follow only genuine bottom growth (or initial layout), not upward lazy
+    // layout shifts of older off-screen messages.
+    final bottomGrew =
+        prevMax == null || metrics.maxScrollExtent > prevMax + 0.5;
+    if (!bottomGrew) return false;
     final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
     if (distanceFromBottom > 1.0) {
       _scheduleJumpToBottom();
@@ -631,12 +672,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  NotificationListener<ScrollMetricsNotification>(
-                    onNotification: _onScrollMetricsNotification,
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      child: SelectionArea(
-                        child: CustomScrollView(
+                  Listener(
+                    onPointerSignal: _onPointerSignal,
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: _onScrollMetricsNotification,
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _onScrollNotification,
+                        child: SelectionArea(
+                          child: CustomScrollView(
                           controller: _scrollController,
                           center: _bottomAnchored ? _centerKey : null,
                           anchor: _bottomAnchored ? 1.0 : 0.0,
@@ -682,6 +725,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         ),
                       ),
                     ),
+                  ),
                   ),
                   if (widget.isSearchOpen)
                     Positioned(
