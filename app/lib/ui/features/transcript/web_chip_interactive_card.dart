@@ -61,10 +61,14 @@ final class WebChipInlineHostScope extends InheritedWidget {
     String url, {
     WebChipDescriptor? descriptor,
     WebChipIconPreference iconPreference,
+    String? slotKey,
   })
   onToggle;
 
-  bool isExpanded(String url) => expandedUrls.contains(url.trim());
+  bool isExpanded(String url, {String? slotKey}) {
+    final key = (slotKey ?? url).trim();
+    return expandedUrls.contains(key);
+  }
 
   static WebChipInlineHostScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<WebChipInlineHostScope>();
@@ -98,6 +102,7 @@ final class WebChipInlineHost extends StatefulWidget {
 final class _WebChipInlineHostState extends State<WebChipInlineHost> {
   final List<
     ({
+      String key,
       String url,
       WebChipDescriptor? descriptor,
       WebChipIconPreference iconPreference,
@@ -110,30 +115,33 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
     String rawUrl, {
     WebChipDescriptor? descriptor,
     WebChipIconPreference iconPreference = WebChipIconPreference.liveFaviconFirst,
+    String? slotKey,
   }) {
-    final key = rawUrl.trim();
-    if (key.isEmpty) return;
+    final url = rawUrl.trim();
+    final key = (slotKey ?? url).trim();
+    if (key.isEmpty || url.isEmpty) return;
     setState(() {
-      final existingIdx = _expanded.indexWhere((e) => e.url == key);
+      final existingIdx = _expanded.indexWhere((e) => e.key == key);
       if (existingIdx >= 0) {
         _expanded.removeAt(existingIdx);
       } else {
         _expanded.add((
-          url: key,
+          key: key,
+          url: url,
           descriptor: descriptor,
           iconPreference: iconPreference,
         ));
       }
-      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+      _expandedUrlSet = <String>{for (final e in _expanded) e.key};
     });
   }
 
-  void _collapse(String url) {
-    final key = url.trim();
+  void _collapse(String keyOrUrl) {
+    final key = keyOrUrl.trim();
     if (!_expandedUrlSet.contains(key)) return;
     setState(() {
-      _expanded.removeWhere((e) => e.url == key);
-      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+      _expanded.removeWhere((e) => e.key == key);
+      _expandedUrlSet = <String>{for (final e in _expanded) e.key};
     });
   }
 
@@ -180,7 +188,7 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
                         browserService: liveScope.browserService,
                         settingsService: liveScope.settingsService,
                         onInsertIntoComposer: liveScope.onInsertIntoComposer,
-                        onClose: () => _collapse(entry.url),
+                        onClose: () => _collapse(entry.key),
                         isInlineExpanded: true,
                       ),
                     ),
@@ -201,11 +209,13 @@ final class WebChipInlineCardSlot extends StatelessWidget {
   const WebChipInlineCardSlot({
     super.key,
     required this.url,
+    this.slotKey,
     this.descriptor,
     this.iconPreference = WebChipIconPreference.liveFaviconFirst,
   });
 
   final String url;
+  final String? slotKey;
   final WebChipDescriptor? descriptor;
   final WebChipIconPreference iconPreference;
 
@@ -213,7 +223,9 @@ final class WebChipInlineCardSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final hostScope = WebChipInlineHostScope.maybeOf(context);
     final liveScope = WebChipLiveScope.maybeOf(context);
-    if (hostScope == null || liveScope == null || !hostScope.isExpanded(url)) {
+    if (hostScope == null ||
+        liveScope == null ||
+        !hostScope.isExpanded(url, slotKey: slotKey)) {
       return const SizedBox.shrink();
     }
     final card = Padding(
@@ -233,6 +245,7 @@ final class WebChipInlineCardSlot extends StatelessWidget {
             url,
             descriptor: descriptor,
             iconPreference: iconPreference,
+            slotKey: slotKey,
           ),
           isInlineExpanded: true,
         ),
@@ -268,6 +281,7 @@ void handleWebsiteChipTap(
   required String url,
   WebChipDescriptor? descriptor,
   WebChipIconPreference iconPreference = WebChipIconPreference.liveFaviconFirst,
+  String? slotKey,
 }) {
   final scope = WebChipLiveScope.maybeOf(context);
   final modifierHeld =
@@ -283,6 +297,7 @@ void handleWebsiteChipTap(
         url,
         descriptor: descriptor,
         iconPreference: iconPreference,
+        slotKey: slotKey,
       );
       return;
     }

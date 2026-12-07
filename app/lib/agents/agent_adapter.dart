@@ -655,7 +655,9 @@ final class CodexAgentAdapter extends AgentAdapter {
     AgentProfile effectiveProfile = profile;
     Duration effectiveTimeout = connectTimeout;
 
-    if (!hasExplicitOverride && profile.command == 'npx') {
+    if (!hasExplicitOverride &&
+        profile.command == 'npx' &&
+        runner is IoProcessRunner) {
       final cachedBin =
           await runner.findExecutable('codex-acp') ??
           findCachedCodexAcpBinary(environment: env);
