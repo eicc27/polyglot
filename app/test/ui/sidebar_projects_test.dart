@@ -44,57 +44,60 @@ final class _StubProcessRunner implements ProcessRunner {
 }
 
 void main() {
+  late Directory tempRoot;
+  late String projDir;
+  late SettingsService settingsService;
+  late WorkspaceService workspaceService;
+  late PolyglotDatabase db;
+  late AgentStateEventBus eventBus;
+  late SessionManager manager;
+
+  setUp(() async {
+    tempRoot = await Directory.systemTemp.createTemp('polyglot_sidebar_proj_');
+    projDir = p.join(tempRoot.path, 'alpha');
+    await Directory(projDir).create(recursive: true);
+
+    settingsService = SettingsService(
+      store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
+    );
+    await settingsService.load();
+    workspaceService = WorkspaceService(settingsService: settingsService);
+    await workspaceService.addProjectFolder(projDir, name: 'Alpha Project');
+
+    db = PolyglotDatabase.inMemory();
+    eventBus = AgentStateEventBus();
+    manager = SessionManager(
+      processRunner: const _StubProcessRunner(),
+      eventBus: eventBus,
+      database: db,
+    );
+    manager.createSession(
+      profile: AgentPresets.agy(),
+      workspacePath: projDir,
+      initialTitle: 'Alpha Investigation',
+    );
+    manager.createSession(
+      profile: AgentPresets.agy(),
+      workspacePath: '',
+      initialTitle: 'General Chat',
+    );
+  });
+
+  tearDown(() async {
+    await manager.closeAll();
+    manager.dispose();
+    await eventBus.dispose();
+    db.close();
+    workspaceService.dispose();
+    settingsService.dispose();
+    if (tempRoot.existsSync()) {
+      await tempRoot.delete(recursive: true);
+    }
+  });
+
   testWidgets(
     'SidebarPanel groups sessions under persistent Projects folders and toggles collapse',
     (tester) async {
-      final tempRoot = await Directory.systemTemp.createTemp(
-        'polyglot_sidebar_proj_',
-      );
-      final projDir = p.join(tempRoot.path, 'alpha');
-      await Directory(projDir).create(recursive: true);
-
-      final settingsService = SettingsService(
-        store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
-      );
-      await settingsService.load();
-      final workspaceService = WorkspaceService(
-        settingsService: settingsService,
-      );
-      final db = PolyglotDatabase.inMemory();
-      final eventBus = AgentStateEventBus();
-      final manager = SessionManager(
-        processRunner: const _StubProcessRunner(),
-        eventBus: eventBus,
-        database: db,
-      );
-
-      addTearDown(() async {
-        await manager.closeAll();
-        manager.dispose();
-        await eventBus.dispose();
-        db.close();
-        workspaceService.dispose();
-        settingsService.dispose();
-        if (tempRoot.existsSync()) {
-          await tempRoot.delete(recursive: true);
-        }
-      });
-
-      await workspaceService.addProjectFolder(
-        projDir,
-        name: 'Alpha Project',
-      );
-      manager.createSession(
-        profile: AgentPresets.agy(),
-        workspacePath: projDir,
-        initialTitle: 'Alpha Investigation',
-      );
-      manager.createSession(
-        profile: AgentPresets.agy(),
-        workspacePath: '',
-        initialTitle: 'General Chat',
-      );
-
       var addTapped = false;
       final theme = buildPolyglotTheme(
         brightness: Brightness.dark,
