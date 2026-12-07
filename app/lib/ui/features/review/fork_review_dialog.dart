@@ -853,6 +853,9 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
                       label: choice.name,
                       selected: choice.value == _modelId,
                       onTap: () {
+                        final caps = widget.agentRegistry.capabilitiesFor(
+                          _agentId,
+                        );
                         setState(() {
                           _modelId = choice.value;
                           final boundEff = caps?.thoughtLevelForModel(

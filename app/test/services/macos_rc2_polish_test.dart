@@ -389,6 +389,7 @@ env_key = "MULERUN_API_KEY"
               finalUri: uri,
               statusCode: 200,
               body: '{"title":"Fix MR","state":"merged"}',
+              usedAuthCookies: false,
             );
           },
         );
@@ -442,6 +443,7 @@ env_key = "MULERUN_API_KEY"
                 finalUri: Uri.parse('https://47.117.138.165/users/sign_in'),
                 statusCode: 200,
                 body: '<html><head>$paddedHead<title>Sign in · GitLab</title></head></html>',
+                usedAuthCookies: false,
               );
             }
             if (uri.path.contains('title-only')) {
@@ -450,6 +452,7 @@ env_key = "MULERUN_API_KEY"
                 finalUri: uri,
                 statusCode: 200,
                 body: '<html><head>$paddedHead<title>Sign in · GitLab</title></head></html>',
+                usedAuthCookies: false,
               );
             }
             return BrowserFetchResult(
@@ -457,6 +460,7 @@ env_key = "MULERUN_API_KEY"
               finalUri: uri,
               statusCode: 200,
               body: '<html><head><title>Troubleshooting Sign In Flow</title></head></html>',
+              usedAuthCookies: false,
             );
           },
         );
