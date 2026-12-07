@@ -2332,22 +2332,31 @@ final class _DeleteIconButtonState extends State<_DeleteIconButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: PolyglotMotion.fast(context),
+          child: SizedBox(
             width: 26,
             height: 26,
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? colors.statusDanger.withValues(alpha: 0.14)
-                  : colors.statusDanger.withValues(alpha: 0.0),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Center(
-              child: Icon(
-                PolyglotIcons.close,
-                size: 13.5,
-                color: _hovered ? colors.statusDanger : colors.textMuted,
-              ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.statusDanger.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(
+                  PolyglotIcons.close,
+                  size: 13.5,
+                  color: _hovered ? colors.statusDanger : colors.textMuted,
+                ),
+              ],
             ),
           ),
         ),

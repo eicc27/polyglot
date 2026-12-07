@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_detector.dart';
@@ -18,6 +20,8 @@ import 'package:polyglot/infra/managed_cdp_browser.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/markdown/markdown_theme.dart';
 
 final class _FakeProcessRunner implements ProcessRunner {
   _FakeProcessRunner({this.resolvedExecutable});
@@ -791,5 +795,64 @@ env_key = "MULERUN_API_KEY"
         'PROXY 127.0.0.1:7890',
       );
     });
+  });
+
+  group('UI polish regressions: inline code spacing & hover color lerp', () {
+    testWidgets(
+      'PolyglotMarkdownTheme keeps zero horizontal inline-code padding & CJK fallback',
+      (tester) async {
+        late final InlineCodeStyle? lightCodeStyle;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Builder(
+              builder: (context) {
+                final mdTheme = PolyglotMarkdownTheme.themeData(
+                  context,
+                  colors: context.colors,
+                  isDark: false,
+                );
+                lightCodeStyle = mdTheme.inlineCode;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        expect(lightCodeStyle, isNotNull);
+        expect(lightCodeStyle!.padding?.horizontal ?? 0, 0);
+        expect(lightCodeStyle!.fontFamilyFallback, isNotEmpty);
+        expect(lightCodeStyle!.fontSizeFactor, lessThanOrEqualTo(0.90));
+      },
+    );
+
+    test(
+      'no AnimatedContainer under lib/ui pairs with Colors.transparent (prevents Light-mode dark hover flash)',
+      () {
+        final uiDir = Directory(p.join(Directory.current.path, 'lib', 'ui'));
+        expect(uiDir.existsSync(), isTrue);
+        final offenders = <String>[];
+        for (final entity in uiDir.listSync(recursive: true)) {
+          if (entity is! File || !entity.path.endsWith('.dart')) continue;
+          final lines = entity.readAsLinesSync();
+          for (var i = 0; i < lines.length; i++) {
+            if (!lines[i].contains('AnimatedContainer(')) continue;
+            final end = (i + 25).clamp(0, lines.length);
+            final window = lines.sublist(i, end).join('\n');
+            if (window.contains('Colors.transparent')) {
+              offenders.add('${p.relative(entity.path)}:${i + 1}');
+            }
+          }
+        }
+        expect(
+          offenders,
+          isEmpty,
+          reason:
+              'AnimatedContainer interpolating with Colors.transparent (#00000000) flashes dark gray in Light mode. Use AnimatedOpacity or same-hue alpha 0.0 instead.',
+        );
+      },
+    );
   });
 }

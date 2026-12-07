@@ -803,10 +803,7 @@ final class SessionController extends ChangeNotifier {
     if (_disposed || _connection != conn) return;
     if (desired.signature == _attachedMcpSignature) return;
 
-    final effectiveCwd = _state.hasWorkspace
-        ? _state.workspacePath
-        : await _resolveScratchWorkspaceCwd();
-    if (_disposed || _connection != conn) return;
+    final effectiveCwd = _resolveEffectiveCwd();
 
     SessionNewResult? refreshed;
     var usedNativeResume = false;
@@ -888,10 +885,8 @@ final class SessionController extends ChangeNotifier {
         nextState.providerSessions,
       );
       updatedAffinity[_profile.id] = ProviderSessionAffinity(
-        agentId: _profile.id,
         acpSessionId: refreshed.sessionId,
         syncedEntryCount: nextState.entries.length,
-        updatedAt: _clock(),
       );
       nextState = nextState.copyWith(providerSessions: updatedAffinity);
     }
