@@ -15,21 +15,20 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required this.workspaceService,
     required this.settingsService,
     required this.agentRegistry,
-    required SessionManager Function() getSessionManager,
+    required this.getSessionManager,
     String? appVersionOverride,
-  }) : _getSessionManager = getSessionManager,
-       _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
+  }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
 
   final WorkspaceService workspaceService;
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
-  final SessionManager Function() _getSessionManager;
+  final SessionManager Function() getSessionManager;
   final String _appVersion;
 
   @override
   String get appVersion => _appVersion;
 
-  SessionManager get _sessions => _getSessionManager();
+  SessionManager get _sessions => getSessionManager();
 
   @override
   Future<LocalApiResponse> listFolders() async {
