@@ -680,7 +680,7 @@ final class _CompletedPlanNodePainter extends CustomPainter {
       ..lineTo(12.7 * s, 8.2 * s);
     final drawn = checkProgress >= 0.999
         ? check
-        : _ApprovalModeIconPainter._extractProgress(check, checkProgress);
+        : _extractProgress(check, checkProgress);
     canvas.drawPath(
       drawn,
       Paint()
@@ -690,6 +690,15 @@ final class _CompletedPlanNodePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
+  }
+
+  static Path _extractProgress(Path source, double t) {
+    if (t >= 0.999) return source;
+    final out = Path();
+    for (final metric in source.computeMetrics()) {
+      out.addPath(metric.extractPath(0, metric.length * t), Offset.zero);
+    }
+    return out;
   }
 
   @override
