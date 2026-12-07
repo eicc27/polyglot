@@ -179,5 +179,54 @@ env_key = "MULERUN_API_KEY"
       expect(detection.tierLabel, 'MuleRun');
       expect(detection.statusDetail, 'MULERUN_API_KEY configured');
     });
+
+    test('finds cached codex-acp binary inside npm _npx cache', () async {
+      final tmp = await Directory.systemTemp.createTemp(
+        'polyglot_codex_npx_cache_',
+      );
+      addTearDown(() async {
+        if (await tmp.exists()) {
+          await tmp.delete(recursive: true);
+        }
+      });
+
+      final binName = Platform.isWindows ? 'codex-acp.cmd' : 'codex-acp';
+      final env = <String, String>{
+        'HOME': tmp.path,
+        'USERPROFILE': tmp.path,
+        'npm_config_cache': p.join(tmp.path, 'npm-cache'),
+      };
+      expect(
+        CodexAgentAdapter.findCachedCodexAcpBinary(environment: env),
+        isNull,
+      );
+      expect(
+        CodexAgentAdapter.needsFirstTimeDownload(environment: env),
+        isTrue,
+      );
+
+      final cachedBin = File(
+        p.join(
+          tmp.path,
+          'npm-cache',
+          '_npx',
+          'abc123',
+          'node_modules',
+          '.bin',
+          binName,
+        ),
+      );
+      await cachedBin.parent.create(recursive: true);
+      await cachedBin.writeAsString('#!/bin/sh\n');
+
+      final found = CodexAgentAdapter.findCachedCodexAcpBinary(
+        environment: env,
+      );
+      expect(found, cachedBin.path);
+      expect(
+        CodexAgentAdapter.needsFirstTimeDownload(environment: env),
+        isFalse,
+      );
+    });
   });
 }

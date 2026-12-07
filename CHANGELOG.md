@@ -14,6 +14,7 @@ macOS real-machine polish & cross-platform fixes following `v1.0.0-rc.2` testing
 - **Crisp Side-Panel Browser Rendering:** Switched `ManagedCdpBrowserEngine` screencast/snapshot frames to lossless `png`, launched `--headless=new` with `--force-device-scale-factor=2` on macOS Retina, lowered viewport width clamp to `240px` to avoid narrow-panel downscaling blur, and upgraded `DockedBrowserTab` image filtering to `FilterQuality.high`.
 - **SOCKS5 Proxy Compatibility in Dart `HttpClient`:** Added `PolyglotHttpClient` across `BuiltInBrowserService`, `CdpBrowserBridge`, and `WebsiteFavicon` to avoid forwarding unsupported `socks5://` / `socks5h://` env vars as HTTP proxies (fixing self-hosted GitLab & live Web Chip `Could not reach page` failures).
 - **True Inline Web Chip Card Expansion:** Added `WebChipInlineCardSlot` right after each `_WebUrlChip` and `_InlineDomainBadge` in `PolyglotMarkdownView` so expanded cards unfold directly beneath the clicked link/bullet instead of collecting at the bottom of the message.
+- **Codex ACP Semi-Prewarm & First-Time Startup UX:** Added a one-shot exiting background `npx` cache pre-warm when Codex is detected as signed in (0 idle ACP processes), direct cached `codex-acp` binary launch on subsequent runs, a widened 120s first-time download timeout, and a clear `"Preparing Codex ACP (first-time download, up to 2 min)…"` connecting status message.
 
 ---
 
