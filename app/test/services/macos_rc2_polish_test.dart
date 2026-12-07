@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
+import 'package:polyglot/agents/agent_detector.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/http_client_factory.dart';

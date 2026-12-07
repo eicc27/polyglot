@@ -152,10 +152,7 @@ final class IoProcessRunner implements ProcessRunner {
   Map<String, String>? _resolveEnvironment(Map<String, String>? override) {
     final base = baseEnvironment ?? DesktopShellEnvironment.loadedShellEnv;
     if (base == null && override == null) return null;
-    return <String, String>{
-      if (base != null) ...base,
-      if (override != null) ...override,
-    };
+    return <String, String>{...?base, ...?override};
   }
 
   @override

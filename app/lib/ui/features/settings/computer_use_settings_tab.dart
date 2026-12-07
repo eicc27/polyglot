@@ -865,7 +865,6 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                         isLast: i == report.checks.length - 1,
                       ),
                   if (report != null &&
-                      report.platform == 'macos' &&
                       report.checks.any(
                         (c) =>
                             (c.id == 'mac_accessibility' ||
