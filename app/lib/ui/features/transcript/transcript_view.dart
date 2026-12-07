@@ -411,12 +411,6 @@ final class _TranscriptViewState extends State<TranscriptView> {
       } else if (notification.overscroll > 0) {
         _pinnedToBottom = true;
       }
-    } else if (notification is ScrollEndNotification) {
-      // Only re-pin when resting right at the bottom edge; stopping slightly
-      // above the bottom after scrolling up stays unpinned.
-      if (distanceFromBottom <= 2.0) {
-        _pinnedToBottom = true;
-      }
     }
     return false;
   }

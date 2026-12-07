@@ -1142,15 +1142,24 @@ void main() {
         // Small upward wheel scroll (24px — inside the old 48px snap-back band)
         // must immediately unpin from bottom even while streaming continues.
         final scrollCenter = tester.getCenter(find.byType(CustomScrollView));
+        final pixelsBeforeUp = pos.pixels;
+        final maxBeforeUp = pos.maxScrollExtent;
         final wheelPointer = TestPointer(1, PointerDeviceKind.mouse);
         wheelPointer.hover(scrollCenter);
         await tester.sendEventToBinding(
           wheelPointer.scroll(const Offset(0, -24)),
-          tester.hitTestOnBinding(scrollCenter),
         );
+        final pixelsRightAfterUp = pos.pixels;
         await tester.pump(const Duration(milliseconds: 60));
         final offsetAfterUp = pos.pixels;
-        expect(offsetAfterUp, lessThan(pos.maxScrollExtent - 10));
+        expect(
+          offsetAfterUp,
+          lessThan(pos.maxScrollExtent - 10),
+          reason:
+              'before=($pixelsBeforeUp/$maxBeforeUp), '
+              'rightAfter=$pixelsRightAfterUp, '
+              'afterPump=($offsetAfterUp/${pos.maxScrollExtent})',
+        );
 
         // Additional streaming chunks grow maxScrollExtent, yet must NOT pull
         // the user back down to the bottom.
@@ -1170,7 +1179,6 @@ void main() {
 
         await tester.sendEventToBinding(
           wheelPointer.scroll(const Offset(0, -30)),
-          tester.hitTestOnBinding(scrollCenter),
         );
         await tester.pump(const Duration(milliseconds: 60));
         expect(pos.pixels, lessThan(offsetAfterUp - 10));
