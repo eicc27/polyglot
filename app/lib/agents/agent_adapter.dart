@@ -612,10 +612,10 @@ final class CodexAgentAdapter extends AgentAdapter {
     String npxPath,
     LogBuffer? logBuffer,
   ) async {
-    logBuffer?.append(
+    logBuffer?.add(
       LogSource.app,
       'Pre-warming @agentclientprotocol/codex-acp cache in background…',
-      agentId: 'codex',
+      tag: 'codex',
     );
     try {
       await runner.run(
