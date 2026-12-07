@@ -293,64 +293,94 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                     value: settings.proxyApplyToBuiltInBrowser,
                     onChanged: (v) => unawaited(_toggleBrowserProxy(v)),
                   ),
-                  if (settings.proxyApplyToBuiltInBrowser) ...[
-                    const SettingsCardDivider(),
-                    Text(
-                      'Direct / No-Proxy Allowlist (Built-in Browser)',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 12,
-                        weight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      'Hosts, IPs, or wildcards that bypass the proxy (e.g. 47.117.138.165, *.alibaba-inc.com). Loopback (localhost, 127.0.0.1, ::1) is always bypassed automatically.',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textMuted,
-                        size: 11,
-                        weight: FontWeight.w400,
-                      ).copyWith(height: 1.4),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: SettingsTextField(
-                            controller: _bypassInputController,
-                            hintText: '47.117.138.165, *.internal.corp',
-                            leadingIcon: Icons.shield_outlined,
-                            mono: true,
-                            showClear: true,
-                            onSubmitted: (_) => unawaited(_addBypassDomains()),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        SettingsButton(
-                          label: 'Add',
-                          icon: Icons.add_rounded,
-                          variant: SettingsButtonVariant.secondary,
-                          onTap: () => unawaited(_addBypassDomains()),
-                        ),
-                      ],
-                    ),
-                    if (bypassList.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final domain in bypassList)
-                            SettingsFilterChip(
-                              label: domain,
-                              mono: true,
-                              onRemove: () =>
-                                  unawaited(_removeBypassDomain(domain)),
+                  AnimatedSize(
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    alignment: Alignment.topLeft,
+                    child: !settings.proxyApplyToBuiltInBrowser
+                        ? const SizedBox.shrink()
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Container(
+                              padding: const EdgeInsets.only(left: 12),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(
+                                    color: colors.borderSubtle.withValues(
+                                      alpha: 0.8,
+                                    ),
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    'Direct / No-Proxy Allowlist (Built-in Browser)',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textPrimary,
+                                      size: 12,
+                                      weight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Hosts, IPs, or wildcards that bypass the proxy (e.g. 47.117.138.165, *.alibaba-inc.com). Loopback (localhost, 127.0.0.1, ::1) is always bypassed automatically.',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textMuted,
+                                      size: 11,
+                                      weight: FontWeight.w400,
+                                    ).copyWith(height: 1.4),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: SettingsTextField(
+                                          controller: _bypassInputController,
+                                          hintText:
+                                              '47.117.138.165, *.internal.corp',
+                                          leadingIcon: Icons.shield_outlined,
+                                          mono: true,
+                                          showClear: true,
+                                          onSubmitted: (_) =>
+                                              unawaited(_addBypassDomains()),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      SettingsButton(
+                                        label: 'Add',
+                                        icon: Icons.add_rounded,
+                                        variant:
+                                            SettingsButtonVariant.secondary,
+                                        onTap: () =>
+                                            unawaited(_addBypassDomains()),
+                                      ),
+                                    ],
+                                  ),
+                                  if (bypassList.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final domain in bypassList)
+                                          SettingsFilterChip(
+                                            label: domain,
+                                            mono: true,
+                                            onRemove: () => unawaited(
+                                              _removeBypassDomain(domain),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
-                        ],
-                      ),
-                    ],
-                  ],
+                          ),
+                  ),
                   if (_isManagedBrowserRunning) ...[
                     const SettingsCardDivider(),
                     Row(
