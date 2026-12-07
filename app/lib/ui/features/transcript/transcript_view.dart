@@ -367,6 +367,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
   }
 
+  void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    // On macOS trackpads, dragging content downward (panDelta.dy > 0) scrolls
+    // upward toward older messages; unpin immediately even during animations.
+    if (event.panDelta.dy > 0.5) {
+      _pinnedToBottom = false;
+    }
+  }
+
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification is UserScrollNotification) {
@@ -674,6 +682,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 children: [
                   Listener(
                     onPointerSignal: _onPointerSignal,
+                    onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
                     child: NotificationListener<ScrollMetricsNotification>(
                       onNotification: _onScrollMetricsNotification,
                       child: NotificationListener<ScrollNotification>(

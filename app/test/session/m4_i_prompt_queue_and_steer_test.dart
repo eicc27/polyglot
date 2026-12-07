@@ -1142,11 +1142,11 @@ void main() {
         // Small upward wheel scroll (24px — inside the old 48px snap-back band)
         // must immediately unpin from bottom even while streaming continues.
         final scrollCenter = tester.getCenter(find.byType(CustomScrollView));
+        final wheelPointer = TestPointer(1, PointerDeviceKind.mouse);
+        wheelPointer.hover(scrollCenter);
         await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: scrollCenter,
-            scrollDelta: const Offset(0, -24),
-          ),
+          wheelPointer.scroll(const Offset(0, -24)),
+          tester.hitTestOnBinding(scrollCenter),
         );
         await tester.pump(const Duration(milliseconds: 60));
         final offsetAfterUp = pos.pixels;
@@ -1169,10 +1169,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
 
         await tester.sendEventToBinding(
-          PointerScrollEvent(
-            position: scrollCenter,
-            scrollDelta: const Offset(0, -30),
-          ),
+          wheelPointer.scroll(const Offset(0, -30)),
+          tester.hitTestOnBinding(scrollCenter),
         );
         await tester.pump(const Duration(milliseconds: 60));
         expect(pos.pixels, lessThan(offsetAfterUp - 10));
