@@ -7,6 +7,24 @@ import 'package:path/path.dart' as p;
 
 import 'cdp_browser_bridge.dart';
 import 'chromium_profile_importer.dart';
+import 'process_runner.dart';
+
+/// Proxy settings applied when [ManagedCdpBrowserEngine] spawns its managed
+/// headless Chromium instance.
+@immutable
+final class BrowserProxyConfig {
+  const BrowserProxyConfig({
+    this.enabled = false,
+    this.proxyUrl = '',
+    this.applyToBuiltInBrowser = true,
+    this.bypassDomains = const <String>[],
+  });
+
+  final bool enabled;
+  final String proxyUrl;
+  final bool applyToBuiltInBrowser;
+  final List<String> bypassDomains;
+}
 
 /// Snapshot metadata for a single open tab inside [ManagedCdpBrowserEngine].
 @immutable
@@ -86,6 +104,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     this.preferredPort = 9223,
     ChromiumProfileImporter? importer,
     this.cdpBridge = const CdpBrowserBridge(),
+    this.proxyConfigProvider,
     this.onLiveNavigation,
     this.onPageFinished,
   }) : _importer = importer ?? ChromiumProfileImporter();
@@ -94,6 +113,79 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   final int preferredPort;
   final ChromiumProfileImporter _importer;
   final CdpBrowserBridge cdpBridge;
+  final BrowserProxyConfig Function()? proxyConfigProvider;
+
+  /// Normalizes a proxy URL for Chromium's `--proxy-server` flag.
+  ///
+  /// Chromium performs remote DNS resolution on `socks5://` by default and
+  /// rejects the curl-style `socks5h://` / `socks4a://` scheme spellings.
+  static String normalizeChromiumProxyServer(String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('socks5h://')) {
+      return 'socks5://${trimmed.substring('socks5h://'.length)}';
+    }
+    if (lower.startsWith('socks4a://')) {
+      return 'socks4://${trimmed.substring('socks4a://'.length)}';
+    }
+    return trimmed;
+  }
+
+  /// Builds Chromium CLI proxy flags for [config].
+  static List<String> buildProxyArgs(BrowserProxyConfig config) {
+    final rawUrl = config.proxyUrl.trim();
+    if (!config.enabled || rawUrl.isEmpty) {
+      return const <String>[];
+    }
+    if (!config.applyToBuiltInBrowser) {
+      return const <String>['--no-proxy-server'];
+    }
+    final normalized = normalizeChromiumProxyServer(rawUrl);
+    final seen = <String>{};
+    final bypassEntries = <String>[];
+    for (final raw in <String>[
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      ...config.bypassDomains,
+    ]) {
+      final entry = raw.trim();
+      if (entry.isEmpty || !seen.add(entry.toLowerCase())) continue;
+      bypassEntries.add(entry);
+    }
+    return <String>[
+      '--proxy-server=$normalized',
+      '--proxy-bypass-list=${bypassEntries.join(';')}',
+    ];
+  }
+
+  /// Builds the child environment for headless Chromium so opting out of the
+  /// proxy (`applyToBuiltInBrowser == false`) also strips inherited proxy env
+  /// variables.
+  static Map<String, String>? buildLaunchEnvironment(
+    BrowserProxyConfig config, {
+    Map<String, String>? baseEnvironment,
+  }) {
+    if (!config.enabled || config.proxyUrl.trim().isEmpty) {
+      return null;
+    }
+    if (config.applyToBuiltInBrowser) {
+      return null;
+    }
+    final source =
+        baseEnvironment ?? DesktopShellEnvironment.effectiveEnvironment;
+    final cleaned = <String, String>{};
+    for (final MapEntry(:key, :value) in source.entries) {
+      final upper = key.toUpperCase();
+      if (upper == 'HTTP_PROXY' ||
+          upper == 'HTTPS_PROXY' ||
+          upper == 'ALL_PROXY') {
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    return cleaned;
+  }
 
   /// Fired whenever any tab navigates to a real `http://` or `https://` URL
   /// (including navigations initiated by `@playwright/mcp` or
@@ -370,22 +462,32 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       return null;
     }
 
+    final proxyConfig =
+        proxyConfigProvider?.call() ?? const BrowserProxyConfig();
+    final proxyArgs = buildProxyArgs(proxyConfig);
+    final launchEnv = buildLaunchEnvironment(proxyConfig);
+
     try {
-      final proc = await Process.start(exe, <String>[
-        '--headless=new',
-        '--remote-debugging-port=$port',
-        '--user-data-dir=$userDataDir',
-        '--window-size=$_viewportWidth,$_viewportHeight',
-        '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-sync',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-backgrounding-occluded-windows',
-        '--mute-audio',
-        'about:blank',
-      ]);
+      final proc = await Process.start(
+        exe,
+        <String>[
+          '--headless=new',
+          '--remote-debugging-port=$port',
+          '--user-data-dir=$userDataDir',
+          '--window-size=$_viewportWidth,$_viewportHeight',
+          '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-sync',
+          '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+          '--mute-audio',
+          ...proxyArgs,
+          'about:blank',
+        ],
+        environment: launchEnv,
+      );
       _managedProcess = proc;
       unawaited(
         proc.exitCode.then((_) {

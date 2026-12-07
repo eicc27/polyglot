@@ -223,6 +223,15 @@ final class BuiltInBrowserService extends ChangeNotifier
           preferredPort: settingsService.settings.builtInBrowserCdpPort,
           importer: _importer,
           cdpBridge: _cdpBridge,
+          proxyConfigProvider: () {
+            final s = settingsService.settings;
+            return BrowserProxyConfig(
+              enabled: s.proxyEnabled,
+              proxyUrl: s.proxyUrl,
+              applyToBuiltInBrowser: s.proxyApplyToBuiltInBrowser,
+              bypassDomains: s.builtInBrowserProxyBypassDomains,
+            );
+          },
           onLiveNavigation: (_) => revealDockedBrowser(),
           onPageFinished: () => scheduleAutoCookieSync(),
         );
@@ -711,6 +720,26 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
   }
 
+  /// Restarts the managed headless Built-in Browser instance so updated
+  /// Chromium CLI proxy flags (`--proxy-server` / `--proxy-bypass-list` /
+  /// `--no-proxy-server`) take effect immediately while reopening the active
+  /// page if one was loaded.
+  Future<bool> restartEngineForProxyChange() async {
+    if (!_cdpEngine.isRunning || _cdpEngine.isExternalAttached) {
+      return true;
+    }
+    final previousUrl = _cdpEngine.currentUrl;
+    await _cdpEngine.stop();
+    final endpoint = await _cdpEngine.ensureRunning();
+    if (endpoint == null) return false;
+    if (previousUrl != null &&
+        (previousUrl.startsWith('http://') ||
+            previousUrl.startsWith('https://'))) {
+      await _cdpEngine.navigate(previousUrl);
+    }
+    return true;
+  }
+
   /// Syncs cookies from the active docked browser tab, standalone popup window,
   /// and optionally localhost CDP.
   Future<int> syncCookiesFromActiveWindow() async {
@@ -1104,7 +1133,12 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
     }
 
-    final client = PolyglotHttpClient.create(connectionTimeout: timeout);
+    final s = settingsService.settings;
+    final client = PolyglotHttpClient.create(
+      connectionTimeout: timeout,
+      applyProxy: !s.proxyEnabled || s.proxyApplyToBuiltInBrowser,
+      bypassDomains: s.builtInBrowserProxyBypassDomains,
+    );
     try {
       var currentUri = uri;
       HttpClientResponse? response;

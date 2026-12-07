@@ -663,4 +663,119 @@ env_key = "MULERUN_API_KEY"
       },
     );
   });
+
+  group('Custom proxy & Built-in Browser bypass allowlist', () {
+    test('AppSettings persists proxy settings and bypass allowlist', () {
+      const original = AppSettings(
+        proxyEnabled: true,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+        proxyApplyToBuiltInBrowser: false,
+        builtInBrowserProxyBypassDomains: <String>[
+          '47.117.138.165',
+          '*.alibaba-inc.com',
+        ],
+      );
+      expect(original.effectiveProxyUrl, 'socks5h://127.0.0.1:17890');
+      final decoded = AppSettings.fromJson(original.toJson());
+      expect(decoded.proxyEnabled, isTrue);
+      expect(decoded.proxyUrl, 'socks5h://127.0.0.1:17890');
+      expect(decoded.proxyApplyToBuiltInBrowser, isFalse);
+      expect(
+        decoded.builtInBrowserProxyBypassDomains,
+        <String>['47.117.138.165', '*.alibaba-inc.com'],
+      );
+    });
+
+    test('DesktopShellEnvironment.applyProxyOverride sets proxy vars & loopback NO_PROXY', () {
+      final env = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{
+          'PATH': '/usr/bin',
+          'NO_PROXY': 'intranet.local',
+        },
+        proxyOverrideUrl: 'socks5h://127.0.0.1:17890',
+      );
+      expect(env['HTTPS_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['HTTP_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['ALL_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['NO_PROXY'], 'intranet.local,localhost,127.0.0.1,::1');
+    });
+
+    test('ManagedCdpBrowserEngine builds Chromium proxy args & opt-out env cleanly', () {
+      final enabledArgs = ManagedCdpBrowserEngine.buildProxyArgs(
+        const BrowserProxyConfig(
+          enabled: true,
+          proxyUrl: 'socks5h://127.0.0.1:17890',
+          applyToBuiltInBrowser: true,
+          bypassDomains: <String>['47.117.138.165', '*.alibaba-inc.com'],
+        ),
+      );
+      expect(enabledArgs, <String>[
+        '--proxy-server=socks5://127.0.0.1:17890',
+        '--proxy-bypass-list=localhost;127.0.0.1;[::1];47.117.138.165;*.alibaba-inc.com',
+      ]);
+
+      const optOutCfg = BrowserProxyConfig(
+        enabled: true,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+        applyToBuiltInBrowser: false,
+      );
+      expect(
+        ManagedCdpBrowserEngine.buildProxyArgs(optOutCfg),
+        <String>['--no-proxy-server'],
+      );
+      final cleanedEnv = ManagedCdpBrowserEngine.buildLaunchEnvironment(
+        optOutCfg,
+        baseEnvironment: const <String, String>{
+          'PATH': '/usr/bin',
+          'HTTPS_PROXY': 'socks5h://127.0.0.1:17890',
+          'all_proxy': 'socks5h://127.0.0.1:17890',
+        },
+      );
+      expect(cleanedEnv, isNotNull);
+      expect(cleanedEnv!.containsKey('HTTPS_PROXY'), isFalse);
+      expect(cleanedEnv.containsKey('all_proxy'), isFalse);
+      expect(cleanedEnv['PATH'], '/usr/bin');
+
+      expect(
+        ManagedCdpBrowserEngine.buildProxyArgs(const BrowserProxyConfig()),
+        isEmpty,
+      );
+    });
+
+    test('PolyglotHttpClient respects applyProxy=false and bypassDomains rules', () {
+      const env = <String, String>{'HTTPS_PROXY': 'http://127.0.0.1:7890'};
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://github.com/eicc27/polyglot'),
+          environment: env,
+          applyProxy: false,
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://code.alibaba-inc.com/foo/bar'),
+          environment: env,
+          bypassDomains: const <String>['47.117.138.165', '*.alibaba-inc.com'],
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://47.117.138.165/steam/qwenwork'),
+          environment: env,
+          bypassDomains: const <String>['47.117.138.165', '*.alibaba-inc.com'],
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://github.com/eicc27/polyglot'),
+          environment: env,
+          bypassDomains: const <String>['47.117.138.165', '*.alibaba-inc.com'],
+        ),
+        'PROXY 127.0.0.1:7890',
+      );
+    });
+  });
 }

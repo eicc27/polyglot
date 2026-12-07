@@ -159,6 +159,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
     _settingsService.addListener(_syncWebChipRegistry);
+    _syncProxyEnvironment();
+    _settingsService.addListener(_syncProxyEnvironment);
     _sessionManager = SessionManager(
       processRunner: _processRunner,
       eventBus: _eventBus,
@@ -201,6 +203,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
   }
 
+  void _syncProxyEnvironment() {
+    final s = _settingsService.settings;
+    DesktopShellEnvironment.configureProxyOverride(
+      enabled: s.proxyEnabled,
+      proxyUrl: s.proxyUrl,
+    );
+  }
+
   void _onAppAppearanceSettingsChanged() {
     final s = _settingsService.settings;
     final accentChanged = s.accentColorId != _accentColorId;
@@ -230,6 +240,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   @override
   void dispose() {
     _settingsService.removeListener(_syncWebChipRegistry);
+    _settingsService.removeListener(_syncProxyEnvironment);
     _webChipRegistry.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
