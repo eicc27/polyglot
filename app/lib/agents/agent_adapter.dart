@@ -631,6 +631,14 @@ final class CodexAgentAdapter extends AgentAdapter {
 
     final home = AppPaths.userHomeDir(environment: env);
     if (home != null) {
+      final customGatewayAuth = await _inspectCodexCustomProviderAuth(
+        home,
+        env,
+      );
+      if (customGatewayAuth != null) {
+        return customGatewayAuth;
+      }
+
       final authFile = File(p.join(home, '.codex', 'auth.json'));
       try {
         if (await authFile.exists()) {
@@ -668,6 +676,88 @@ final class CodexAgentAdapter extends AgentAdapter {
       status: AgentAuthStatus.notSignedIn,
       detail: 'Not signed in',
     );
+  }
+
+  /// Checks `~/.codex/config.toml` for a custom `model_provider` whose
+  /// `[model_providers.<id>]` `env_key` is populated in [env] or [profile.env].
+  Future<_CodexLocalAuthInfo?> _inspectCodexCustomProviderAuth(
+    String home,
+    Map<String, String> env,
+  ) async {
+    final configFile = File(p.join(home, '.codex', 'config.toml'));
+    try {
+      if (!await configFile.exists()) return null;
+      final raw = await configFile.readAsString();
+      String? activeProvider;
+      String? currentSection;
+      final providerEnvKeys = <String, String>{};
+      final providerNames = <String, String>{};
+
+      for (final rawLine in const LineSplitter().convert(raw)) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        if (line.startsWith('[') && line.endsWith(']')) {
+          currentSection = line.substring(1, line.length - 1).trim();
+          continue;
+        }
+        final eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        final key = line.substring(0, eq).trim();
+        final value = _parseTomlStringValue(line.substring(eq + 1));
+        if (value == null || value.isEmpty) continue;
+
+        if (currentSection == null && key == 'model_provider') {
+          activeProvider = value;
+        } else if (currentSection != null &&
+            currentSection.startsWith('model_providers.')) {
+          final sectionProvider = _stripTomlQuotes(
+            currentSection.substring('model_providers.'.length).trim(),
+          );
+          if (key == 'env_key') {
+            providerEnvKeys[sectionProvider] = value;
+          } else if (key == 'name') {
+            providerNames[sectionProvider] = value;
+          }
+        }
+      }
+
+      if (activeProvider == null || activeProvider.isEmpty) return null;
+      final envKey = providerEnvKeys[activeProvider];
+      if (envKey == null || envKey.isEmpty) return null;
+      final secret = env[envKey] ?? profile.env[envKey];
+      if (secret == null || secret.trim().isEmpty) return null;
+
+      final label = providerNames[activeProvider] ?? activeProvider;
+      return _CodexLocalAuthInfo(
+        status: AgentAuthStatus.signedIn,
+        tierLabel: label,
+        detail: '$envKey configured',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _parseTomlStringValue(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('"')) {
+      final end = trimmed.indexOf('"', 1);
+      if (end > 1) return trimmed.substring(1, end).trim();
+    } else if (trimmed.startsWith("'")) {
+      final end = trimmed.indexOf("'", 1);
+      if (end > 1) return trimmed.substring(1, end).trim();
+    }
+    return null;
+  }
+
+  static String _stripTomlQuotes(String raw) {
+    if (raw.length >= 2 &&
+        ((raw.startsWith('"') && raw.endsWith('"')) ||
+            (raw.startsWith("'") && raw.endsWith("'")))) {
+      return raw.substring(1, raw.length - 1);
+    }
+    return raw;
   }
 
   static String? _extractCodexPlanFromAuth(Map<Object?, Object?> auth) {

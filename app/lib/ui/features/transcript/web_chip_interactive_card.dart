@@ -78,9 +78,18 @@ final class WebChipInlineHostScope extends InheritedWidget {
 /// default and smoothly unfolding their full site-native [WebChipInteractiveCard]
 /// directly beneath the message content when tapped.
 final class WebChipInlineHost extends StatefulWidget {
-  const WebChipInlineHost({super.key, required this.builder});
+  const WebChipInlineHost({
+    super.key,
+    required this.builder,
+    this.renderCardsAtBottom = false,
+  });
 
   final WidgetBuilder builder;
+
+  /// When `false` (default), expanded cards unfold directly beneath each
+  /// originating chip/link via [WebChipInlineCardSlot]. Set `true` only for
+  /// hosts without inline card slots.
+  final bool renderCardsAtBottom;
 
   @override
   State<WebChipInlineHost> createState() => _WebChipInlineHostState();
@@ -136,7 +145,9 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
       onToggle: _toggle,
       child: Builder(builder: widget.builder),
     );
-    if (_expanded.isEmpty || liveScope == null) {
+    if (!widget.renderCardsAtBottom ||
+        _expanded.isEmpty ||
+        liveScope == null) {
       return child;
     }
     return Column(
@@ -179,6 +190,66 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Renders an expanded [WebChipInteractiveCard] directly beneath its
+/// originating inline chip or titled link inside a `WidgetSpan` when that URL
+/// is expanded in the enclosing [WebChipInlineHostScope].
+final class WebChipInlineCardSlot extends StatelessWidget {
+  const WebChipInlineCardSlot({
+    super.key,
+    required this.url,
+    this.descriptor,
+    this.iconPreference = WebChipIconPreference.liveFaviconFirst,
+  });
+
+  final String url;
+  final WebChipDescriptor? descriptor;
+  final WebChipIconPreference iconPreference;
+
+  @override
+  Widget build(BuildContext context) {
+    final hostScope = WebChipInlineHostScope.maybeOf(context);
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    if (hostScope == null || liveScope == null || !hostScope.isExpanded(url)) {
+      return const SizedBox.shrink();
+    }
+    final card = Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 448),
+        child: WebChipInteractiveCard(
+          key: ValueKey<String>('inline-web-chip-card:$url'),
+          url: url,
+          descriptor: descriptor,
+          iconPreference: iconPreference,
+          liveService: liveScope.liveService,
+          browserService: liveScope.browserService,
+          settingsService: liveScope.settingsService,
+          onInsertIntoComposer: liveScope.onInsertIntoComposer,
+          onClose: () => hostScope.onToggle(
+            url,
+            descriptor: descriptor,
+            iconPreference: iconPreference,
+          ),
+          isInlineExpanded: true,
+        ),
+      ),
+    );
+    return SelectionContainer.disabled(
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.hasBoundedWidth) {
+            return SizedBox(
+              width: constraints.maxWidth,
+              child: Align(alignment: Alignment.centerLeft, child: card),
+            );
+          }
+          return card;
+        },
+      ),
     );
   }
 }

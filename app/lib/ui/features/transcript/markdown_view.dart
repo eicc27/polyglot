@@ -449,15 +449,26 @@ final class PolyglotMarkdownView extends StatelessWidget {
       if (isBareUrlLabel && host.isNotEmpty) {
         final registry = WebChipRegistryScope.of(context);
         final descriptor = uri != null ? registry.resolve(uri) : null;
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: _WebUrlChip(
-            url: trimmedUrl,
-            label: descriptor?.label ?? _shortWebUrlLabel(uri!, host),
-            descriptor: descriptor,
-            iconPreference: registry.iconPreference,
-            onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
-          ),
+        return TextSpan(
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: _WebUrlChip(
+                url: trimmedUrl,
+                label: descriptor?.label ?? _shortWebUrlLabel(uri!, host),
+                descriptor: descriptor,
+                iconPreference: registry.iconPreference,
+                onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
+              ),
+            ),
+            WidgetSpan(
+              child: WebChipInlineCardSlot(
+                url: trimmedUrl,
+                descriptor: descriptor,
+                iconPreference: registry.iconPreference,
+              ),
+            ),
+          ],
         );
       }
 
@@ -521,6 +532,13 @@ final class PolyglotMarkdownView extends StatelessWidget {
               descriptor: descriptor,
               iconPreference: registry.iconPreference,
               onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
+            ),
+          ),
+          WidgetSpan(
+            child: WebChipInlineCardSlot(
+              url: trimmedUrl,
+              descriptor: descriptor,
+              iconPreference: registry.iconPreference,
             ),
           ),
         ],
