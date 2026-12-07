@@ -359,6 +359,20 @@ env_key = "MULERUN_API_KEY"
         expect(endpoint, 'http://127.0.0.1:${server.port}');
       },
     );
+
+    test('parses POSIX SingletonLock symlink targets cleanly', () {
+      expect(
+        ManagedCdpBrowserEngine.parseSingletonLockPid(
+          'U-DL416XC1-0215.local-14814',
+        ),
+        14814,
+      );
+      expect(
+        ManagedCdpBrowserEngine.parseSingletonLockPid('invalid-target'),
+        isNull,
+      );
+      expect(ManagedCdpBrowserEngine.parseSingletonLockPid('host-1'), isNull);
+    });
   });
 
   group('BuiltInBrowserService auth preview & GitLab login wall detection', () {

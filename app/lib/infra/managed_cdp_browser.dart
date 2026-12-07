@@ -537,91 +537,209 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     return _endpointUrl;
   }
 
+  /// Parses the trailing numeric PID from a POSIX Chromium `SingletonLock`
+  /// symlink target (e.g. `hostname.local-14814` -> `14814`).
+  static int? parseSingletonLockPid(String target) {
+    final trimmed = target.trim();
+    final dash = trimmed.lastIndexOf('-');
+    if (dash < 0 || dash + 1 >= trimmed.length) return null;
+    final pid = int.tryParse(trimmed.substring(dash + 1));
+    return (pid != null && pid > 1) ? pid : null;
+  }
+
   /// Detects an orphaned headless Chromium process still holding
   /// [userDataDir]'s `SingletonLock` (e.g. after an app upgrade or abrupt
-  /// termination) via `DevToolsActivePort`.
+  /// termination) via `DevToolsActivePort`, POSIX `SingletonLock` PID lookup,
+  /// or [preferredPort].
   ///
-  /// Attempts a graceful CDP `Browser.close` so the fresh launch inherits the
-  /// latest flags (e.g. Retina DPR); if the orphan stays alive, attaches to it
-  /// directly instead of failing with a startup timeout.
+  /// Attempts a graceful CDP `Browser.close` (and POSIX `SIGTERM` for verified
+  /// same-profile orphans) so the fresh launch inherits the latest flags (e.g.
+  /// Retina DPR, proxy settings), and removes dangling `Singleton*` locks left
+  /// behind by dead processes. If a live orphan still refuses to exit, attaches
+  /// to its CDP endpoint directly instead of timing out.
   Future<String?> _reclaimOrReuseExistingProfileInstance() async {
-    final portFile = File(p.join(userDataDir, 'DevToolsActivePort'));
-    if (!portFile.existsSync()) return null;
+    final lockPath = p.join(userDataDir, 'SingletonLock');
+    final hasSingletonLock =
+        FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntityType.notFound;
 
     int? existingPort;
-    try {
-      final lines = const LineSplitter().convert(
-        await portFile.readAsString(),
+    final portFile = File(p.join(userDataDir, 'DevToolsActivePort'));
+    if (portFile.existsSync()) {
+      try {
+        final lines = const LineSplitter().convert(
+          await portFile.readAsString(),
+        );
+        if (lines.isNotEmpty) {
+          final parsed = int.tryParse(lines.first.trim());
+          if (parsed != null && parsed >= 1 && parsed <= 65535) {
+            existingPort = parsed;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Chrome 158+ in `--headless=new --remote-debugging-port=<port>` often
+    // omits `DevToolsActivePort` even while holding `SingletonLock`.
+    if (existingPort == null && hasSingletonLock) {
+      existingPort = preferredPort;
+    }
+
+    // 1. Try graceful CDP `Browser.close` when a live CDP endpoint responds.
+    if (existingPort != null) {
+      final existingEndpoint = 'http://127.0.0.1:$existingPort';
+      final probe = await cdpBridge.probe(
+        existingEndpoint,
+        timeout: const Duration(milliseconds: 900),
       );
-      if (lines.isNotEmpty) {
-        final parsed = int.tryParse(lines.first.trim());
-        if (parsed != null && parsed >= 1 && parsed <= 65535) {
-          existingPort = parsed;
+      if (probe.connected &&
+          probe.webSocketDebuggerUrl != null &&
+          probe.webSocketDebuggerUrl!.isNotEmpty) {
+        try {
+          final ws = await WebSocket.connect(
+            probe.webSocketDebuggerUrl!,
+          ).timeout(const Duration(seconds: 2));
+          try {
+            ws.add(
+              jsonEncode(const <String, Object?>{
+                'id': 1,
+                'method': 'Browser.close',
+                'params': <String, Object?>{},
+              }),
+            );
+          } finally {
+            await ws.close();
+          }
+        } catch (_) {}
+
+        final closeDeadline = DateTime.now().add(const Duration(seconds: 2));
+        while (!_disposed && DateTime.now().isBefore(closeDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          final stillUp = await cdpBridge.probe(
+            existingEndpoint,
+            timeout: const Duration(milliseconds: 400),
+          );
+          if (!stillUp.connected) {
+            await _reclaimPosixSingletonLockIfOrphaned();
+            return null;
+          }
+        }
+
+        if (_disposed) return null;
+        // Try POSIX orphan termination before falling back to direct reuse.
+        final terminated = await _reclaimPosixSingletonLockIfOrphaned();
+        if (terminated) return null;
+
+        final liveProbe = await cdpBridge.probe(
+          existingEndpoint,
+          timeout: const Duration(milliseconds: 900),
+        );
+        if (liveProbe.connected &&
+            liveProbe.webSocketDebuggerUrl != null &&
+            liveProbe.webSocketDebuggerUrl!.isNotEmpty) {
+          _attachedExternal = false;
+          _endpointUrl = existingEndpoint;
+          _cdpPort = existingPort;
+          _browserVersion = liveProbe.browserVersion;
+          await _connectBrowserSocket(liveProbe);
+          _safeNotify();
+          return _endpointUrl;
         }
       }
-    } catch (_) {
-      return null;
-    }
-    if (existingPort == null) return null;
-
-    final existingEndpoint = 'http://127.0.0.1:$existingPort';
-    final probe = await cdpBridge.probe(
-      existingEndpoint,
-      timeout: const Duration(milliseconds: 900),
-    );
-    if (!probe.connected ||
-        probe.webSocketDebuggerUrl == null ||
-        probe.webSocketDebuggerUrl!.isEmpty) {
-      return null;
     }
 
+    // 2. If no CDP endpoint responded, still reclaim any orphaned or dangling
+    // POSIX `SingletonLock` left behind by a crashed/killed Chromium instance.
+    if (hasSingletonLock) {
+      await _reclaimPosixSingletonLockIfOrphaned();
+    }
+    return null;
+  }
+
+  /// On macOS/Linux, inspects `SingletonLock` symlink -> `<host>-<pid>`:
+  /// - If the PID is alive and its command line references [userDataDir],
+  ///   terminates that orphan and removes stale `Singleton*` files.
+  /// - If the PID is dead (dangling lock), removes stale `Singleton*` files.
+  /// Returns `true` when the lock was reclaimed/cleared.
+  Future<bool> _reclaimPosixSingletonLockIfOrphaned() async {
+    if (Platform.isWindows) return false;
+    final lockPath = p.join(userDataDir, 'SingletonLock');
+    if (FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntityType.link) {
+      return false;
+    }
+
+    int? pid;
     try {
-      final ws = await WebSocket.connect(
-        probe.webSocketDebuggerUrl!,
-      ).timeout(const Duration(seconds: 2));
+      pid = parseSingletonLockPid(Link(lockPath).targetSync());
+    } catch (_) {
+      return false;
+    }
+    if (pid == null) return false;
+
+    String? cmdline;
+    var alive = false;
+    try {
+      final res = await Process.run('ps', <String>[
+        '-p',
+        '$pid',
+        '-ww',
+        '-o',
+        'command=',
+      ]).timeout(const Duration(seconds: 2));
+      final out = res.stdout is String ? (res.stdout as String).trim() : '';
+      if (res.exitCode == 0 && out.isNotEmpty) {
+        alive = true;
+        cmdline = out;
+      }
+    } catch (_) {
+      return false;
+    }
+
+    if (alive) {
+      // Safety guard: only terminate a process whose argv explicitly owns our
+      // dedicated `userDataDir` (never touch the user's personal Chrome).
+      if (cmdline == null || !cmdline.contains(userDataDir)) {
+        return false;
+      }
+      Process.killPid(pid, ProcessSignal.sigterm);
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        try {
+          final check = await Process.run('ps', <String>['-p', '$pid']);
+          if (check.exitCode != 0) {
+            alive = false;
+            break;
+          }
+        } catch (_) {
+          alive = false;
+          break;
+        }
+      }
+      if (alive) {
+        Process.killPid(pid, ProcessSignal.sigkill);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+
+    // Clear dangling Singleton* files so fresh Chrome starts cleanly.
+    for (final name in const <String>[
+      'SingletonLock',
+      'SingletonSocket',
+      'SingletonCookie',
+    ]) {
+      final path = p.join(userDataDir, name);
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
       try {
-        ws.add(
-          jsonEncode(const <String, Object?>{
-            'id': 1,
-            'method': 'Browser.close',
-            'params': <String, Object?>{},
-          }),
-        );
-      } finally {
-        await ws.close();
-      }
-    } catch (_) {}
-
-    final closeDeadline = DateTime.now().add(const Duration(seconds: 2));
-    while (!_disposed && DateTime.now().isBefore(closeDeadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      final stillUp = await cdpBridge.probe(
-        existingEndpoint,
-        timeout: const Duration(milliseconds: 400),
-      );
-      if (!stillUp.connected) {
-        return null;
-      }
+        if (type == FileSystemEntityType.link) {
+          Link(path).deleteSync();
+        } else if (type == FileSystemEntityType.file) {
+          File(path).deleteSync();
+        }
+      } catch (_) {}
     }
-
-    if (_disposed) return null;
-    final liveProbe = await cdpBridge.probe(
-      existingEndpoint,
-      timeout: const Duration(milliseconds: 900),
-    );
-    if (!liveProbe.connected ||
-        liveProbe.webSocketDebuggerUrl == null ||
-        liveProbe.webSocketDebuggerUrl!.isEmpty) {
-      return null;
-    }
-
-    _attachedExternal = false;
-    _endpointUrl = existingEndpoint;
-    _cdpPort = existingPort;
-    _browserVersion = liveProbe.browserVersion;
-    await _connectBrowserSocket(liveProbe);
-    _safeNotify();
-    return _endpointUrl;
+    return true;
   }
 
   Future<void> _connectBrowserSocket(CdpProbeResult probe) async {
