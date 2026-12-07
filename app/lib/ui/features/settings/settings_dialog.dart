@@ -2321,7 +2321,7 @@ final class _DeleteIconButtonState extends State<_DeleteIconButton> {
             decoration: BoxDecoration(
               color: _hovered
                   ? colors.statusDanger.withValues(alpha: 0.14)
-                  : Colors.transparent,
+                  : colors.statusDanger.withValues(alpha: 0.0),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Center(

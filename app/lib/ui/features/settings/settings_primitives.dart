@@ -306,11 +306,12 @@ final class _SettingsIconButtonState extends State<SettingsIconButton> {
     final boxSize = widget.compact ? 24.0 : 28.0;
     final glyphSize = widget.iconSize ?? (widget.compact ? 13.0 : 15.0);
 
+    final baseBg = widget.danger ? colors.statusDanger : colors.bgHover;
     final bg = _hovered && enabled
         ? (widget.danger
               ? colors.statusDanger.withValues(alpha: 0.14)
               : colors.bgHover)
-        : Colors.transparent;
+        : baseBg.withValues(alpha: 0.0);
     final fg = !enabled
         ? colors.textMuted.withValues(alpha: 0.5)
         : (_hovered
@@ -562,7 +563,9 @@ final class _SegmentOptionState extends State<_SegmentOption> {
     final colors = context.colors;
     final bg = widget.selected
         ? widget.activeColor
-        : (_hovered ? colors.bgHover.withValues(alpha: 0.65) : Colors.transparent);
+        : (_hovered
+              ? colors.bgHover.withValues(alpha: 0.65)
+              : colors.bgHover.withValues(alpha: 0.0));
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -727,7 +730,7 @@ final class _ChipRemoveButtonState extends State<_ChipRemoveButton> {
           decoration: BoxDecoration(
             color: _hovered
                 ? colors.statusDanger.withValues(alpha: 0.16)
-                : Colors.transparent,
+                : colors.statusDanger.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(4),
           ),
           alignment: Alignment.center,

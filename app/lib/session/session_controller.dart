@@ -1821,25 +1821,36 @@ final class SessionController extends ChangeNotifier {
     _preferredThoughtLevel = targetThoughtLevel;
     _pendingHandoffContext = handoff;
 
-    // Pre-select desired model label in cached configOptions for instant UI display
-    var cachedOptions = cachedCapabilities?.configOptions ?? const <ConfigOption>[];
+    // Pre-select desired model & its model-bound reasoning scale in cached
+    // configOptions for instant UI display.
+    final baseOptions = cachedCapabilities != null
+        ? cachedCapabilities.configOptionsForModel(targetModelId)
+        : const <ConfigOption>[];
+    var cachedOptions = baseOptions;
     String? resolvedModelLabel;
-    if (targetModelId != null && cachedOptions.isNotEmpty) {
-      cachedOptions = cachedOptions.map((opt) {
-        if (opt.category == 'model' || opt.id == 'model') {
-          if (opt.options.any((c) => c.value == targetModelId)) {
-            final updated = opt.copyWith(currentValue: targetModelId);
-            resolvedModelLabel = updated.currentLabel;
-            return updated;
-          }
-        }
-        return opt;
-      }).toList(growable: false);
-    } else if (cachedOptions.isNotEmpty) {
+    if (cachedOptions.isNotEmpty) {
       resolvedModelLabel = AgentAdapter.findOptionForSlot(
         cachedOptions,
         AgentConfigSlot.model,
       )?.currentLabel;
+      final boundThought = AgentAdapter.findOptionForSlot(
+        cachedOptions,
+        AgentConfigSlot.thoughtLevel,
+      );
+      if (boundThought == null) {
+        _preferredThoughtLevel = null;
+      } else if (_preferredThoughtLevel == null ||
+          !boundThought.options.any((c) => c.value == _preferredThoughtLevel)) {
+        _preferredThoughtLevel = boundThought.currentValue;
+      } else {
+        cachedOptions = cachedOptions
+            .map(
+              (opt) => opt.id == boundThought.id
+                  ? opt.copyWith(currentValue: _preferredThoughtLevel!)
+                  : opt,
+            )
+            .toList(growable: false);
+      }
     }
 
     _applyReduceResult(
@@ -2029,13 +2040,21 @@ final class SessionController extends ChangeNotifier {
   /// Returns `true` when applied (locally while cold or accepted by the agent),
   /// or `false` if the agent rejected `session/set_config_option` so callers
   /// can fall back to `session/set_model` or `session/set_mode`.
-  Future<bool> setConfigOption(String configId, String value) async {
+  Future<bool> setConfigOption(
+    String configId,
+    String value, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) async {
     // Allow updating cached local selection immediately even when cold/disconnected
     // so the next connect() applies the user's chosen option automatically.
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
-      _applyLocalConfigChoice(configId, value);
+      _applyLocalConfigChoice(
+        configId,
+        value,
+        cachedCapabilities: cachedCapabilities,
+      );
       return true;
     }
 
@@ -2051,6 +2070,11 @@ final class SessionController extends ChangeNotifier {
           _profile,
         ).normalizeConfigOptions(result.configOptions);
         var nextState = _state.copyWith(configOptions: normalizedOptions);
+        final modelOpt = nextState.modelConfigOption;
+        if (modelOpt != null) {
+          _preferredModelId = modelOpt.currentValue;
+        }
+        _preferredThoughtLevel = nextState.thoughtLevelConfigOption?.currentValue;
         final modeOpt = nextState.modeConfigOption;
         if (modeOpt != null && nextState.modes != null) {
           nextState = nextState.copyWith(
@@ -2069,7 +2093,11 @@ final class SessionController extends ChangeNotifier {
           configOptions: normalizedOptions,
         );
       } else {
-        _applyLocalConfigChoice(configId, value);
+        _applyLocalConfigChoice(
+          configId,
+          value,
+          cachedCapabilities: cachedCapabilities,
+        );
       }
       return true;
     } catch (error) {
@@ -2080,12 +2108,63 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  void _applyLocalConfigChoice(String configId, String value) {
-    final updated = _state.configOptions
+  void _applyLocalConfigChoice(
+    String configId,
+    String value, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) {
+    final isModel = configId == _state.modelConfigOption?.id;
+    var updated = _state.configOptions
         .map((opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt)
         .toList(growable: false);
-    final isModel = configId == _state.modelConfigOption?.id;
-    if (isModel) _preferredModelId = value;
+    if (isModel) {
+      _preferredModelId = value;
+      if (cachedCapabilities != null &&
+          cachedCapabilities.hasThoughtLevelMetadataForModel(value)) {
+        final boundThought = cachedCapabilities.thoughtLevelForModel(value);
+        final existingThought = _state.thoughtLevelConfigOption;
+        final next = <ConfigOption>[];
+        var replaced = false;
+        for (final opt in updated) {
+          if (existingThought != null && opt.id == existingThought.id) {
+            if (boundThought != null) {
+              final nextLevel =
+                  (_preferredThoughtLevel != null &&
+                      boundThought.options.any(
+                        (c) => c.value == _preferredThoughtLevel,
+                      ))
+                  ? _preferredThoughtLevel!
+                  : boundThought.currentValue;
+              next.add(boundThought.copyWith(currentValue: nextLevel));
+              _preferredThoughtLevel = nextLevel;
+              replaced = true;
+            } else {
+              _preferredThoughtLevel = null;
+            }
+          } else {
+            next.add(opt);
+          }
+        }
+        if (!replaced && boundThought != null) {
+          final nextLevel =
+              (_preferredThoughtLevel != null &&
+                  boundThought.options.any(
+                    (c) => c.value == _preferredThoughtLevel,
+                  ))
+              ? _preferredThoughtLevel!
+              : boundThought.currentValue;
+          final modelIdx = next.indexWhere((o) => o.id == configId);
+          final toInsert = boundThought.copyWith(currentValue: nextLevel);
+          if (modelIdx >= 0) {
+            next.insert(modelIdx + 1, toInsert);
+          } else {
+            next.add(toInsert);
+          }
+          _preferredThoughtLevel = nextLevel;
+        }
+        updated = List<ConfigOption>.unmodifiable(next);
+      }
+    }
     if (configId == _state.thoughtLevelConfigOption?.id) {
       _preferredThoughtLevel = value;
     }
@@ -2104,12 +2183,19 @@ final class SessionController extends ChangeNotifier {
 
   /// Switches the active model, preferring `session/set_config_option` and
   /// falling back to `session/set_model` for agents without configOptions.
-  Future<void> selectModel(String modelId) async {
+  Future<void> selectModel(
+    String modelId, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) async {
     _preferredModelId = modelId;
     final modelOption = _state.modelConfigOption;
     if (modelOption != null &&
         modelOption.options.any((choice) => choice.value == modelId)) {
-      final applied = await setConfigOption(modelOption.id, modelId);
+      final applied = await setConfigOption(
+        modelOption.id,
+        modelId,
+        cachedCapabilities: cachedCapabilities,
+      );
       if (applied) return;
     }
 
@@ -2129,6 +2215,18 @@ final class SessionController extends ChangeNotifier {
         );
       }
       if (modelOption != null) {
+        if (cachedCapabilities != null &&
+            cachedCapabilities.hasThoughtLevelMetadataForModel(modelId)) {
+          _applyLocalConfigChoice(
+            modelOption.id,
+            modelId,
+            cachedCapabilities: cachedCapabilities,
+          );
+          if (nextState.models != null) {
+            _updateState(_state.copyWith(models: nextState.models));
+          }
+          return;
+        }
         final updated = nextState.configOptions
             .map(
               (opt) => opt.id == modelOption.id
