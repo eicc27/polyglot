@@ -131,6 +131,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   int _anchorIndex = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
+  bool _clampScheduled = false;
   int _programmaticScrollCount = 0;
   double? _lastMaxScrollExtent;
 
@@ -462,10 +463,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   void _scheduleClampOvershoot() {
-    if (_scrollScheduled) return;
-    _scrollScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollScheduled = false;
+    if (_clampScheduled) return;
+    _clampScheduled = true;
+    // ScrollMetricsNotification is dispatched during postFrameCallbacks, where
+    // addPostFrameCallback would wait for a future frame that may never be
+    // scheduled once generation settles. Run in a microtask right after the
+    // notification returns so `pixels` is clamped immediately.
+    scheduleMicrotask(() {
+      _clampScheduled = false;
       _clampOvershootNow();
     });
   }
@@ -489,6 +494,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _scrollScheduled = false;
       _jumpToBottomNow();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _scrollToBottom({required bool smooth}) {
