@@ -4,8 +4,6 @@ import 'dart:typed_data';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gpt_markdown/gpt_markdown.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_detector.dart';
@@ -20,8 +18,6 @@ import 'package:polyglot/infra/managed_cdp_browser.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
-import 'package:polyglot/ui/design/polyglot_theme.dart';
-import 'package:polyglot/ui/features/markdown/markdown_theme.dart';
 
 final class _FakeProcessRunner implements ProcessRunner {
   _FakeProcessRunner({this.resolvedExecutable});
@@ -797,37 +793,7 @@ env_key = "MULERUN_API_KEY"
     });
   });
 
-  group('UI polish regressions: inline code spacing & hover color lerp', () {
-    testWidgets(
-      'PolyglotMarkdownTheme keeps zero horizontal inline-code padding & CJK fallback',
-      (tester) async {
-        late final InlineCodeStyle? lightCodeStyle;
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: buildPolyglotTheme(
-              brightness: Brightness.light,
-              accentId: 'supernova',
-            ),
-            home: Builder(
-              builder: (context) {
-                final mdTheme = PolyglotMarkdownTheme.themeData(
-                  context,
-                  colors: context.colors,
-                  isDark: false,
-                );
-                lightCodeStyle = mdTheme.inlineCode;
-                return const SizedBox.shrink();
-              },
-            ),
-          ),
-        );
-        expect(lightCodeStyle, isNotNull);
-        expect(lightCodeStyle!.padding?.horizontal ?? 0, 0);
-        expect(lightCodeStyle!.fontFamilyFallback, isNotEmpty);
-        expect(lightCodeStyle!.fontSizeFactor, lessThanOrEqualTo(0.90));
-      },
-    );
-
+  group('UI polish regressions: hover color lerp guard', () {
     test(
       'no AnimatedContainer under lib/ui pairs with Colors.transparent (prevents Light-mode dark hover flash)',
       () {

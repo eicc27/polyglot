@@ -3639,18 +3639,24 @@ final class _MenuSectionHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
     child: Row(
       children: [
-        Text(
-          label,
-          style: PolyglotTypography.mono(
-            context.colors.textMuted,
-            size: 10,
-            weight: FontWeight.w500,
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.mono(
+              context.colors.textMuted,
+              size: 10,
+              weight: FontWeight.w500,
+            ),
           ),
         ),
         if (trailing != null) ...[
-          const Spacer(),
+          const SizedBox(width: 8),
           Text(
             trailing!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: PolyglotTypography.mono(
               context.colors.textMuted.withValues(alpha: 0.8),
               size: 10,
