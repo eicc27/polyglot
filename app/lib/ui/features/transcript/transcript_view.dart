@@ -420,6 +420,22 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final metrics = notification.metrics;
     final prevMax = _lastMaxScrollExtent;
     _lastMaxScrollExtent = metrics.maxScrollExtent;
+
+    // When a variable-height SliverList lays out its tail row after jumping to
+    // an estimated maxScrollExtent, maxScrollExtent can shrink dramatically
+    // while `pixels` stays stranded past the real bottom. That phantom
+    // overshoot eats upward wheel/trackpad deltas and traps the user at the
+    // bottom; clamp immediately whenever we are past maxScrollExtent and not
+    // in an active drag.
+    if (metrics.pixels > metrics.maxScrollExtent + 1.0 &&
+        (_pinnedToBottom ||
+            (_scrollController.hasClients &&
+                _scrollController.position.userScrollDirection ==
+                    ScrollDirection.idle))) {
+      _scheduleClampOvershoot();
+      return false;
+    }
+
     if (!_pinnedToBottom) return false;
     // Follow only genuine bottom growth (or initial layout), not upward lazy
     // layout shifts of older off-screen messages.
@@ -431,6 +447,27 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _scheduleJumpToBottom();
     }
     return false;
+  }
+
+  void _clampOvershootNow() {
+    if (!mounted || !_scrollController.hasClients) return;
+    final max = _scrollController.position.maxScrollExtent;
+    if (_scrollController.offset <= max + 1.0) return;
+    _programmaticScrollCount++;
+    try {
+      _scrollController.jumpTo(max);
+    } finally {
+      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    }
+  }
+
+  void _scheduleClampOvershoot() {
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      _clampOvershootNow();
+    });
   }
 
   void _jumpToBottomNow() {

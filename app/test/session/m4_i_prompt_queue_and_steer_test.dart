@@ -1137,7 +1137,9 @@ void main() {
         );
         final pos = scrollable.position;
         expect(pos.maxScrollExtent, greaterThan(200));
-        expect(pos.maxScrollExtent - pos.pixels, lessThanOrEqualTo(2.0));
+        // Must sit cleanly at the real maxScrollExtent with zero phantom
+        // SliverList overshoot past the bottom.
+        expect((pos.maxScrollExtent - pos.pixels).abs(), lessThanOrEqualTo(2.0));
 
         // Small upward wheel scroll (24px — inside the old 48px snap-back band)
         // must immediately unpin from bottom even while streaming continues.
