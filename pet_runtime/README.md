@@ -1,0 +1,64 @@
+# Polyglot Pet Runtime (M5 Milestone 1)
+
+Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (Mobile Vulkan)** for [Polyglot](../README.md) (see [ADR 0001](../docs/adr/0001-flutter-host-godot-pets.md)).
+
+## What's included
+
+- **Borderless, transparent, always-on-top desktop window** with zero-GPU-stall 2D silhouette click-through (`DisplayServer.window_set_mouse_passthrough`) and drag-to-carry across the screen with live cloth/hair inertia.
+- **Built-in Sample Fox fallback mascot** (`scripts/pet_sample_fox.gd`) — zero external binary assets needed to launch and test out of the box.
+- **Generic `.glb` / `.gltf` / `.zip` pet loader** (`scripts/pet_loader.gd`) with host-level performance safeguards:
+  - Universal quality presets: **Eco / Balanced / High**
+  - Adaptive idle FPS throttling (`60 -> 30/20 FPS` after idle; `4 FPS` when minimized)
+  - Max texture resolution cap on load
+  - Multi-pass material chain limiter (`next_pass` cap)
+  - Wallpaper-proof 2-light portrait studio rig + Fresnel stylized shaders + viewport-scaled outlines
+- **High-performance typed secondary physics** (`scripts/pet_physics_solver.gd`) with `Off / Lite / Full` quality levels and live cursor brush & soft spring grab APIs.
+- **Body & cloth interaction + procedural look-at** (`scripts/pet_interaction.gd`, `scripts/pet_expression_driver.gd`):
+  - Smooth cursor eye & head tracking (runs before cloth physics so hair/ears react naturally)
+  - Hover brush impulses on cloth, hair, ribbons, and tails
+  - Click-and-drag soft spring grab & release on free cloth/tail/hair
+  - Headpat rub, tail fluff, cheek poke, and gentle torso tap reactions with auto-blink & blush
+- **Localhost NDJSON IPC bridge** (`scripts/pet_ipc_bridge.gd`) ready for Polyglot's `AgentStateEventBus` (`idle`, `thinking`, `talking`, `working`, `needs_permission`, `done`, `error`) and runtime config patches.
+
+## Running standalone
+
+### 1. Built-in Sample Fox (no external assets required)
+```bash
+godot --path pet_runtime
+```
+
+### 2. Load any external `.glb` / `.pet.zip` character locally
+```bash
+godot --path pet_runtime -- \
+  --pet-model "/path/to/character.glb" \
+  --pet-physics "/path/to/physics.json" \
+  --pet-preset balanced \
+  --pet-size 420x520
+```
+
+### CLI Flags
+- `--pet-model <path.glb>` — Load an external glTF/GLB rigged character directly from disk.
+- `--pet-pack <dir-or-zip>` — Load a directory or `.zip` bundle containing `pet.json`, `model.glb`, and optional `physics.json`.
+- `--pet-physics <path.json>` / `--pet-physics-key <stem>` — Optional secondary-physics sidecar definition.
+- `--pet-anims <a.glb,b.glb>` — Optional comma-separated extra animation GLBs to merge.
+- `--pet-anim <name>` — Initial animation clip name.
+- `--pet-preset <eco|balanced|high>` — Host performance preset (default: `balanced`).
+- `--pet-size <WxH>` — Window dimensions (default: `420x520`).
+- `--pet-fps <N>` / `--pet-idle-fps <N>` — Active and idle FPS caps.
+- `--pet-max-tex <N>` — Max texture dimension cap on load (`0` = original).
+- `--pet-max-passes <N>` — Max extra `next_pass` material layers.
+- `--pet-physics-level <off|lite|full>` — Secondary physics budget.
+- `--pet-interaction <off|look|full>` — Cursor look-at & touch interaction mode.
+- `--pet-upper-body` — Start in close-up portrait framing.
+- `--pet-windowed` — Run in a standard decorated window instead of borderless overlay.
+- `--pet-ipc-port <port>` — Listen on `127.0.0.1:<port>` for NDJSON `AgentStateEvent` & config messages.
+
+## Controls
+- **Hover quickly over cloth/tail/hair:** brush & swish physics
+- **Left-drag on outer cloth/tail (or Shift + Left-drag):** grab, pull & release with soft spring tether
+- **Left-drag on head:** headpat (head nod + ear wiggle + happy blush)
+- **Left-click on cheek / tail / head:** tap reaction
+- **Left-drag on body (or Alt + Left-drag / Middle-drag anywhere):** carry pet across your desktop
+- **Mouse wheel:** adjust zoom
+- **Right-click:** open preset, framing, animation, and agent-state menu
+- **`F`:** toggle Full-Body ↔ Upper-Body framing · **`1/2/3`:** Eco / Balanced / High · **`R`:** reset · **`Esc`:** quit
