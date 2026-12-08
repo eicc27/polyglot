@@ -4,7 +4,7 @@ render_mode cull_disabled, ambient_light_disabled, depth_prepass_alpha, diffuse_
 // Lightweight procedural fur-shell layer for stylized fluffy tails/trims.
 // Automatically capped in count by Polyglot's generic Multi-Pass Material Cap.
 
-uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform float shell_t : hint_range(0.0, 1.0) = 0.5;
 uniform float fur_length_m : hint_range(0.002, 0.030) = 0.014;
@@ -48,7 +48,7 @@ void fragment() {
 void light() {
 	float ndl = dot(NORMAL, LIGHT);
 	float band = smoothstep(-0.15, 0.25, ndl * ATTENUATION);
-	DIFFUSE_LIGHT += (mix(ALBEDO * shadow_tint, ALBEDO, band) * LIGHT_COLOR * 0.94) / PI;
+	DIFFUSE_LIGHT += mix(ALBEDO * shadow_tint, ALBEDO, band) * LIGHT_COLOR * 0.56;
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.8);
 	SPECULAR_LIGHT += rim_color * fres * rim_strength * (0.4 + 0.6 * shell_t) * ATTENUATION;
 }

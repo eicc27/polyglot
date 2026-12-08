@@ -380,19 +380,20 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 		sm.set_shader_parameter("normal_tex", nrm_tex if nrm_tex != null else _tex_flat_normal)
 		sm.set_shader_parameter("orm_tex", orm_tex if orm_tex != null else _tex_default_orm)
 		sm.set_shader_parameter("albedo_color", std.albedo_color)
-		sm.set_shader_parameter("normal_scale", 0.50 if (nrm_tex != null and not is_face and not is_eye) else 0.0)
-		sm.set_shader_parameter("rim_strength", 0.16 if is_face else (0.08 if is_eye else (0.34 if is_hair else 0.28)))
-		sm.set_shader_parameter("spec_strength", 0.0 if (is_face or is_eye) else (0.28 if is_hair else 0.18))
-		sm.set_shader_parameter("exposure_gain", 1.02 if is_face else 1.06)
+		sm.set_shader_parameter("normal_scale", 0.48 if (nrm_tex != null and not is_face and not is_eye) else 0.0)
+		sm.set_shader_parameter("rim_strength", 0.12 if is_face else (0.06 if is_eye else (0.26 if is_hair else 0.20)))
+		sm.set_shader_parameter("metal_spec_strength", 0.0 if (is_face or is_eye) else 0.65)
+		sm.set_shader_parameter("exposure_gain", 0.52 if is_face else (0.58 if is_eye else 0.56))
 
 		if not is_alpha_blend:
 			sm.set_shader_parameter("is_face", is_face)
 			sm.set_shader_parameter("is_eye", is_eye)
+			sm.set_shader_parameter("is_hair", is_hair)
+			sm.set_shader_parameter("hair_spec_strength", 0.30 if is_hair else 0.0)
 			sm.set_shader_parameter("alpha_scissor", std.alpha_scissor_threshold if is_alpha_cut else 0.0)
 			if is_face:
 				sm.set_shader_parameter("face_center_local", mi.mesh.get_aabb().get_center())
-				sm.set_shader_parameter("shadow_tint", Color(0.89, 0.80, 0.82))
-				sm.set_shader_parameter("shadow_softness", 0.28)
+				sm.set_shader_parameter("shadow_tint", Color(0.92, 0.84, 0.85))
 				out_pet.face_materials.append(sm)
 
 		# Build clean next_pass chain bounded strictly by cfg.max_extra_material_passes
@@ -413,13 +414,15 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 				tail_pass = fm
 				passes_added += 1
 
-		# Resolution-aware crisp anime outline (skipped on eyes, brows, and translucent lace)
+		# Resolution-aware, pigment-tinted crisp anime outline (skipped on eyes, brows, and translucent lace)
 		if cfg.outline_enabled and not is_eye and not is_brow and not is_alpha_blend and passes_added < cfg.max_extra_material_passes:
 			var om := ShaderMaterial.new()
 			om.shader = SHADER_OUTLINE
-			var base_w: float = 0.85 if is_face else (1.05 if is_hair else 1.25)
+			om.set_shader_parameter("albedo_tex", alb_tex if alb_tex != null else _tex_white)
+			om.set_shader_parameter("pigment_tint", 0.82 if (is_face or is_hair) else 0.72)
+			var base_w: float = 0.80 if is_face else (1.10 if is_hair else 1.30)
 			om.set_shader_parameter("outline_width_mm", base_w * cfg.outline_scale)
-			om.set_shader_parameter("outline_color", Color(0.24, 0.16, 0.20, 1.0) if is_face else Color(0.13, 0.11, 0.17, 1.0))
+			om.set_shader_parameter("outline_color", Color(0.28, 0.18, 0.22, 1.0) if is_face else Color(0.15, 0.12, 0.20, 1.0))
 			tail_pass.next_pass = om
 			out_pet.outline_materials.append(om)
 

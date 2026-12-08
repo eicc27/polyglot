@@ -3,10 +3,12 @@ extends Node
 const PetConfig = preload("res://scripts/pet_config.gd")
 
 ## Manages the floating desktop pet window:
-## - Borderless, always-on-top, per-pixel transparent placement
-## - Zero-GPU-stall 2D silhouette mouse passthrough (projected skeleton/AABB hull @ 15 Hz)
-## - Smooth window drag-to-carry with world-space drag velocity for cloth/hair inertia
-## - Adaptive idle FPS throttling & minimized/occluded sleep
+## - HiDPI-aware borderless, always-on-top, per-pixel transparent placement
+## - ZERO-CROP, ZERO-FLICKER click-through via dynamic WINDOW_FLAG_MOUSE_PASSTHROUGH
+##   (never calls Win32 SetWindowRgn, so moving cloak/hair/tail edges are NEVER sliced off
+##   and dragging never flashes black!)
+## - Smooth window drag-to-carry with damped world-space inertia velocity
+## - Adaptive idle FPS throttling & minimized sleep
 
 signal activity_detected
 signal drag_velocity_changed(vel_world: Vector3)
@@ -17,6 +19,7 @@ var _camera: Camera3D
 var _target_root: Node3D
 var _target_skel: Skeleton3D
 
+var _dpi_scale: float = 1.0
 var _dragging: bool = false
 var _drag_offset: Vector2i = Vector2i.ZERO
 var _prev_win_pos: Vector2i = Vector2i.ZERO
@@ -25,7 +28,8 @@ var _smooth_drag_vel: Vector3 = Vector3.ZERO
 var _last_activity_msec: int = 0
 var _is_idle_throttled: bool = false
 var _menu_open: bool = false
-var _passthrough_timer: float = 0.0
+var _passthrough_active: bool = false
+var _hover_grace_sec: float = 0.0
 var _last_cursor_screen: Vector2i = Vector2i.ZERO
 
 
@@ -41,34 +45,48 @@ func setup(cfg: PetConfig, window: Window, camera: Camera3D) -> void:
 func set_target(model_root: Node3D, skel: Skeleton3D) -> void:
 	_target_root = model_root
 	_target_skel = skel
-	_passthrough_timer = 1.0 # refresh immediately
 
 
 func set_menu_open(open: bool) -> void:
 	_menu_open = open
 	if open:
-		_clear_passthrough()
-	else:
-		_passthrough_timer = 1.0
+		_set_passthrough(false)
+
+
+func get_dpi_scale() -> float:
+	return _dpi_scale
 
 
 func apply_window_settings() -> void:
 	if _window == null or _cfg == null:
 		return
+	var screen_idx: int = DisplayServer.window_get_current_screen()
+	var dpi: int = DisplayServer.screen_get_dpi(screen_idx)
+	var os_scale: float = DisplayServer.screen_get_scale(screen_idx)
+	_dpi_scale = clampf(maxf(os_scale, float(dpi) / 96.0), 1.0, 2.5) if dpi > 0 else maxf(os_scale, 1.0)
+
 	_window.transparent_bg = true
 	_window.transparent = true
 	_window.borderless = _cfg.frameless
 	_window.always_on_top = _cfg.always_on_top
-	_window.msaa_3d = _cfg.msaa_3d
-	_window.scaling_3d_scale = _cfg.render_scale
+	_apply_aa_and_filtering()
+
+	# Clear any stale Win32 SetWindowRgn region once; we strictly use WINDOW_FLAG_MOUSE_PASSTHROUGH
+	DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
 
 	if not _cfg.capture_mode:
-		DisplayServer.window_set_size(_cfg.window_size)
-		var screen_idx: int = DisplayServer.window_get_current_screen()
+		# Render at native HiDPI physical pixel size (e.g. 630x780 on 150% 4K instead of blurry 420x520!)
+		var phys_size := Vector2i(
+			int(round(float(_cfg.window_size.x) * _dpi_scale)),
+			int(round(float(_cfg.window_size.y) * _dpi_scale))
+		)
+		DisplayServer.window_set_size(phys_size)
 		var usable: Rect2i = DisplayServer.screen_get_usable_rect(screen_idx)
+		var margin_x: int = int(round(20.0 * _dpi_scale))
+		var margin_y: int = int(round(10.0 * _dpi_scale))
 		var pos := Vector2i(
-			usable.position.x + usable.size.x - _cfg.window_size.x - 20,
-			usable.position.y + usable.size.y - _cfg.window_size.y - 12
+			usable.position.x + usable.size.x - phys_size.x - margin_x,
+			usable.position.y + usable.size.y - phys_size.y - margin_y
 		)
 		DisplayServer.window_set_position(pos)
 		_prev_win_pos = pos
@@ -77,16 +95,22 @@ func apply_window_settings() -> void:
 
 	Engine.max_fps = _cfg.active_fps
 	_is_idle_throttled = false
-	if not _cfg.click_through_empty:
-		_clear_passthrough()
+	_set_passthrough(false)
 
 
 func apply_performance_settings() -> void:
 	if _window == null or _cfg == null:
 		return
-	_window.msaa_3d = _cfg.msaa_3d
-	_window.scaling_3d_scale = _cfg.render_scale
+	_apply_aa_and_filtering()
 	Engine.max_fps = _cfg.idle_fps if _is_idle_throttled else _cfg.active_fps
+
+
+func _apply_aa_and_filtering() -> void:
+	_window.msaa_3d = _cfg.msaa_3d
+	_window.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if _cfg.preset != PetConfig.Preset.ECO else Viewport.SCREEN_SPACE_AA_DISABLED
+	_window.scaling_3d_scale = _cfg.render_scale
+	# Slight negative mipmap bias keeps fine cloth embroidery, hair strands & eyes razor-sharp
+	_window.texture_mipmap_bias = -0.45 if _cfg.preset != PetConfig.Preset.ECO else -0.20
 
 
 func notify_activity() -> void:
@@ -106,7 +130,7 @@ func begin_drag() -> void:
 	var win_pos: Vector2i = DisplayServer.window_get_position()
 	_drag_offset = mouse_scr - win_pos
 	_prev_win_pos = win_pos
-	_clear_passthrough()
+	_set_passthrough(false)
 	notify_activity()
 
 
@@ -114,48 +138,63 @@ func end_drag() -> void:
 	if not _dragging:
 		return
 	_dragging = false
-	_passthrough_timer = 1.0
+	_hover_grace_sec = 0.25
 
 
 func is_dragging() -> bool:
 	return _dragging
 
 
+func _set_passthrough(enable: bool) -> void:
+	if _passthrough_active == enable:
+		return
+	_passthrough_active = enable
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_MOUSE_PASSTHROUGH, enable)
+
+
 func _process(delta: float) -> void:
 	if _cfg == null or _window == null:
 		return
 
-	# 1. Minimized / hidden sleep -> ~0% CPU & GPU
+	# 1. Minimized sleep -> ~0% CPU & GPU
 	var mode: int = DisplayServer.window_get_mode()
 	if mode == DisplayServer.WINDOW_MODE_MINIMIZED:
 		if Engine.max_fps != 4:
 			Engine.max_fps = 4
 		return
 
-	# 2. Drag-to-carry window & compute world-space inertia velocity for cloth/hair
 	var cur_mouse_scr: Vector2i = DisplayServer.mouse_get_position()
+	var win_pos: Vector2i = DisplayServer.window_get_position()
+	var win_sz: Vector2i = DisplayServer.window_get_size()
+	var win_rect := Rect2i(win_pos, win_sz)
+	var inside_win: bool = win_rect.has_point(cur_mouse_scr)
+
 	if cur_mouse_scr != _last_cursor_screen:
 		_last_cursor_screen = cur_mouse_scr
-		var win_rect := Rect2i(DisplayServer.window_get_position(), DisplayServer.window_get_size())
-		if win_rect.has_point(cur_mouse_scr):
+		if inside_win:
 			notify_activity()
 
+	# 2. Smooth drag-to-carry window (zero SetWindowRgn thrash -> zero flicker!)
 	if _dragging:
 		var target_pos: Vector2i = cur_mouse_scr - _drag_offset
-		DisplayServer.window_set_position(target_pos)
-		var dpx: Vector2i = target_pos - _prev_win_pos
-		_prev_win_pos = target_pos
-		var safe_dt: float = maxf(delta, 0.004)
-		# Map screen-pixel velocity (px/s) to natural meters/sec inertia in character world space
-		var inst_vel := Vector3(
-			clampf(float(dpx.x) / safe_dt * 0.0045, -6.5, 6.5),
-			clampf(-float(dpx.y) / safe_dt * 0.0045, -6.5, 6.5),
-			0.0
-		)
-		_smooth_drag_vel = _smooth_drag_vel.lerp(inst_vel, clampf(delta * 18.0, 0.0, 1.0))
-		drag_velocity_changed.emit(_smooth_drag_vel)
+		if target_pos != _prev_win_pos:
+			var dpx: Vector2i = target_pos - _prev_win_pos
+			DisplayServer.window_set_position(target_pos)
+			_prev_win_pos = target_pos
+			var safe_dt: float = maxf(delta, 0.008)
+			var scale_inv: float = 0.0032 / maxf(_dpi_scale, 1.0)
+			var inst_vel := Vector3(
+				clampf(float(dpx.x) / safe_dt * scale_inv, -4.5, 4.5),
+				clampf(-float(dpx.y) / safe_dt * scale_inv, -4.5, 4.5),
+				0.0
+			)
+			_smooth_drag_vel = _smooth_drag_vel.lerp(inst_vel, clampf(delta * 10.0, 0.0, 1.0))
+			drag_velocity_changed.emit(_smooth_drag_vel)
+		else:
+			_smooth_drag_vel = _smooth_drag_vel.lerp(Vector3.ZERO, clampf(delta * 10.0, 0.0, 1.0))
+			drag_velocity_changed.emit(_smooth_drag_vel)
 	elif _smooth_drag_vel.length_squared() > 1e-4:
-		_smooth_drag_vel = _smooth_drag_vel.lerp(Vector3.ZERO, clampf(delta * 12.0, 0.0, 1.0))
+		_smooth_drag_vel = _smooth_drag_vel.lerp(Vector3.ZERO, clampf(delta * 9.0, 0.0, 1.0))
 		if _smooth_drag_vel.length_squared() <= 1e-4:
 			_smooth_drag_vel = Vector3.ZERO
 		drag_velocity_changed.emit(_smooth_drag_vel)
@@ -169,61 +208,43 @@ func _process(delta: float) -> void:
 		elif not _is_idle_throttled and Engine.max_fps != _cfg.active_fps:
 			Engine.max_fps = _cfg.active_fps
 
-	# 4. Zero-stall 2D silhouette click-through mask updated @ ~15 Hz
-	if _cfg.click_through_empty and not _dragging and not _menu_open and not _cfg.capture_mode:
-		_passthrough_timer += delta
-		if _passthrough_timer >= 0.066:
-			_passthrough_timer = 0.0
-			_update_passthrough_hull()
+	# 4. Zero-crop dynamic input click-through (toggles WS_EX_TRANSPARENT without clipping rendering!)
+	if _cfg.click_through_empty and not _cfg.capture_mode:
+		if _dragging or _menu_open:
+			_set_passthrough(false)
+			_hover_grace_sec = 0.25
+		elif inside_win and _is_cursor_over_character(Vector2(cur_mouse_scr - win_pos)):
+			_set_passthrough(false)
+			_hover_grace_sec = 0.16
+		else:
+			if _hover_grace_sec > 0.0:
+				_hover_grace_sec -= delta
+			else:
+				_set_passthrough(true)
 
 
-func _clear_passthrough() -> void:
-	DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
-
-
-func _update_passthrough_hull() -> void:
+func _is_cursor_over_character(local_px: Vector2) -> bool:
 	if _camera == null or _target_root == null:
-		return
-	var vp_size: Vector2 = _window.get_visible_rect().size
-	if vp_size.x < 10.0 or vp_size.y < 10.0:
-		return
-
-	var pts_2d: PackedVector2Array = PackedVector2Array()
-	var pad: float = 20.0
+		return false
+	var ray_o: Vector3 = _camera.project_ray_origin(local_px)
+	var ray_d: Vector3 = _camera.project_ray_normal(local_px)
 
 	if _target_skel != null and _target_skel.get_bone_count() > 0:
 		var sk_xf: Transform3D = _target_skel.global_transform
 		var n_bones: int = _target_skel.get_bone_count()
-		var step: int = maxi(1, n_bones / 48)
-		for bi in range(0, n_bones, step):
+		# Generous 15cm capsule radius around every bone covers full head, cloak, hair, limbs & tail
+		var hit_r2: float = 0.155 * 0.155
+		for bi in range(n_bones):
 			var wp: Vector3 = sk_xf * _target_skel.get_bone_global_pose(bi).origin
-			if not _camera.is_position_behind(wp):
-				var sp: Vector2 = _camera.unproject_position(wp)
-				pts_2d.append(sp + Vector2(-pad, -pad))
-				pts_2d.append(sp + Vector2(pad, -pad))
-				pts_2d.append(sp + Vector2(pad, pad))
-				pts_2d.append(sp + Vector2(-pad, pad))
-	else:
-		var aabb: AABB = _compute_world_aabb(_target_root)
-		if aabb.size.length_squared() > 1e-5:
-			for ci in range(8):
-				var corner: Vector3 = aabb.get_endpoint(ci)
-				if not _camera.is_position_behind(corner):
-					var sp: Vector2 = _camera.unproject_position(corner)
-					pts_2d.append(sp + Vector2(-pad, -pad))
-					pts_2d.append(sp + Vector2(pad, pad))
+			var to_p: Vector3 = wp - ray_o
+			var proj: float = maxf(to_p.dot(ray_d), 0.0)
+			if (to_p - ray_d * proj).length_squared() <= hit_r2:
+				return true
+		return false
 
-	if pts_2d.size() < 3:
-		_clear_passthrough()
-		return
-
-	var hull: PackedVector2Array = Geometry2D.convex_hull(pts_2d)
-	if hull.size() < 3:
-		_clear_passthrough()
-		return
-	for i in range(hull.size()):
-		hull[i] = Vector2(clampf(hull[i].x, 0.0, vp_size.x), clampf(hull[i].y, 0.0, vp_size.y))
-	DisplayServer.window_set_mouse_passthrough(hull)
+	# Fallback for non-skeletal models (e.g. Sample Fox): ray vs grown world AABB
+	var aabb: AABB = _compute_world_aabb(_target_root).grow(0.08)
+	return aabb.intersects_ray(ray_o, ray_d) != null
 
 
 static func _compute_world_aabb(root_node: Node3D) -> AABB:

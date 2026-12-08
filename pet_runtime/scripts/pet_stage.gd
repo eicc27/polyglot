@@ -60,7 +60,7 @@ func _build_stage() -> void:
 	_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	_env.ambient_light_color = Color(0.84, 0.87, 0.96)
 	_env.ambient_light_energy = 0.72
-	_env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	_env.glow_enabled = _cfg.glow_enabled
 	_env.glow_intensity = 0.35
 	_env.glow_bloom = 0.12
