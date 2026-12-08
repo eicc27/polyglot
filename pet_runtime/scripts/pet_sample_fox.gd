@@ -92,7 +92,7 @@ func _make_mat(col: Color, with_outline: bool = true, is_eye_m: bool = false) ->
 	sm.set_shader_parameter("albedo_color", col)
 	sm.set_shader_parameter("is_eye", is_eye_m)
 	sm.set_shader_parameter("shadow_tint", Color(0.82, 0.70, 0.78))
-	sm.set_shader_parameter("exposure_gain", 1.02)
+	sm.set_shader_parameter("exposure_gain", 0.56)
 	sm.set_shader_parameter("rim_strength", 0.30 if not is_eye_m else 0.08)
 	sm.set_shader_parameter("metal_spec_strength", 0.0)
 	if with_outline:

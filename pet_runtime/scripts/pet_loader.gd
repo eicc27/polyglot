@@ -379,6 +379,7 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 		sm.set_shader_parameter("albedo_tex", alb_tex if alb_tex != null else _tex_white)
 		sm.set_shader_parameter("normal_tex", nrm_tex if nrm_tex != null else _tex_flat_normal)
 		sm.set_shader_parameter("orm_tex", orm_tex if orm_tex != null else _tex_default_orm)
+		sm.set_shader_parameter("use_orm_tex", orm_tex != null)
 		sm.set_shader_parameter("albedo_color", std.albedo_color)
 		sm.set_shader_parameter("normal_scale", 0.48 if (nrm_tex != null and not is_face and not is_eye) else 0.0)
 		sm.set_shader_parameter("rim_strength", 0.12 if is_face else (0.06 if is_eye else (0.26 if is_hair else 0.20)))

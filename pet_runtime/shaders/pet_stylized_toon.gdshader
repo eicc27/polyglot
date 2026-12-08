@@ -12,6 +12,7 @@ render_mode cull_disabled, ambient_light_disabled, diffuse_lambert, specular_sch
 uniform sampler2D albedo_tex : source_color, hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform bool use_orm_tex = false;
 
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform float normal_scale : hint_range(0.0, 2.0) = 0.50;
@@ -64,7 +65,7 @@ void fragment() {
 		float mask = max(v_blush_mask, smoothstep(0.35, 0.95, tex.a) * step(UV.y, 0.84) * v_blush_mask);
 		base_col = mix(base_col, blush_color, clamp(mask * blush_strength * 0.58, 0.0, 0.72));
 	}
-	vec3 orm = texture(orm_tex, UV).rgb;
+	vec3 orm = use_orm_tex ? texture(orm_tex, UV).rgb : vec3(1.0, 0.78, 0.0);
 	// Subtle baked AO adds crisp garment & hair depth without muddying skin
 	float ao_val = is_face || is_eye ? 1.0 : mix(1.0, orm.r, 0.38);
 	ALBEDO = base_col * ao_val;

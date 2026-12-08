@@ -6,6 +6,7 @@ render_mode cull_disabled, ambient_light_disabled, depth_prepass_alpha, diffuse_
 uniform sampler2D albedo_tex : source_color, hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D orm_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform bool use_orm_tex = false;
 
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform float normal_scale : hint_range(0.0, 2.0) = 0.45;
@@ -23,7 +24,7 @@ void fragment() {
 	if (tex.a < 0.04) {
 		discard;
 	}
-	vec3 orm = texture(orm_tex, UV).rgb;
+	vec3 orm = use_orm_tex ? texture(orm_tex, UV).rgb : vec3(1.0, 0.78, 0.0);
 	ALBEDO = tex.rgb * mix(1.0, orm.r, 0.35);
 	ALPHA = tex.a;
 	ROUGHNESS = clamp(orm.g, 0.18, 0.96);
