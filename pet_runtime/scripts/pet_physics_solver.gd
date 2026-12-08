@@ -45,6 +45,7 @@ class ClothCollider extends RefCounted:
 	var bone_idx: int = -1
 	var is_capsule: bool = true
 	var is_leg: bool = false
+	var is_torso: bool = false
 	var p0_local: Vector3 = Vector3.ZERO
 	var p1_local: Vector3 = Vector3.ZERO
 	var sr: float = 0.06
@@ -176,6 +177,8 @@ class ClothChain extends RefCounted:
 	var gravity_falloff: float = 0.85
 	var radius: float = 0.020
 	var is_front_hair: bool = false
+	var is_long_hair: bool = false
+	var hair_hangs_down: bool = false
 	var is_lower_cloth: bool = false
 	var do_mid_col: bool = false
 	var wind: float = 0.25
@@ -464,12 +467,14 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 		var idx: int = _colliders.size()
 		var bname_low: String = bname.to_lower()
 		var is_leg: bool = bname_low.contains("upleg") or bname_low.contains("thigh") or bname_low.contains("leg")
+		var is_torso: bool = bname_low.contains("spine") or bname_low.contains("lowerback") or bname_low.contains("chest") or bname_low == "hips"
 		var col := ClothCollider.new()
 		col.id = cid
 		col.name = String(cd.get("name", ctype))
 		col.bone_idx = bidx
 		col.is_capsule = (ctype == "capsule")
 		col.is_leg = is_leg
+		col.is_torso = is_torso
 		col.p0_local = Vector3(float(p0_a[0]), float(p0_a[1]), float(p0_a[2]))
 		col.p1_local = Vector3(float(p1_a[0]), float(p1_a[1]), float(p1_a[2]))
 		col.sr = sr
@@ -893,6 +898,8 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 		var lim_root_ratio: float = clampf(float(ch_d.get("limit_angle_root_ratio", 0.28)), 0.15, 1.0)
 		var max_dist_v: float = clampf(float(ch_d.get("max_distance", 0.28)), 0.12, 0.48)
 		var is_front_hair: bool = false
+		var is_long_hair: bool = false
+		var hair_hangs_down: bool = false
 		var steady_drag: float = 0.28
 		var eff_radius: float = clampf(float(ch_d.get("radius", 0.020)), 0.012, 0.050)
 
@@ -917,13 +924,26 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 			use_ang_lim = true
 			var low_nn: String = ch.node_name.to_lower()
 			is_front_hair = low_rb_chk.contains("front") or low_rb_chk.contains("bang") or low_nn.contains("_lh") or low_nn.contains("_bj")
+			hair_hangs_down = (rest_positions[n_pts - 1].y - rest_positions[0].y) < -0.02
+			is_long_hair = (not is_front_hair) and (n_segs >= 3 or ch.total_len >= 0.22)
 			if is_front_hair:
-				steady_drag = 0.12
-				lim_deg = minf(lim_deg, 20.0)
+				steady_drag = 0.16
+				lim_deg = clampf(lim_deg, 16.0, 26.0)
+				lim_root_ratio = maxf(lim_root_ratio, 0.45)
 				eff_radius = clampf(eff_radius * 0.45, 0.006, 0.012)
+			elif is_long_hair:
+				steady_drag = 0.44
+				lim_deg = clampf(lim_deg, 45.0, 68.0)
+				lim_root_ratio = maxf(lim_root_ratio, 0.52)
+				raw_damp = clampf(raw_damp, 0.04, 0.12)
 			else:
-				steady_drag = 0.40
-				lim_deg = minf(lim_deg, 48.0)
+				# Short non-front locks, hanging hair-clip tassels, and upward ahoge tufts
+				steady_drag = 0.34
+				lim_deg = clampf(lim_deg, 28.0, 52.0)
+				lim_root_ratio = maxf(lim_root_ratio, 0.50)
+				if hair_hangs_down and raw_grav < 1.5:
+					raw_grav = 3.2
+					grav_falloff = 0.15
 		elif grp_id == GRP_CLOTH:
 			steady_drag = 0.34
 			if is_cloak and cloak_decouple_mode == 1:
@@ -1036,14 +1056,16 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 
 		ch.raw_stiffness = raw_stiff
 		ch.stiffness_tip_ratio = stiff_tip
-		ch.min_restore = 0.0022 if ch.decouple_hips_idx >= 0 else (0.0020 if grp_id == GRP_RIBBON else (0.004 if grp_id == GRP_TASSEL else (0.0045 if cloak_decouple_mode == 1 else (0.016 if cloak_decouple_mode == 2 else 0.04))))
-		ch.vel_atten = 0.90 if (ch.decouple_hips_idx >= 0 or cloak_decouple_mode == 1) else (0.88 if cloak_decouple_mode == 2 else (0.85 if grp_id == GRP_RIBBON else (0.91 if grp_id == GRP_TASSEL else clampf(float(ch_d.get("vel_atten", 0.80)), 0.45, 0.96))))
+		ch.min_restore = 0.0022 if ch.decouple_hips_idx >= 0 else (0.0020 if grp_id == GRP_RIBBON else (0.004 if (grp_id == GRP_TASSEL or is_long_hair) else (0.0045 if cloak_decouple_mode == 1 else (0.016 if cloak_decouple_mode == 2 else (0.020 if grp_id == GRP_HAIR else 0.04)))))
+		ch.vel_atten = 0.90 if (ch.decouple_hips_idx >= 0 or cloak_decouple_mode == 1) else (0.88 if (cloak_decouple_mode == 2 or is_long_hair) else (0.85 if grp_id == GRP_RIBBON else (0.91 if grp_id == GRP_TASSEL else clampf(float(ch_d.get("vel_atten", 0.80)), 0.45, 0.96))))
 		ch.raw_damping = raw_damp
-		ch.damp_factor = clampf(1.0 - raw_damp * 1.4, 0.55, 0.97)
+		ch.damp_factor = clampf(1.0 - raw_damp * 1.10, 0.78, 0.965) if grp_id == GRP_HAIR else clampf(1.0 - raw_damp * 1.4, 0.55, 0.97)
 		ch.raw_gravity = raw_grav
 		ch.gravity_falloff = grav_falloff
 		ch.radius = eff_radius
 		ch.is_front_hair = is_front_hair
+		ch.is_long_hair = is_long_hair
+		ch.hair_hangs_down = hair_hangs_down
 		ch.is_lower_cloth = (grp_id == GRP_SKIRT or grp_id == GRP_CLOTH or grp_id == GRP_TASSEL)
 		ch.do_mid_col = (grp_id == GRP_SKIRT or grp_id == GRP_CLOTH or grp_id == GRP_TASSEL or grp_id == GRP_RIBBON or (grp_id == GRP_HAIR and not is_front_hair))
 		ch.wind = 0.95 if (ch.decouple_hips_idx >= 0 or grp_id == GRP_RIBBON) else (0.72 if cloak_decouple_mode == 1 else (0.62 if cloak_decouple_mode == 2 else clampf(float(ch_d.get("wind", 0.25)), 0.0, 1.2)))
@@ -2673,7 +2695,20 @@ func _step_fixed_xpbd(dt: float, root_vel_sk: Vector3, root_acc_sk: Vector3, inv
 			if cur_seg_l2 > 1e-8 and anim_seg_l2 > 1e-8:
 				rest_dot = clampf((cur_seg_v / sqrt(cur_seg_l2)).dot(anim_dir_k), 0.0, 1.0)
 			var hem_grav_mul: float = 1.45 if (is_dec_ch and k >= 2) else 1.0
-			var grav_accel: Vector3 = down_sk * (base_grav * hem_grav_mul * (1.0 - grav_fo * rest_dot))
+			var grav_accel: Vector3
+			if grp_id == GRP_HAIR and ch.is_long_hair and ch.hair_hangs_down:
+				# Long hanging hair/braids/ponytails respond to real world gravity so they drape
+				# vertically when the head tilts or pitches instead of sticking out rigidly.
+				var g_long: float = maxf(ch.raw_gravity, 4.8) * gravity_scale * 0.92
+				var seg_g_w: float = 0.48 if k == 1 else 1.0
+				grav_accel = down_sk * (g_long * seg_g_w)
+			elif grp_id == GRP_HAIR and ch.hair_hangs_down:
+				# Short downward locks & hanging hair tassels: attenuate gravity only when the
+				# animated segment is already aligned with world down (not when head tilts!).
+				var anim_down_dot: float = clampf(anim_dir_k.dot(down_sk), 0.0, 1.0)
+				grav_accel = down_sk * (base_grav * (1.0 - grav_fo * anim_down_dot))
+			else:
+				grav_accel = down_sk * (base_grav * hem_grav_mul * (1.0 - grav_fo * rest_dot))
 			if is_dec_ch and k >= 2 and cur_seg_l2 > 1e-8:
 				var up_tilt: float = maxf(0.0, (cur_seg_v.y / sqrt(cur_seg_l2)) + 0.52)
 				if up_tilt > 0.0:
@@ -2711,6 +2746,7 @@ func _step_fixed_xpbd(dt: float, root_vel_sk: Vector3, root_acc_sk: Vector3, inv
 	var has_wings: bool = not _cloak_wing_links.is_empty()
 	var has_self_col: bool = not _self_col_pairs.is_empty()
 	var has_cloak_post: bool = (not _tail_capsules.is_empty()) or (not _cloak_panel_pairs.is_empty())
+	var inv_iters: float = 1.0 / float(maxi(active_iters, 1))
 
 	# PHASE 3 (SOLVE): Exact 60Hz XPBD Constraint Order
 	for _iter in range(active_iters):
@@ -2753,35 +2789,58 @@ func _step_fixed_xpbd(dt: float, root_vel_sk: Vector3, root_acc_sk: Vector3, inv
 			var clk_dec_s: int = ch.cloak_decouple_mode
 			var max_rel_c: float = ch.max_rel_c_rad
 			var inv_denom_dt: float = 1.0 / float(maxi(n_segs - 1, 1))
+			var inv_n_segs_s: float = 1.0 / float(maxi(n_segs, 1))
 			var anim_dirs: Array[Vector3] = ch.anim_dirs
+			var is_hair_ch: bool = (grp_id == GRP_HAIR)
+			var is_long_hair_ch: bool = ch.is_long_hair
+			var is_front_hair_ch: bool = ch.is_front_hair
+			var grav_fo_s: float = ch.gravity_falloff
 
 			var parent_dq: Quaternion = Quaternion.IDENTITY
 			for k in range(1, n_pts):
 				var p_prev: Vector3 = pts[k - 1]
 				var seg_len: float = bone_lengths[k - 1]
-				var depth_t: float = float(k - 1) * inv_denom_dt
+				# Hair chains evaluate MagicaCloth2 curves at true particle depth k / n_segs
+				# (prevents 2-point locks/bangs/tassels and braid roots from freezing at depth=0).
+				var depth_t: float = (float(k) * inv_n_segs_s) if is_hair_ch else (float(k - 1) * inv_denom_dt)
 				var anim_dir: Vector3 = anim_dirs[k]
 				var target_dir: Vector3
 				if k == 1:
 					target_dir = anim_dir
 				else:
-					var partial_dq: Quaternion = Quaternion.IDENTITY.slerp(parent_dq, 0.35).normalized()
+					var prop_w: float = 0.38 if is_long_hair_ch else (0.50 if is_hair_ch else 0.35)
+					var partial_dq: Quaternion = Quaternion.IDENTITY.slerp(parent_dq, prop_w).normalized()
 					target_dir = (partial_dq * anim_dir).normalized()
 
 				var cur_vec: Vector3 = pts[k] - p_prev
 				var cur_dir: Vector3 = cur_vec.normalized() if cur_vec.length_squared() > 1e-8 else target_dir
 
 				var stiff_curve: float = lerpf(1.0, stiff_tip_r, depth_t)
-				var restore_a: float = clampf(raw_stiff * 0.85, 0.16, 0.48) if grp_id == GRP_EAR else clampf(raw_stiff * stiff_curve * 0.72, min_restore, 0.36)
+				var restore_a: float
+				if is_hair_ch:
+					# MagicaCloth2-calibrated quadratic restoration, invariant to sub-iteration count
+					var step_restore: float
+					if is_long_hair_ch:
+						var s_k: float = raw_stiff * stiff_curve
+						var tilt_relax: float = 1.0 - 0.38 * grav_fo_s * (1.0 - clampf(anim_dir.dot(down_sk), 0.0, 1.0))
+						step_restore = clampf(s_k * s_k * 2.0 * tilt_relax, min_restore, 0.12)
+					elif is_front_hair_ch:
+						step_restore = clampf(raw_stiff * stiff_curve * 0.48, 0.032, 0.12)
+					else:
+						step_restore = clampf(raw_stiff * stiff_curve * 0.36, 0.024, 0.12)
+					restore_a = 1.0 - pow(1.0 - step_restore, inv_iters)
+				else:
+					restore_a = clampf(raw_stiff * 0.85, 0.16, 0.48) if grp_id == GRP_EAR else clampf(raw_stiff * stiff_curve * 0.72, min_restore, 0.36)
 				cur_dir = cur_dir.lerp(target_dir, restore_a).normalized()
 
 				if use_ang_lim:
 					var lim_k: float = (RAD_98 if k == 1 else RAD_108) if is_dec_stiff else (lerpf(lim_root_r, 1.0, depth_t) * lim_ang_max)
-					var ang_anim: float = anim_dir.angle_to(cur_dir)
+					var lim_ref: Vector3 = target_dir if is_hair_ch else anim_dir
+					var ang_anim: float = lim_ref.angle_to(cur_dir)
 					if ang_anim > lim_k and ang_anim > 1e-5:
-						var axis: Vector3 = anim_dir.cross(cur_dir)
+						var axis: Vector3 = lim_ref.cross(cur_dir)
 						if axis.length_squared() > 1e-8:
-							cur_dir = anim_dir.rotated(axis.normalized(), lim_k).normalized()
+							cur_dir = lim_ref.rotated(axis.normalized(), lim_k).normalized()
 
 				if (is_dec_stiff or grp_id == GRP_RIBBON) and k >= 2:
 					var prev_seg_v: Vector3 = pts[k - 1] - pts[k - 2]
@@ -3123,6 +3182,7 @@ func _project_chain_colliders(ch: ClothChain, write_flags: bool) -> void:
 	var anim_pts: Array[Vector3] = ch.anim_pos
 	var out_norms: Array[Vector3] = ch.out_norm
 	var is_lower_cloth: bool = ch.is_lower_cloth
+	var is_long_hair_c: bool = ch.is_long_hair
 	var do_mid_col: bool = ch.do_mid_col
 	var is_dec_col: bool = ch.decouple_hips_idx >= 0
 	var lat_c: Vector3 = ch.hips_lat_sk
@@ -3157,6 +3217,9 @@ func _project_chain_colliders(ch: ClothChain, write_flags: bool) -> void:
 							pv_c -= lat_c * (pv_lat * 0.82)
 							pv_c += (out_k * 0.90 + Vector3.UP * 0.28).normalized() * (absf(pv_lat) * 0.55)
 						p_cur += pv_c
+					elif is_long_hair_c and col.is_torso:
+						# Keep front-draping braids on the chest front and back ponytails on the back
+						p_cur += _outward_push_capsule(diff, col.ab_dir, r_sum, out_k, 0.14)
 					else:
 						var d: float = sqrt(d2)
 						var nrm: Vector3 = (diff / d) if d > 1e-6 else out_k
@@ -3182,10 +3245,14 @@ func _project_chain_colliders(ch: ClothChain, write_flags: bool) -> void:
 								pvm_c -= lat_c * (pvm_lat * 0.82)
 								pvm_c += (out_k * 0.90 + Vector3.UP * 0.28).normalized() * (absf(pvm_lat) * 0.55)
 							p_cur += pvm_c
+						elif is_long_hair_c and col.is_torso:
+							var hair_mid_w: float = 0.55 if k == 1 else 0.78
+							p_cur += _outward_push_capsule(diff_m, col.ab_dir, r_sum_m, out_k, 0.14) * hair_mid_w
 						else:
 							var dm: float = sqrt(dm2)
 							var nrm_m: Vector3 = (diff_m / dm) if dm > 1e-6 else out_k
-							p_cur += nrm_m * ((r_sum_m - dm) * 0.85)
+							var mid_w: float = 0.50 if (is_long_hair_c and k == 1) else 0.85
+							p_cur += nrm_m * ((r_sum_m - dm) * mid_w)
 						hit_k = true
 
 		if hit_k:
