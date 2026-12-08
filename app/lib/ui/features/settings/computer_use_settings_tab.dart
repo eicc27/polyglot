@@ -1292,7 +1292,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   key: const ValueKey<String>('ask-agent-cua-sandbox'),
                   label: 'Ask Agent',
                   icon: Icons.auto_awesome_rounded,
-                  variant: SettingsButtonVariant.primary,
+                  variant: SettingsButtonVariant.secondary,
                   compact: true,
                   tooltip:
                       'Fills your chat input to let your agent create the CUA sandbox — just press Enter',
@@ -1398,7 +1398,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   key: const ValueKey<String>('ask-agent-cua-direct'),
                   label: 'Ask Agent',
                   icon: Icons.auto_awesome_rounded,
-                  variant: SettingsButtonVariant.primary,
+                  variant: SettingsButtonVariant.secondary,
                   compact: true,
                   tooltip:
                       'Fills your chat input to let your agent run CUA local host setup — just press Enter',
@@ -1554,7 +1554,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     ),
                     label: 'Ask Agent',
                     icon: Icons.auto_awesome_rounded,
-                    variant: SettingsButtonVariant.primary,
+                    variant: SettingsButtonVariant.secondary,
                     compact: true,
                     tooltip:
                         'Pre-fills your chat input so your agent installs ${preset.name} in one Enter',
@@ -1566,7 +1566,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   ),
                   label: 'Copy Install',
                   icon: PolyglotIcons.copy,
-                  variant: SettingsButtonVariant.secondary,
+                  variant: widget.onDraftAgentPrompt != null
+                      ? SettingsButtonVariant.quiet
+                      : SettingsButtonVariant.secondary,
                   compact: true,
                   onTap: () => unawaited(_copyBackendInstall(preset)),
                 ),
@@ -1729,7 +1731,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                 key: ValueKey<String>('ask-agent-check-${item.id}'),
                 label: 'Ask Agent',
                 icon: Icons.auto_awesome_rounded,
-                variant: SettingsButtonVariant.primary,
+                variant: SettingsButtonVariant.secondary,
                 compact: true,
                 tooltip:
                     'Pre-fills your chat input with a setup prompt — just press Enter',
