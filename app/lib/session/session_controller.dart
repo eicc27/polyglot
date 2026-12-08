@@ -208,9 +208,21 @@ final class SessionController extends ChangeNotifier {
   /// Completed `!cmd` local shell entries buffered to be injected automatically
   /// on the very next outgoing prompt (`!!cmd` entries never enter this list).
   final List<LocalShellEntry> _pendingShellContextEntries = <LocalShellEntry>[];
+  final Map<String, ManagedProcess> _runningShellProcesses =
+      <String, ManagedProcess>{};
+  final Set<String> _cancelledShellEntryIds = <String>{};
 
   /// Number of completed `!cmd` shell executions queued for the next prompt.
   int get pendingShellContextCount => _pendingShellContextEntries.length;
+
+  /// Requests termination of an in-flight inline `!cmd` / `!!cmd` process.
+  bool cancelLocalShellCommand(String entryId) {
+    final proc = _runningShellProcesses[entryId];
+    if (proc == null) return false;
+    _cancelledShellEntryIds.add(entryId);
+    proc.kill();
+    return true;
+  }
 
   /// Active ACP agent profile for this session.
   AgentProfile get profile => _profile;
@@ -1766,20 +1778,153 @@ final class SessionController extends ChangeNotifier {
       args = <String>['-c', command];
     }
 
+    const nonInteractiveEnv = <String, String>{
+      'PAGER': 'cat',
+      'GIT_PAGER': 'cat',
+      'GIT_TERMINAL_PROMPT': '0',
+      'DEBIAN_FRONTEND': 'noninteractive',
+    };
+
     String out = '';
     String err = '';
     int exitCode = -1;
+    var timedOut = false;
+
     try {
-      final result = await _processRunner.run(
+      final proc = await _processRunner.start(
         executable,
         args,
         workingDirectory: cwd,
-        timeout: timeout,
+        environment: nonInteractiveEnv,
       );
-      out = result.stdout;
-      err = result.stderr;
-      exitCode = result.exitCode;
+      _runningShellProcesses[entryId] = proc;
+      // Close stdin immediately (EOF) so interactive REPLs / stdin readers
+      // (`python3`, `node`, `cat`, `read`) exit cleanly instead of hanging.
+      unawaited(proc.stdin.close().catchError((_) {}));
+
+      final outBuf = StringBuffer();
+      final errBuf = StringBuffer();
+      Timer? streamFlushTimer;
+
+      void flushLiveOutput() {
+        streamFlushTimer?.cancel();
+        streamFlushTimer = null;
+        if (_disposed) return;
+        _state = _state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(
+            _state.entries.map(
+              (e) => e is LocalShellEntry && e.id == entryId
+                  ? e.copyWith(
+                      stdout: outBuf.toString(),
+                      stderr: errBuf.toString(),
+                    )
+                  : e,
+            ),
+          ),
+        );
+        notifyListeners();
+      }
+
+      void scheduleLiveFlush() {
+        streamFlushTimer ??= Timer(
+          const Duration(milliseconds: 50),
+          flushLiveOutput,
+        );
+      }
+
+      final outDone = Completer<void>();
+      final errDone = Completer<void>();
+      final outSub = proc.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(
+            (chunk) {
+              outBuf.write(chunk);
+              scheduleLiveFlush();
+            },
+            onDone: () {
+              if (!outDone.isCompleted) outDone.complete();
+            },
+            onError: (_) {
+              if (!outDone.isCompleted) outDone.complete();
+            },
+          );
+      final errSub = proc.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(
+            (chunk) {
+              errBuf.write(chunk);
+              scheduleLiveFlush();
+            },
+            onDone: () {
+              if (!errDone.isCompleted) errDone.complete();
+            },
+            onError: (_) {
+              if (!errDone.isCompleted) errDone.complete();
+            },
+          );
+
+      try {
+        exitCode = await proc.exitCode.timeout(
+          timeout,
+          onTimeout: () {
+            timedOut = true;
+            proc.kill();
+            return -1;
+          },
+        );
+      } finally {
+        streamFlushTimer?.cancel();
+        _runningShellProcesses.remove(entryId);
+      }
+
+      final wasCancelled = _cancelledShellEntryIds.remove(entryId);
+      if (wasCancelled || timedOut) {
+        unawaited(outSub.cancel());
+        unawaited(errSub.cancel());
+      } else {
+        await Future.wait(<Future<void>>[
+          outDone.future.timeout(
+            const Duration(milliseconds: 300),
+            onTimeout: () {},
+          ),
+          errDone.future.timeout(
+            const Duration(milliseconds: 300),
+            onTimeout: () {},
+          ),
+        ]);
+        await outSub.cancel();
+        await errSub.cancel();
+      }
+
+      out = outBuf.toString();
+      err = errBuf.toString();
+      if (timedOut) {
+        final note = '[Timed out after ${timeout.inSeconds}s]';
+        err = err.trim().isEmpty ? note : '${err.trimRight()}\n$note';
+      } else if (wasCancelled) {
+        const note = '[Stopped by user]';
+        err = err.trim().isEmpty ? note : '${err.trimRight()}\n$note';
+      }
+    } on UnimplementedError {
+      // Fallback for test doubles that only implement ProcessRunner.run.
+      try {
+        final result = await _processRunner.run(
+          executable,
+          args,
+          workingDirectory: cwd,
+          environment: nonInteractiveEnv,
+          timeout: timeout,
+        );
+        out = result.stdout;
+        err = result.stderr;
+        exitCode = result.exitCode;
+      } catch (e) {
+        err = e.toString();
+        exitCode = -1;
+      }
     } catch (e) {
+      _runningShellProcesses.remove(entryId);
+      _cancelledShellEntryIds.remove(entryId);
       err = e.toString();
       exitCode = -1;
     }
@@ -3117,6 +3262,11 @@ final class SessionController extends ChangeNotifier {
       _persistNow();
     }
     _disposed = true;
+    for (final proc in _runningShellProcesses.values) {
+      proc.kill();
+    }
+    _runningShellProcesses.clear();
+    _cancelledShellEntryIds.clear();
     _chunkFlushTimer?.cancel();
     _chunkFlushTimer = null;
     _persistDebounceTimer?.cancel();

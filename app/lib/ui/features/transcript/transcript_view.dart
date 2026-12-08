@@ -1125,6 +1125,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final LocalShellEntry shell => _LocalShellCard(
       key: ValueKey<String>(shell.id),
       entry: shell,
+      onCancel: shell.isRunning
+          ? () => widget.controller.cancelLocalShellCommand(shell.id)
+          : null,
       onQuoteOutput: (quoted) {
         final trimmed = quoted.trim();
         if (trimmed.isEmpty) return;
@@ -2495,10 +2498,12 @@ final class _LocalShellCard extends StatefulWidget {
   const _LocalShellCard({
     super.key,
     required this.entry,
+    this.onCancel,
     this.onQuoteOutput,
   });
 
   final LocalShellEntry entry;
+  final VoidCallback? onCancel;
   final ValueChanged<String>? onQuoteOutput;
 
   @override
@@ -2628,6 +2633,51 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                     ),
                   ),
                 ),
+                if (e.isRunning && widget.onCancel != null) ...[
+                  const SizedBox(width: 6),
+                  Tooltip(
+                    message: 'Stop running command',
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        key: const ValueKey<String>('local-shell-stop-button'),
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onCancel,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.statusDanger.withValues(
+                              alpha: isDark ? 0.18 : 0.12,
+                            ),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                PolyglotIcons.stop,
+                                size: 10.5,
+                                color: colors.statusDanger,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Stop',
+                                style: PolyglotTypography.mono(
+                                  colors.statusDanger,
+                                  size: 10,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 if (hasOutput && widget.onQuoteOutput != null) ...[
                   const SizedBox(width: 4),
                   Tooltip(

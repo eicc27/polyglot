@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -1016,6 +1018,190 @@ void main() {
       expect(find.byType(PolyglotFolderIcon), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Local shell command closes stdin immediately (no hang on stdin readers), streams output live, and stops cleanly via Stop button',
+    (tester) async {
+      // 1. Real IoProcessRunner with a stdin-reading command (`cat` on Unix)
+      //    receives immediate EOF and exits quickly instead of hanging.
+      if (!Platform.isWindows) {
+        final dbReal = PolyglotDatabase.inMemory();
+        final busReal = AgentStateEventBus();
+        final mgrReal = SessionManager(
+          processRunner: const IoProcessRunner(),
+          eventBus: busReal,
+          database: dbReal,
+        );
+        addTearDown(() async {
+          await mgrReal.closeAll();
+          mgrReal.dispose();
+          await busReal.dispose();
+          dbReal.close();
+        });
+        final realCtrl = mgrReal.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: '',
+          initialTitle: 'EOF Test',
+          select: true,
+        );
+        await tester.runAsync(() async {
+          final entry = await realCtrl.runLocalShellCommand(
+            'cat',
+            sharedWithAgent: false,
+            timeout: const Duration(seconds: 5),
+          );
+          expect(entry, isNotNull);
+          expect(entry!.exitCode, 0);
+          expect(entry.isRunning, isFalse);
+        });
+      }
+
+      // 2. Streaming ManagedProcess verifies immediate stdin close, live
+      //    stdout rendering, non-interactive env vars, and 1-click Stop button.
+      final db = PolyglotDatabase.inMemory();
+      final eventBus = AgentStateEventBus();
+      final streamingRunner = _StreamingFakeProcessRunner();
+      final manager = SessionManager(
+        processRunner: streamingRunner,
+        eventBus: eventBus,
+        database: db,
+      );
+      final composerCtrl = TextEditingController();
+      final composerFocus = FocusNode();
+      addTearDown(() async {
+        composerCtrl.dispose();
+        composerFocus.dispose();
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+      });
+
+      final ctrl = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Streaming Shell',
+        select: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: TranscriptView(
+                controller: ctrl,
+                composerController: composerCtrl,
+                composerFocusNode: composerFocus,
+                recentWorkspaces: const [],
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final runFuture = ctrl.runLocalShellCommand(
+        'tail -f app.log',
+        sharedWithAgent: true,
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+
+      expect(streamingRunner.lastEnv?['PAGER'], 'cat');
+      expect(streamingRunner.lastEnv?['GIT_PAGER'], 'cat');
+      expect(streamingRunner.lastEnv?['GIT_TERMINAL_PROMPT'], '0');
+      expect(streamingRunner.lastProc!.stdinClosed, isTrue);
+
+      // Push live stdout chunk while still running.
+      streamingRunner.lastProc!.emitStdout('line-1-live\n');
+      await tester.pump(const Duration(milliseconds: 80));
+
+      expect(find.textContaining('line-1-live'), findsOneWidget);
+      final stopBtn = find.byKey(
+        const ValueKey<String>('local-shell-stop-button'),
+      );
+      expect(stopBtn, findsOneWidget);
+
+      // Tap Stop button to terminate cleanly.
+      await tester.tap(stopBtn);
+      await tester.pumpAndSettle();
+      final finished = await runFuture;
+
+      expect(streamingRunner.lastProc!.killed, isTrue);
+      expect(finished, isNotNull);
+      expect(finished!.isRunning, isFalse);
+      expect(finished.stdout, contains('line-1-live'));
+      expect(finished.stderr, contains('[Stopped by user]'));
+      expect(stopBtn, findsNothing);
+    },
+  );
+}
+
+final class _StreamingFakeManagedProcess implements ManagedProcess {
+  final StreamController<List<int>> _stdout = StreamController<List<int>>();
+  final StreamController<List<int>> _stderr = StreamController<List<int>>();
+  final StreamController<List<int>> _stdin = StreamController<List<int>>();
+  final Completer<int> _exitCode = Completer<int>();
+  bool get stdinClosed => _stdin.isClosed;
+  bool killed = false;
+
+  void emitStdout(String text) => _stdout.add(utf8.encode(text));
+
+  @override
+  int get pid => 4242;
+
+  @override
+  Stream<List<int>> get stdout => _stdout.stream;
+
+  @override
+  Stream<List<int>> get stderr => _stderr.stream;
+
+  @override
+  StreamSink<List<int>> get stdin => _stdin.sink;
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    if (!_exitCode.isCompleted) {
+      _exitCode.complete(143);
+    }
+    if (!_stdout.isClosed) unawaited(_stdout.close());
+    if (!_stderr.isClosed) unawaited(_stderr.close());
+    return true;
+  }
+}
+
+final class _StreamingFakeProcessRunner extends _NoopProcessRunner {
+  Map<String, String>? lastEnv;
+  _StreamingFakeManagedProcess? lastProc;
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) async {
+    lastEnv = environment;
+    final proc = _StreamingFakeManagedProcess();
+    lastProc = proc;
+    return proc;
+  }
 }
 
 final class _ShellFakeProcessRunner extends _NoopProcessRunner {
