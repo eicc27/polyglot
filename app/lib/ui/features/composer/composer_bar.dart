@@ -102,6 +102,7 @@ final class ComposerBar extends StatefulWidget {
     this.onPauseQueue,
     this.onResumeQueue,
     this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
     this.attachmentInbox,
   });
 
@@ -116,6 +117,7 @@ final class ComposerBar extends StatefulWidget {
   final String? workspacePath;
   final List<WorkspaceEntry> recentWorkspaces;
   final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
   final AgentRegistry? agentRegistry;
 
@@ -2468,6 +2470,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                   attachments: _attachments,
                   onTapAttachment: _openAttachmentPreview,
                   onRemove: _removeAttachment,
+                  existingSessionIds: widget.existingSessionIds,
                 ),
               if (widget.heroMode) ...[
                 if (_markdownPreviewMode)

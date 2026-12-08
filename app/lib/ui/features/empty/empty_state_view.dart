@@ -44,6 +44,7 @@ final class EmptyStateView extends StatelessWidget {
     this.onUniversalCommand,
     this.droppedFilesStream,
     this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
     this.attachmentInbox,
   });
 
@@ -70,6 +71,7 @@ final class EmptyStateView extends StatelessWidget {
   final void Function(String actionId, String args)? onUniversalCommand;
   final Stream<List<String>>? droppedFilesStream;
   final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
 
   @override
@@ -213,6 +215,7 @@ final class EmptyStateView extends StatelessWidget {
                                       const <AvailableCommand>[],
                                   hubSkills: hubSkills,
                                   availableSessions: availableSessions,
+                                  existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
                                   onUniversalCommand: onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,

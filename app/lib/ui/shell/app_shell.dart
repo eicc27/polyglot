@@ -2119,9 +2119,11 @@ final class _AppShellState extends State<AppShell> {
 
         return CallbackShortcuts(
           bindings: _buildShortcuts(),
-          child: Focus(
+          child: FocusScope(
             autofocus: true,
-            child: Scaffold(
+            child: Focus(
+              autofocus: true,
+              child: Scaffold(
               backgroundColor: colors.bgCanvas,
               body: PolyglotWindowScope(
                 isWindowFocused: _isWindowFocused,
@@ -2251,6 +2253,11 @@ final class _AppShellState extends State<AppShell> {
                                   hubSkills: _skillsRegistry.skills,
                                   availableSessions:
                                       _buildAvailableSessionReferences(),
+                                  existingSessionIds: {
+                                    for (final s
+                                        in widget.sessionManager.sessions)
+                                      s.state.id,
+                                  },
                                   attachmentInbox: _composerAttachmentInbox,
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
@@ -2325,6 +2332,11 @@ final class _AppShellState extends State<AppShell> {
                                         excludeSessionId:
                                             activeSession.state.id,
                                       ),
+                                  existingSessionIds: {
+                                    for (final s
+                                        in widget.sessionManager.sessions)
+                                      s.state.id,
+                                  },
                                   attachmentInbox: _composerAttachmentInbox,
                                   onOpenSession: (id) =>
                                       widget.sessionManager.selectSession(id),
@@ -2627,6 +2639,7 @@ final class _AppShellState extends State<AppShell> {
                   ],
                 ),
               ),
+            ),
             ),
           ),
         );

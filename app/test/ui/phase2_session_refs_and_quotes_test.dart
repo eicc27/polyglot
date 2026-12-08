@@ -1,16 +1,20 @@
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/command_registry.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
@@ -21,6 +25,7 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
+import 'package:polyglot/ui/shell/app_shell.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 final class _NoopProcessRunner implements ProcessRunner {
@@ -366,6 +371,242 @@ void main() {
       await tester.tap(refButton);
       await tester.pump();
       expect(referencedId, s2.state.id);
+    },
+  );
+
+  testWidgets(
+    'Deleted referenced session shows Deleted state, disables jump in TranscriptView & draft strip, and SessionManager.selectSession refuses deleted IDs',
+    (tester) async {
+      final db = PolyglotDatabase.inMemory();
+      final eventBus = AgentStateEventBus();
+      final manager = SessionManager(
+        processRunner: const _NoopProcessRunner(),
+        eventBus: eventBus,
+        database: db,
+      );
+      addTearDown(() async {
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+      });
+
+      final sessionA = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Session A (Deleted)',
+        select: false,
+      );
+      final sessionB = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Session B (Active)',
+        select: true,
+      );
+      final deletedId = sessionA.state.id;
+      await manager.closeSession(deletedId);
+
+      // Selecting a deleted session ID must NOT kick user out of Session B.
+      expect(manager.selectSession(deletedId), isFalse);
+      expect(manager.activeSessionId, sessionB.state.id);
+
+      final composerCtrl = TextEditingController();
+      final composerFocus = FocusNode();
+      final inbox = ComposerAttachmentInbox();
+      addTearDown(composerCtrl.dispose);
+      addTearDown(composerFocus.dispose);
+      addTearDown(inbox.dispose);
+
+      // Populate Session B with a prompt referencing deleted Session A.
+      final now = DateTime.utc(2026, 12, 8, 17, 28);
+      db.saveSession(
+        SessionSnapshot(
+          id: 'sess-b-seeded',
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: '',
+          title: 'Session B (Seeded)',
+          status: SessionStatus.idle,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'u-del',
+              timestamp: now,
+              text: 'Check what happened in Session A',
+              attachments: <PromptAttachmentSummary>[
+                PromptAttachmentSummary(
+                  kind: ComposerAttachmentKind.session,
+                  displayName: 'Session A (Deleted)',
+                  sourceSessionId: deletedId,
+                  projectName: 'managed-agents',
+                ),
+              ],
+            ),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      manager.restoreFromDatabase();
+      final seededCtrl = manager.sessionById('sess-b-seeded')!;
+      seededCtrl.ensureEntriesLoaded();
+
+      String? openedSessionId;
+      final liveIds = <String>{sessionB.state.id, seededCtrl.state.id};
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: TranscriptView(
+                controller: seededCtrl,
+                composerController: composerCtrl,
+                composerFocusNode: composerFocus,
+                recentWorkspaces: const [],
+                showLogButton: false,
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+                existingSessionIds: liveIds,
+                attachmentInbox: inbox,
+                onOpenSession: (id) => openedSessionId = id,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Historical reference chip shows Deleted indicator and ignores taps.
+      expect(find.text('Session A (Deleted)'), findsOneWidget);
+      expect(find.text('Deleted'), findsOneWidget);
+      await tester.tap(find.text('Session A (Deleted)'));
+      await tester.pump();
+      expect(openedSessionId, isNull);
+
+      // Draft attachment referencing deleted Session A also shows Deleted badge.
+      inbox.enqueue(
+        ComposerAttachment.session(
+          id: 'draft-del-1',
+          sessionId: deletedId,
+          title: 'Draft Deleted Ref',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Draft Deleted Ref'), findsOneWidget);
+      expect(find.text('Deleted'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'AppShell Cmd/Ctrl+B toggles sidebar even after composer unfocuses via tap outside',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempRoot;
+      late SettingsService settingsService;
+      late WorkspaceService workspaceService;
+      late PolyglotDatabase db;
+      late AgentStateEventBus eventBus;
+      late SessionManager manager;
+      late AgentRegistry agentRegistry;
+      late CommandRegistry commandRegistry;
+      late LogBuffer logBuffer;
+
+      await tester.runAsync(() async {
+        tempRoot = await Directory.systemTemp.createTemp('polyglot_cmdb_');
+        settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
+        );
+        await settingsService.load();
+        workspaceService = WorkspaceService(
+          settingsService: settingsService,
+          enableWorktreeWatchers: false,
+        );
+      });
+      db = PolyglotDatabase.inMemory();
+      eventBus = AgentStateEventBus();
+      manager = SessionManager(
+        processRunner: const _NoopProcessRunner(),
+        eventBus: eventBus,
+        database: db,
+      );
+      agentRegistry = AgentRegistry(
+        processRunner: const _NoopProcessRunner(),
+        settingsService: settingsService,
+      );
+      commandRegistry = CommandRegistry();
+      logBuffer = LogBuffer();
+
+      addTearDown(() async {
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+        agentRegistry.dispose();
+        commandRegistry.dispose();
+        logBuffer.dispose();
+        workspaceService.dispose();
+        settingsService.dispose();
+        if (tempRoot.existsSync()) {
+          await tempRoot.delete(recursive: true);
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: AppShell(
+            settingsService: settingsService,
+            workspaceService: workspaceService,
+            sessionManager: manager,
+            commandRegistry: commandRegistry,
+            agentRegistry: agentRegistry,
+            logBuffer: logBuffer,
+            autoDetectOnInit: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap outside the composer onto the empty background so TextField unfocuses.
+      await tester.tapAt(const Offset(40, 200));
+      await tester.pumpAndSettle();
+
+      final sidebarBefore = tester.widget<SidebarPanel>(
+        find.byType(SidebarPanel),
+      );
+      expect(sidebarBefore.isOpen, isFalse);
+
+      // Press Cmd+B on macOS (or Ctrl+B elsewhere).
+      final modifier = Platform.isMacOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyB);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyB);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pumpAndSettle();
+
+      final sidebarAfter = tester.widget<SidebarPanel>(
+        find.byType(SidebarPanel),
+      );
+      expect(sidebarAfter.isOpen, isTrue);
     },
   );
 }

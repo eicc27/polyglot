@@ -68,12 +68,14 @@ final class ComposerAttachmentStrip extends StatelessWidget {
     required this.attachments,
     required this.onRemove,
     this.onTapAttachment,
+    this.existingSessionIds,
     this.maxVisible = 3,
   });
 
   final List<ComposerAttachment> attachments;
   final ValueChanged<String> onRemove;
   final ValueChanged<ComposerAttachment>? onTapAttachment;
+  final Set<String>? existingSessionIds;
   final int maxVisible;
 
   @override
@@ -98,6 +100,17 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                       if (i > 0) const SizedBox(width: 6),
                       _UniformAttachmentChip(
                         attachment: visible[i],
+                        isDeletedSession:
+                            (visible[i].kind ==
+                                    ComposerAttachmentKind.session ||
+                                visible[i].kind ==
+                                    ComposerAttachmentKind.quote) &&
+                            visible[i].sourceSessionId != null &&
+                            visible[i].sourceSessionId!.isNotEmpty &&
+                            existingSessionIds != null &&
+                            !existingSessionIds!.contains(
+                              visible[i].sourceSessionId,
+                            ),
                         onTap: onTapAttachment != null
                             ? () => onTapAttachment!(visible[i])
                             : null,
@@ -128,11 +141,13 @@ final class _UniformAttachmentChip extends StatefulWidget {
   const _UniformAttachmentChip({
     required this.attachment,
     required this.onRemove,
+    this.isDeletedSession = false,
     this.onTap,
   });
 
   final ComposerAttachment attachment;
   final VoidCallback onRemove;
+  final bool isDeletedSession;
   final VoidCallback? onTap;
 
   @override
@@ -150,19 +165,24 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
         ? att.formattedSize
         : null;
     final tooltipText = switch (att.kind) {
-      ComposerAttachmentKind.quote =>
+      ComposerAttachmentKind.quote => [
         att.quotedText != null && att.quotedText!.isNotEmpty
             ? (att.quotedText!.length > 260
                   ? '${att.quotedText!.substring(0, 260)}…'
                   : att.quotedText!)
             : att.displayName,
-      ComposerAttachmentKind.session => [
-        'Session: ${att.displayName}',
-        if (att.projectName != null && att.projectName!.isNotEmpty)
-          att.projectName!,
-        if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
-          att.workspacePath!,
-      ].join(' · '),
+        if (widget.isDeletedSession) '(source session deleted)',
+      ].join(' '),
+      ComposerAttachmentKind.session =>
+        widget.isDeletedSession
+            ? 'Referenced session was deleted: ${att.displayName}'
+            : [
+                'Session: ${att.displayName}',
+                if (att.projectName != null && att.projectName!.isNotEmpty)
+                  att.projectName!,
+                if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
+                  att.workspacePath!,
+              ].join(' · '),
       _ => att.path ?? att.displayName,
     };
 
@@ -204,12 +224,21 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
+                    widget.isDeletedSession
+                        ? colors.textMuted
+                        : colors.textPrimary,
                     size: 11.5,
                     weight: FontWeight.w500,
                   ),
                 ),
               ),
+              if (widget.isDeletedSession) ...[
+                const SizedBox(width: 5),
+                Text(
+                  'Deleted',
+                  style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
+                ),
+              ],
               if (sizeLabel != null) ...[
                 const SizedBox(width: 5),
                 Text(

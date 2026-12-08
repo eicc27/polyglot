@@ -3375,8 +3375,15 @@ final class SessionManager extends ChangeNotifier {
   }
 
   /// Switches the active session by [sessionId].
-  void selectSession(String? sessionId) {
-    if (_activeSessionId == sessionId) return;
+  ///
+  /// Passing `null` returns to the empty hero view. Passing a non-null
+  /// [sessionId] that no longer exists (for example, a deleted referenced
+  /// session) returns `false` without altering [_activeSessionId].
+  bool selectSession(String? sessionId) {
+    if (sessionId != null && !_sessions.any((s) => s.state.id == sessionId)) {
+      return false;
+    }
+    if (_activeSessionId == sessionId) return true;
     _activeSessionId = sessionId;
     final selected = activeSession;
     if (selected != null) {
@@ -3387,6 +3394,7 @@ final class SessionManager extends ChangeNotifier {
       }
     }
     notifyListeners();
+    return true;
   }
 
   /// Closes and removes a session by [sessionId] (optionally deleting from SQLite).

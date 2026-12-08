@@ -72,6 +72,7 @@ final class TranscriptView extends StatefulWidget {
     this.onCopyDiagnostics,
     this.droppedFilesStream,
     this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
     this.attachmentInbox,
     this.onOpenSession,
   });
@@ -109,6 +110,7 @@ final class TranscriptView extends StatefulWidget {
   final Future<void> Function()? onCopyDiagnostics;
   final Stream<List<String>>? droppedFilesStream;
   final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
   final ValueChanged<String>? onOpenSession;
 
@@ -973,6 +975,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableCommands: state.availableCommands,
                         hubSkills: widget.skillsRegistry?.skills ?? const [],
                         availableSessions: widget.availableSessions,
+                        existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
@@ -1106,6 +1109,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onOpenImageLightbox: widget.onOpenImageLightbox,
       onJumpToEntry: _jumpToQuotedEntry,
       onOpenSession: widget.onOpenSession,
+      existingSessionIds: widget.existingSessionIds,
     ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
@@ -1862,6 +1866,7 @@ final class _UserPromptCard extends StatefulWidget {
     this.onOpenImageLightbox,
     this.onJumpToEntry,
     this.onOpenSession,
+    this.existingSessionIds,
   });
 
   final UserPromptEntry entry;
@@ -1873,6 +1878,7 @@ final class _UserPromptCard extends StatefulWidget {
   onOpenImageLightbox;
   final ValueChanged<String>? onJumpToEntry;
   final ValueChanged<String>? onOpenSession;
+  final Set<String>? existingSessionIds;
 
   @override
   State<_UserPromptCard> createState() => _UserPromptCardState();
@@ -1954,6 +1960,15 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     final isImage = att.kind == ComposerAttachmentKind.image;
     final isSession = att.kind == ComposerAttachmentKind.session;
     final isQuote = att.kind == ComposerAttachmentKind.quote;
+    final hasSourceSession =
+        att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty;
+    final isCrossSession =
+        hasSourceSession && att.sourceSessionId != widget.currentSessionId;
+    final isReferencedSessionDeleted =
+        (isSession || (isQuote && isCrossSession)) &&
+        hasSourceSession &&
+        widget.existingSessionIds != null &&
+        !widget.existingSessionIds!.contains(att.sourceSessionId);
     final canOpenFile =
         att.kind == ComposerAttachmentKind.file &&
         att.path != null &&
@@ -1964,17 +1979,17 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
         (widget.onOpenFileLink != null || widget.onOpenImageLightbox != null);
     final canOpenSession =
         isSession &&
-        att.sourceSessionId != null &&
-        att.sourceSessionId!.isNotEmpty &&
+        hasSourceSession &&
+        !isReferencedSessionDeleted &&
         widget.onOpenSession != null;
     final canJumpQuote =
         isQuote &&
-        ((att.sourceSessionId == null ||
+        (((!hasSourceSession ||
                     att.sourceSessionId == widget.currentSessionId) &&
                 att.sourceEntryId != null &&
-                widget.onJumpToEntry != null ||
-            (att.sourceSessionId != null &&
-                att.sourceSessionId != widget.currentSessionId &&
+                widget.onJumpToEntry != null) ||
+            (isCrossSession &&
+                !isReferencedSessionDeleted &&
                 widget.onOpenSession != null));
     final clickable =
         canOpenFile || canOpenImage || canOpenSession || canJumpQuote;
@@ -1996,17 +2011,22 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     }
 
     final tooltipMessage = switch (att.kind) {
-      ComposerAttachmentKind.quote =>
+      ComposerAttachmentKind.quote => [
         att.quotedText != null && att.quotedText!.isNotEmpty
             ? (att.quotedText!.length > 260
                   ? '${att.quotedText!.substring(0, 260)}…'
                   : att.quotedText!)
             : att.displayName,
-      ComposerAttachmentKind.session => [
-        'Open referenced session: ${att.displayName}',
-        if (att.projectName != null && att.projectName!.isNotEmpty)
-          att.projectName!,
-      ].join(' · '),
+        if (isReferencedSessionDeleted) '(source session deleted)',
+      ].join(' '),
+      ComposerAttachmentKind.session =>
+        isReferencedSessionDeleted
+            ? 'Referenced session was deleted: ${att.displayName}'
+            : [
+                'Open referenced session: ${att.displayName}',
+                if (att.projectName != null && att.projectName!.isNotEmpty)
+                  att.projectName!,
+              ].join(' · '),
       _ => att.path ?? att.displayName,
     };
 
@@ -2052,11 +2072,13 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
               color: isDark ? colors.bgSubtle : colors.bgCanvas,
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
-                color: isSession
-                    ? colors.accentPrimary.withValues(alpha: 0.35)
-                    : (isQuote
-                          ? colors.accentSecondary.withValues(alpha: 0.38)
-                          : colors.borderSubtle.withValues(alpha: 0.65)),
+                color: isReferencedSessionDeleted
+                    ? colors.borderSubtle.withValues(alpha: 0.45)
+                    : (isSession
+                          ? colors.accentPrimary.withValues(alpha: 0.35)
+                          : (isQuote
+                                ? colors.accentSecondary.withValues(alpha: 0.38)
+                                : colors.borderSubtle.withValues(alpha: 0.65))),
               ),
             ),
             child: Row(
@@ -2071,13 +2093,17 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                   Icon(
                     Icons.forum_outlined,
                     size: 12.5,
-                    color: colors.accentPrimary,
+                    color: isReferencedSessionDeleted
+                        ? colors.textMuted
+                        : colors.accentPrimary,
                   )
                 else if (att.kind == ComposerAttachmentKind.quote)
                   Icon(
                     Icons.format_quote_rounded,
                     size: 13,
-                    color: colors.accentSecondary,
+                    color: isReferencedSessionDeleted
+                        ? colors.textMuted
+                        : colors.accentSecondary,
                   )
                 else if (att.kind == ComposerAttachmentKind.folder)
                   const PolyglotFolderIcon(size: 12.5)
@@ -2103,12 +2129,24 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
+                        isReferencedSessionDeleted
+                            ? colors.textMuted
+                            : colors.textSecondary,
                         size: 11,
                       ),
                     ),
                   ),
                 ),
+                if (isReferencedSessionDeleted) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    'Deleted',
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+                ],
                 if (canOpenImage && thumb != null) ...[
                   const SizedBox(width: 6),
                   Text(
