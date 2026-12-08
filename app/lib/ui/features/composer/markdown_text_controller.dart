@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../services/shell_assistant_service.dart';
 import '../../design/polyglot_theme.dart';
 
 /// 1:1 offset-preserving live-styled Markdown [TextEditingController].
@@ -19,6 +21,38 @@ import '../../design/polyglot_theme.dart';
 final class MarkdownTextEditingController extends TextEditingController {
   MarkdownTextEditingController({super.text});
 
+  bool _shellModeActive = false;
+  String? _shellHighlightText;
+  List<ShellHighlightSpan> _shellHighlightSpans = const <ShellHighlightSpan>[];
+
+  /// Whether inline `!` / `!!` shell rendering mode is currently active.
+  bool get isShellModeActive => _shellModeActive;
+
+  /// Configures inline `!` / `!!` shell rendering mode.
+  ///
+  /// When [active] is `true`, Markdown styling is disabled so shell punctuation
+  /// (`*`, `_`, `` ` ``, `#`, `$`) is never misformatted as Markdown. If [spans]
+  /// from a real shell syntax-highlighting plugin are provided for [text], they
+  /// are rendered with exact 1:1 UTF-16 offsets; otherwise the command renders
+  /// as plain monospace with zero synthetic highlighting.
+  void setShellHighlight({
+    required bool active,
+    String? text,
+    List<ShellHighlightSpan> spans = const <ShellHighlightSpan>[],
+  }) {
+    final nextText = active ? text : null;
+    final nextSpans = active ? spans : const <ShellHighlightSpan>[];
+    if (_shellModeActive == active &&
+        _shellHighlightText == nextText &&
+        listEquals(_shellHighlightSpans, nextSpans)) {
+      return;
+    }
+    _shellModeActive = active;
+    _shellHighlightText = nextText;
+    _shellHighlightSpans = List<ShellHighlightSpan>.unmodifiable(nextSpans);
+    notifyListeners();
+  }
+
   @override
   TextSpan buildTextSpan({
     required BuildContext context,
@@ -31,7 +65,9 @@ final class MarkdownTextEditingController extends TextEditingController {
       return TextSpan(style: baseStyle, text: '');
     }
 
-    final spans = _styleText(context, raw, baseStyle);
+    final spans = _shellModeActive
+        ? _styleShellText(context, raw, baseStyle)
+        : _styleText(context, raw, baseStyle);
 
     // While an IME composing region is active, preserve Flutter's composing
     // underline by slicing and merging decoration onto the styled spans so
@@ -176,6 +212,159 @@ final class MarkdownTextEditingController extends TextEditingController {
             TextDecoration.underline,
           ]);
     return style.copyWith(decoration: decoration);
+  }
+
+  List<InlineSpan> _styleShellText(
+    BuildContext context,
+    String raw,
+    TextStyle baseStyle,
+  ) {
+    if (_shellHighlightSpans.isEmpty || _shellHighlightText != raw) {
+      return <InlineSpan>[TextSpan(text: raw, style: baseStyle)];
+    }
+
+    final colors = context.colors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final out = <InlineSpan>[];
+    var cursor = 0;
+
+    for (final span in _shellHighlightSpans) {
+      final start = span.start.clamp(cursor, raw.length);
+      final end = span.end.clamp(start, raw.length);
+      if (start > cursor) {
+        out.add(TextSpan(text: raw.substring(cursor, start), style: baseStyle));
+      }
+      if (end > start) {
+        out.add(
+          TextSpan(
+            text: raw.substring(start, end),
+            style: _applyShellSpanStyle(baseStyle, span, colors, isDark: isDark),
+          ),
+        );
+        cursor = end;
+      }
+    }
+
+    if (cursor < raw.length) {
+      out.add(TextSpan(text: raw.substring(cursor), style: baseStyle));
+    }
+    return out;
+  }
+
+  static TextStyle _applyShellSpanStyle(
+    TextStyle base,
+    ShellHighlightSpan span,
+    PolyglotColors colors, {
+    required bool isDark,
+  }) {
+    var fg = span.fg != null
+        ? _resolveTerminalColor(span.fg!, colors, isDark: isDark)
+        : null;
+    if (span.faint) {
+      fg = (fg ?? base.color ?? colors.textPrimary).withValues(alpha: 0.6);
+    }
+    final bg = span.bg != null
+        ? _resolveTerminalColor(span.bg!, colors, isDark: isDark)?.withValues(
+            alpha: isDark ? 0.28 : 0.22,
+          )
+        : null;
+    return base.copyWith(
+      color: fg,
+      backgroundColor: bg,
+      fontWeight: span.bold ? FontWeight.w600 : base.fontWeight,
+      fontStyle: span.italic ? FontStyle.italic : base.fontStyle,
+      decoration: span.underline ? TextDecoration.underline : base.decoration,
+      decorationColor: span.underline
+          ? (fg ?? base.color ?? colors.textPrimary).withValues(alpha: 0.65)
+          : base.decorationColor,
+    );
+  }
+
+  static Color? _resolveTerminalColor(
+    String token,
+    PolyglotColors colors, {
+    required bool isDark,
+  }) {
+    final lower = token.trim().toLowerCase();
+    if (lower.isEmpty || lower == 'none' || lower == 'default') return null;
+
+    if (lower.startsWith('#')) {
+      final hex = lower.substring(1);
+      if (hex.length == 6) {
+        final parsed = int.tryParse(hex, radix: 16);
+        if (parsed != null) return Color(0xFF000000 | parsed);
+      } else if (hex.length == 3) {
+        final r = int.tryParse('${hex[0]}${hex[0]}', radix: 16);
+        final g = int.tryParse('${hex[1]}${hex[1]}', radix: 16);
+        final b = int.tryParse('${hex[2]}${hex[2]}', radix: 16);
+        if (r != null && g != null && b != null) {
+          return Color.fromARGB(255, r, g, b);
+        }
+      }
+      return null;
+    }
+
+    final numeric = int.tryParse(lower);
+    if (numeric != null && numeric >= 0 && numeric <= 255) {
+      return _xterm256Color(numeric, colors, isDark: isDark);
+    }
+
+    return switch (lower) {
+      'green' || 'brightgreen' => colors.statusOk,
+      'red' || 'brightred' => colors.statusDanger,
+      'yellow' || 'brightyellow' =>
+        isDark ? const Color(0xFFE5B567) : const Color(0xFFB4690E),
+      'cyan' || 'brightcyan' =>
+        isDark ? const Color(0xFF38BDF8) : const Color(0xFF0369A1),
+      'blue' || 'brightblue' =>
+        isDark ? const Color(0xFF60A5FA) : const Color(0xFF1D4ED8),
+      'magenta' || 'brightmagenta' =>
+        isDark ? const Color(0xFFC084FC) : const Color(0xFF7E22CE),
+      'black' || 'brightblack' || 'gray' || 'grey' => colors.textMuted,
+      'white' || 'brightwhite' => colors.textPrimary,
+      _ => null,
+    };
+  }
+
+  static Color _xterm256Color(
+    int idx,
+    PolyglotColors colors, {
+    required bool isDark,
+  }) {
+    if (idx < 16) {
+      const names = <String>[
+        'black',
+        'red',
+        'green',
+        'yellow',
+        'blue',
+        'magenta',
+        'cyan',
+        'white',
+        'brightblack',
+        'brightred',
+        'brightgreen',
+        'brightyellow',
+        'brightblue',
+        'brightmagenta',
+        'brightcyan',
+        'brightwhite',
+      ];
+      return _resolveTerminalColor(names[idx], colors, isDark: isDark) ??
+          colors.textPrimary;
+    }
+    if (idx >= 232) {
+      final level = 8 + (idx - 232) * 10;
+      // Avoid invisible near-black/near-white gray comments against canvas.
+      final clamped = isDark ? math.max(level, 108) : math.min(level, 150);
+      return Color.fromARGB(255, clamped, clamped, clamped);
+    }
+    final c = idx - 16;
+    const cube = <int>[0, 95, 135, 175, 215, 255];
+    final r = cube[(c ~/ 36) % 6];
+    final g = cube[(c ~/ 6) % 6];
+    final b = cube[c % 6];
+    return Color.fromARGB(255, r, g, b);
   }
 
   static List<InlineSpan> _styleText(

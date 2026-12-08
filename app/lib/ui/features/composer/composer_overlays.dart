@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_profile.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../services/shell_assistant_service.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../session/slash_command_catalog.dart';
 import '../../design/file_icon_theme.dart';
@@ -1691,6 +1692,229 @@ final class _TonalPopoverRowState extends State<_TonalPopoverRow> {
           ),
           child: widget.child,
         ),
+      ),
+    );
+  }
+}
+
+/// Aerospace floating popover showing `Tab`-completion candidates in inline
+/// `!` / `!!` shell command mode (aliases, functions, commands, paths, git
+/// branches, and `package.json` scripts).
+final class ShellCompletionPopover extends StatefulWidget {
+  const ShellCompletionPopover({
+    super.key,
+    required this.items,
+    required this.selectedIndex,
+    required this.onSelect,
+    this.prefix = '',
+    this.maxHeight = 248,
+    this.margin = EdgeInsets.zero,
+    this.shadowBelow = false,
+  });
+
+  final List<ShellCompletionItem> items;
+  final int selectedIndex;
+  final ValueChanged<ShellCompletionItem> onSelect;
+  final String prefix;
+  final double maxHeight;
+  final EdgeInsetsGeometry margin;
+  final bool shadowBelow;
+
+  @override
+  State<ShellCompletionPopover> createState() => _ShellCompletionPopoverState();
+}
+
+final class _ShellCompletionPopoverState extends State<ShellCompletionPopover> {
+  static const double _rowHeight = 32;
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void didUpdateWidget(covariant ShellCompletionPopover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedIndex != widget.selectedIndex ||
+        oldWidget.items.length != widget.items.length) {
+      _ensureSelectedVisible();
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _ensureSelectedVisible() {
+    if (widget.items.isEmpty) return;
+    final clamped = widget.selectedIndex.clamp(0, widget.items.length - 1);
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scrollController.hasClients) {
+          _scrollIndexIntoView(_scrollController, clamped, _rowHeight);
+        }
+      });
+      return;
+    }
+    _scrollIndexIntoView(_scrollController, clamped, _rowHeight);
+  }
+
+  (String badge, Color color) _kindMeta(
+    ShellCompletionKind kind,
+    PolyglotColors colors,
+  ) {
+    return switch (kind) {
+      ShellCompletionKind.alias => ('alias', colors.accentPrimary),
+      ShellCompletionKind.function => ('fn', colors.accentSecondary),
+      ShellCompletionKind.command => ('cmd', colors.statusOk),
+      ShellCompletionKind.directory => ('dir', colors.accentSecondary),
+      ShellCompletionKind.file => ('file', colors.textSecondary),
+      ShellCompletionKind.branch => ('branch', colors.accentPrimary),
+      ShellCompletionKind.script => ('script', colors.statusOk),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final total = widget.items.length;
+
+    return Container(
+      margin: widget.margin,
+      constraints: BoxConstraints(maxHeight: widget.maxHeight, maxWidth: 540),
+      padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.65)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.12),
+            offset: Offset(0, widget.shadowBelow ? 6 : -6),
+            blurRadius: 22,
+            spreadRadius: -4,
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.prefix.isEmpty
+                        ? 'SHELL COMPLETION'
+                        : 'SHELL COMPLETION · ${widget.prefix}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Tab / Enter · $total',
+                  style: PolyglotTypography.mono(
+                    colors.textMuted.withValues(alpha: 0.8),
+                    size: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: ListView.builder(
+              controller: _scrollController,
+              padding: EdgeInsets.zero,
+              shrinkWrap: true,
+              itemExtent: _rowHeight,
+              itemCount: total,
+              itemBuilder: (context, index) {
+                final item = widget.items[index];
+                final active = index == widget.selectedIndex;
+                final (badge, badgeColor) = _kindMeta(item.kind, colors);
+                return _TonalPopoverRow(
+                  selected: active,
+                  onTap: () => widget.onSelect(item),
+                  child: Row(
+                    children: [
+                      if (item.kind == ShellCompletionKind.directory)
+                        const PolyglotFolderIcon(size: 14)
+                      else if (item.kind == ShellCompletionKind.file)
+                        PolyglotFileIcon(filePath: item.label, size: 14)
+                      else
+                        Container(
+                          width: 44,
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            badge,
+                            maxLines: 1,
+                            style: PolyglotTypography.mono(
+                              badgeColor,
+                              size: 9.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              flex: 2,
+                              child: Text(
+                                item.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: PolyglotTypography.mono(
+                                  colors.textPrimary,
+                                  size: 12,
+                                  weight: active
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            if (item.detail != null &&
+                                item.detail!.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Flexible(
+                                flex: 2,
+                                child: Text(
+                                  item.detail!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.mono(
+                                    colors.textMuted,
+                                    size: 10.5,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
   }

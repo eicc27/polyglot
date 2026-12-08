@@ -14,6 +14,7 @@ import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
+import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
@@ -74,6 +75,7 @@ final class TranscriptView extends StatefulWidget {
     this.availableSessions = const <SessionReferenceOption>[],
     this.existingSessionIds,
     this.attachmentInbox,
+    this.shellAssistant,
     this.onOpenSession,
   });
 
@@ -112,6 +114,7 @@ final class TranscriptView extends StatefulWidget {
   final List<SessionReferenceOption> availableSessions;
   final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
+  final ShellAssistantService? shellAssistant;
   final ValueChanged<String>? onOpenSession;
 
   @override
@@ -978,6 +981,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
+                        shellAssistant: widget.shellAssistant,
                         onRunShellCommand: (cmd, {required sharedWithAgent}) =>
                             unawaited(
                               widget.controller.runLocalShellCommand(
