@@ -56,13 +56,25 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   final TextEditingController _ruleTemplateController = TextEditingController();
   final TextEditingController _inlineHostController = TextEditingController();
 
-  // Hot-swappable YAML plugin editor state
+  // Hot-swappable YAML plugin editor & sandbox state
+  bool _showCardPreview = false;
   bool _showYamlEditor = false;
   String? _editingYamlOriginalPath;
   final TextEditingController _yamlFileNameController = TextEditingController();
   final TextEditingController _yamlSourceController = TextEditingController();
-  String? _copiedYamlPluginId;
+  final FocusNode _yamlSourceFocusNode = FocusNode();
+  bool _copiedEditorYaml = false;
   String? _yamlStatusBanner;
+
+  @override
+  void initState() {
+    super.initState();
+    _yamlSourceFocusNode.addListener(_onYamlEditorFocusChange);
+  }
+
+  void _onYamlEditorFocusChange() {
+    if (mounted) setState(() {});
+  }
 
   static const List<(String label, String url)> _sampleUrls = [
     ('GitHub PR', 'https://github.com/eicc27/polyglot/pull/3'),
@@ -96,6 +108,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     _inlineHostController.dispose();
     _yamlFileNameController.dispose();
     _yamlSourceController.dispose();
+    _yamlSourceFocusNode
+      ..removeListener(_onYamlEditorFocusChange)
+      ..dispose();
     super.dispose();
   }
 
@@ -207,13 +222,13 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     }
   }
 
-  Future<void> _copyPluginYaml(WebChipYamlPlugin plugin) async {
-    await Clipboard.setData(ClipboardData(text: plugin.rawYaml));
+  Future<void> _copyEditorYaml() async {
+    await Clipboard.setData(ClipboardData(text: _yamlSourceController.text));
     if (!mounted) return;
-    setState(() => _copiedYamlPluginId = plugin.id);
+    setState(() => _copiedEditorYaml = true);
     Future<void>.delayed(const Duration(seconds: 2), () {
-      if (mounted && _copiedYamlPluginId == plugin.id) {
-        setState(() => _copiedYamlPluginId = null);
+      if (mounted && _copiedEditorYaml) {
+        setState(() => _copiedEditorYaml = false);
       }
     });
   }
@@ -436,6 +451,12 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
           title: 'Preview Chip Resolution',
           description:
               'Paste any URL or pick a sample below to see which plugin matches and how the chip renders.',
+          trailing: SettingsButton(
+            label: _showCardPreview ? 'Hide Card' : 'Preview Card',
+            variant: SettingsButtonVariant.quiet,
+            compact: true,
+            onTap: () => setState(() => _showCardPreview = !_showCardPreview),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -498,7 +519,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ],
                 ),
               ),
-              if (previewCardTheme != null && testUri != null) ...[
+              if ((_showCardPreview || testMatch?.yamlPluginId != null) &&
+                  previewCardTheme != null &&
+                  testUri != null) ...[
                 const SizedBox(height: 8),
                 _PreviewCardStrip(
                   url: testUrl,
@@ -823,56 +846,57 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
         : null;
 
     return SettingsSectionCard(
-      eyebrow: 'YAML PLUGINS ($activeCount/${plugins.length} LOADED)',
-      title: 'Hot-Swappable Style & Action Plugins',
+      eyebrow: 'YAML PLUGINS ($activeCount/${plugins.length} ACTIVE)',
+      title: 'Hot-Swappable Style Plugins',
       description:
-          'Write YAML presets to customize per-site pure or gradient colors, link & button bounding, card styling, and custom buttons. Toggle or edit any plugin with zero restart.',
-      trailing: Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          SettingsButton(
-            label: _showYamlEditor ? 'Cancel' : 'New YAML',
-            icon: _showYamlEditor ? PolyglotIcons.close : Icons.add_rounded,
-            variant: _showYamlEditor
-                ? SettingsButtonVariant.quiet
-                : SettingsButtonVariant.secondary,
-            compact: true,
-            onTap: _showYamlEditor ? _closeYamlEditor : _openNewYamlEditor,
-          ),
-          SettingsButton(
-            label: 'Import',
-            icon: Icons.file_upload_outlined,
-            variant: SettingsButtonVariant.secondary,
-            compact: true,
-            onTap: () => unawaited(_importYamlFile()),
-          ),
-          SettingsIconButton(
-            icon: Icons.refresh_rounded,
-            tooltip: 'Reload YAML plugins from disk',
-            compact: true,
-            onTap: () => unawaited(manager.loadAll()),
-          ),
-          SettingsIconButton(
-            icon: Icons.folder_open_rounded,
-            tooltip: 'Open plugins folder (${manager.pluginsDirPath})',
-            compact: true,
-            onTap: () => unawaited(_openYamlPluginsFolder()),
-          ),
-        ],
+          'Write or load .yaml presets to customize per-site pure or gradient colors, link & button bounding, card styling, and custom buttons with zero restart.',
+      trailing: SettingsButton(
+        label: _showYamlEditor ? 'Cancel' : 'New YAML',
+        icon: _showYamlEditor ? PolyglotIcons.close : Icons.add_rounded,
+        variant: _showYamlEditor
+            ? SettingsButtonVariant.quiet
+            : SettingsButtonVariant.secondary,
+        compact: true,
+        onTap: _showYamlEditor ? _closeYamlEditor : _openNewYamlEditor,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Prebuilt one-click starter presets
-          Text(
-            'PREBUILT STARTER PRESETS',
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 9.5,
-              weight: FontWeight.w600,
-            ),
+          // Prebuilt one-click starter presets + quiet file utilities
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Starter presets',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              SettingsButton(
+                label: 'Import .yaml',
+                icon: Icons.file_upload_outlined,
+                variant: SettingsButtonVariant.quiet,
+                compact: true,
+                onTap: () => unawaited(_importYamlFile()),
+              ),
+              const SizedBox(width: 2),
+              SettingsIconButton(
+                icon: Icons.refresh_rounded,
+                tooltip: 'Reload YAML plugins from disk',
+                compact: true,
+                onTap: () => unawaited(manager.loadAll()),
+              ),
+              const SizedBox(width: 2),
+              SettingsIconButton(
+                icon: Icons.folder_open_rounded,
+                tooltip: 'Open plugins folder (${manager.pluginsDirPath})',
+                compact: true,
+                onTap: () => unawaited(_openYamlPluginsFolder()),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           Wrap(
@@ -881,50 +905,25 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
             children: [
               for (final preset in WebChipYamlPresets.starterPresets)
                 SettingsFilterChip(
-                  label: installedIds.contains(preset.id)
-                      ? '${preset.name} ✓'
-                      : '+ ${preset.name}',
+                  label: preset.name,
                   selected: installedIds.contains(preset.id),
-                  tooltip: '${preset.summary}\nClick to load or reset ${preset.fileName}',
+                  tooltip:
+                      '${preset.summary}\nClick to load or reset ${preset.fileName}',
                   leading: _ColorSwatchDot(argbs: preset.swatchArgbs),
                   onTap: () => unawaited(_installStarterPreset(preset)),
                 ),
             ],
           ),
           if (_yamlStatusBanner != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: colors.bgAccentSubtle.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: colors.accentPrimary.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.bolt_rounded,
-                    size: 13,
-                    color: colors.accentPrimary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _yamlStatusBanner!,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 11,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            const SizedBox(height: 10),
+            SettingsNoticeBanner(
+              message: _yamlStatusBanner!,
+              tone: SettingsTone.accent,
+              onDismiss: () => setState(() => _yamlStatusBanner = null),
             ),
           ],
 
-          // Inline live YAML editor
+          // Inline live YAML editor (tonal recessed form matching Custom URL Rules)
           if (_showYamlEditor) ...[
             const SizedBox(height: 10),
             Container(
@@ -933,13 +932,14 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 color: colors.bgCanvas,
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: colors.borderSubtle.withValues(alpha: 0.8),
+                  color: colors.borderSubtle.withValues(alpha: 0.75),
                 ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Expanded(
                         child: SettingsTextField(
@@ -952,7 +952,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       ),
                       const SizedBox(width: 10),
                       Padding(
-                        padding: const EdgeInsets.only(top: 18),
+                        padding: const EdgeInsets.only(bottom: 6),
                         child: SettingsStatusBadge(
                           label: draftPreview?.isValid == true
                               ? 'VALID YAML'
@@ -964,21 +964,25 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   Text(
-                    'YAML definition (supports pure/gradient/tinted/outlined styles, palettes: sunset, ocean, aurora, violet, cobalt, rose, amber, emerald)',
+                    'YAML definition',
                     style: PolyglotTypography.uiLabel(
-                      colors.textMuted,
-                      size: 10.5,
+                      colors.textSecondary,
+                      size: 11,
+                      weight: FontWeight.w500,
                     ),
                   ),
                   const SizedBox(height: 5),
-                  Container(
+                  AnimatedContainer(
+                    duration: PolyglotMotion.fast(context),
                     decoration: BoxDecoration(
-                      color: colors.bgElevated,
+                      color: colors.bgSubtle,
                       borderRadius: BorderRadius.circular(7),
                       border: Border.all(
-                        color: colors.borderSubtle.withValues(alpha: 0.85),
+                        color: _yamlSourceFocusNode.hasFocus
+                            ? colors.accentPrimary.withValues(alpha: 0.8)
+                            : colors.borderSubtle.withValues(alpha: 0.85),
                       ),
                     ),
                     padding: const EdgeInsets.symmetric(
@@ -988,23 +992,24 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                     child: TextField(
                       key: const ValueKey<String>('yaml-plugin-source-editor'),
                       controller: _yamlSourceController,
+                      focusNode: _yamlSourceFocusNode,
                       minLines: 10,
                       maxLines: 18,
                       keyboardType: TextInputType.multiline,
                       onChanged: (_) => setState(() {}),
                       style: PolyglotTypography.mono(
                         colors.textPrimary,
-                        size: 11,
+                        size: 11.5,
                         height: 1.45,
                       ),
                       decoration: InputDecoration(
                         isDense: true,
                         border: InputBorder.none,
                         contentPadding: EdgeInsets.zero,
-                        hintText: 'Paste or write YAML Web Chip plugin...',
+                        hintText: 'Write or paste a YAML Web Chip plugin...',
                         hintStyle: PolyglotTypography.mono(
                           colors.textMuted,
-                          size: 11,
+                          size: 11.5,
                         ),
                       ),
                     ),
@@ -1012,12 +1017,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   if (draftPreview != null) ...[
                     const SizedBox(height: 8),
                     if (draftPreview.parseError != null)
-                      Text(
-                        draftPreview.parseError!,
-                        style: PolyglotTypography.mono(
-                          colors.statusDanger,
-                          size: 10.5,
-                        ),
+                      SettingsNoticeBanner(
+                        message: draftPreview.parseError!,
+                        tone: SettingsTone.danger,
                       )
                     else
                       Row(
@@ -1032,8 +1034,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                               label:
                                   draftPreview.chip.siteName ??
                                   draftPreview.name,
-                              kindBadge: draftPreview.chip.badge?.isNotEmpty ==
-                                      true
+                              kindBadge:
+                                  draftPreview.chip.badge?.isNotEmpty == true
                                   ? draftPreview.chip.badge
                                   : null,
                               category: WebChipCategory.custom,
@@ -1046,12 +1048,12 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '${draftPreview.match.domains.join(', ')} · ${draftPreview.buttons.length} custom ${draftPreview.buttons.length == 1 ? 'button' : 'buttons'}',
+                              '${draftPreview.match.domains.join(', ')} · ${draftPreview.buttons.length} ${draftPreview.buttons.length == 1 ? 'button' : 'buttons'}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
                                 colors.textMuted,
-                                size: 10,
+                                size: 10.5,
                               ),
                             ),
                           ),
@@ -1060,8 +1062,17 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ],
                   const SizedBox(height: 10),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
                     children: [
+                      SettingsButton(
+                        label: _copiedEditorYaml ? 'Copied' : 'Copy YAML',
+                        icon: _copiedEditorYaml
+                            ? PolyglotIcons.check
+                            : PolyglotIcons.copy,
+                        variant: SettingsButtonVariant.quiet,
+                        compact: true,
+                        onTap: () => unawaited(_copyEditorYaml()),
+                      ),
+                      const Spacer(),
                       SettingsButton(
                         label: 'Discard',
                         variant: SettingsButtonVariant.quiet,
@@ -1083,10 +1094,10 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
             ),
           ],
 
-          const SizedBox(height: 10),
+          const SettingsCardDivider(),
           if (plugins.isEmpty)
             Text(
-              'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or drop .yaml files into ${manager.pluginsDirPath}.',
+              'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or drop .yaml files into your plugins folder.',
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 11.5,
@@ -1113,7 +1124,6 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     required bool isLast,
   }) {
     final hasError = plugin.parseError != null;
-    final copied = _copiedYamlPluginId == plugin.id;
     final domainsText = plugin.match.domains.isNotEmpty
         ? plugin.match.domains.join(', ')
         : (plugin.match.urlRegex ?? 'No matcher');
@@ -1126,7 +1136,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
           color: hasError
-              ? colors.statusDanger.withValues(alpha: 0.55)
+              ? colors.statusDanger.withValues(alpha: 0.45)
               : colors.borderSubtle.withValues(alpha: 0.7),
         ),
       ),
@@ -1135,86 +1145,82 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
         children: [
           Row(
             children: [
-              _ColorSwatchDot(
-                argbs: plugin.previewSwatchArgbs,
-                size: 20,
-                radius: 6,
-              ),
-              const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          plugin.name,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 12,
-                            weight: FontWeight.w600,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _testerController.text = plugin.samplePreviewUrl;
+                      setState(() {});
+                    },
+                    child: Opacity(
+                      opacity: plugin.enabled || hasError ? 1.0 : 0.54,
+                      child: Row(
+                        children: [
+                          _ColorSwatchDot(
+                            argbs: plugin.previewSwatchArgbs,
+                            size: 15,
+                            radius: 4.5,
                           ),
-                        ),
-                        SettingsStatusBadge(
-                          label: hasError
-                              ? 'ERROR'
-                              : (plugin.enabled ? 'LOADED' : 'UNLOADED'),
-                          tone: hasError
-                              ? SettingsTone.danger
-                              : (plugin.enabled
-                                    ? SettingsTone.success
-                                    : SettingsTone.neutral),
-                        ),
-                        if (plugin.buttons.isNotEmpty)
-                          SettingsStatusBadge(
-                            label:
-                                '${plugin.buttons.length} ${plugin.buttons.length == 1 ? 'BTN' : 'BTNS'}',
-                            tone: SettingsTone.accent,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      plugin.name,
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textPrimary,
+                                        size: 12,
+                                        weight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (hasError)
+                                      const SettingsStatusBadge(
+                                        label: 'INVALID YAML',
+                                        tone: SettingsTone.danger,
+                                      )
+                                    else if (plugin.buttons.isNotEmpty)
+                                      SettingsStatusBadge(
+                                        label:
+                                            '${plugin.buttons.length} ${plugin.buttons.length == 1 ? 'BUTTON' : 'BUTTONS'}',
+                                        tone: SettingsTone.accent,
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '$domainsText  ·  ${plugin.fileName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.mono(
+                                    colors.textMuted,
+                                    size: 10.5,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        SettingsStatusBadge(label: 'P${plugin.priority}'),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$domainsText  ·  ${plugin.fileName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        colors.textMuted,
-                        size: 10.5,
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
-              const SizedBox(width: 6),
-              SettingsIconButton(
-                icon: Icons.play_arrow_rounded,
-                tooltip: 'Preview in Live Sandbox',
-                compact: true,
-                onTap: () {
-                  _testerController.text = plugin.samplePreviewUrl;
-                  setState(() {});
-                },
-              ),
-              const SizedBox(width: 2),
+              const SizedBox(width: 8),
               SettingsIconButton(
                 icon: Icons.edit_outlined,
                 tooltip: 'Edit YAML plugin',
                 compact: true,
                 onTap: () => _openEditYamlEditor(plugin),
               ),
-              const SizedBox(width: 2),
-              SettingsIconButton(
-                icon: copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                tooltip: copied ? 'Copied YAML' : 'Copy YAML source',
-                compact: true,
-                onTap: () => unawaited(_copyPluginYaml(plugin)),
-              ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
               SettingsToggleSwitch(
                 value: plugin.enabled,
                 onChanged: (v) =>
@@ -1518,6 +1524,7 @@ final class _ColorSwatchDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.colors;
     final isGradient = argbs.length >= 2;
     return Container(
       width: size,
@@ -1535,7 +1542,7 @@ final class _ColorSwatchDot extends StatelessWidget {
             : null,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.25),
+          color: colors.borderStrong.withValues(alpha: 0.45),
           width: 0.75,
         ),
       ),

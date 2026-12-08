@@ -878,6 +878,43 @@ final class WebChipYamlStarterPreset {
 /// Built-in named color palettes and one-click starter YAML presets.
 abstract final class WebChipYamlPresets {
   static const List<WebChipNamedPalette> namedPalettes = <WebChipNamedPalette>[
+    // Polyglot native aerospace accents
+    WebChipNamedPalette(
+      id: 'supernova',
+      label: 'Supernova',
+      pureArgb: 0xFFF06428,
+      gradientArgbs: <int>[0xFFF06428, 0xFFD94E18],
+      angleDeg: 135,
+    ),
+    WebChipNamedPalette(
+      id: 'kapton',
+      label: 'Kapton Gold',
+      pureArgb: 0xFFD9A45B,
+      gradientArgbs: <int>[0xFFD9A45B, 0xFFB57E28],
+      angleDeg: 135,
+    ),
+    WebChipNamedPalette(
+      id: 'orbit',
+      label: 'NASA Orbit',
+      pureArgb: 0xFF4B8BF5,
+      gradientArgbs: <int>[0xFF4B8BF5, 0xFF1B56C4],
+      angleDeg: 135,
+    ),
+    WebChipNamedPalette(
+      id: 'ion',
+      label: 'Ion Cyan',
+      pureArgb: 0xFF38BDF8,
+      gradientArgbs: <int>[0xFF38BDF8, 0xFF0277BD],
+      angleDeg: 135,
+    ),
+    WebChipNamedPalette(
+      id: 'nebula',
+      label: 'Nebula Violet',
+      pureArgb: 0xFF9B7BFF,
+      gradientArgbs: <int>[0xFF9B7BFF, 0xFF6B46E5],
+      angleDeg: 135,
+    ),
+    // Expressive multi-stop gradients & solids
     WebChipNamedPalette(
       id: 'sunset',
       label: 'Sunset',

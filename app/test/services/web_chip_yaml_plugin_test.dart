@@ -638,15 +638,15 @@ buttons:
           await tester.pumpAndSettle();
         }
 
-        // 1. Click starter preset "+ GitHub Sunset"
-        final sunsetChip = find.text('+ GitHub Sunset');
+        // 1. Click starter preset "GitHub Sunset"
+        final sunsetChip = find.text('GitHub Sunset');
         expect(sunsetChip, findsOneWidget);
         await tester.ensureVisible(sunsetChip);
         await tester.tap(sunsetChip);
         await pumpUntil(() => manager.plugins.isNotEmpty);
 
         expect(find.text('GitHub Sunset Gradient'), findsOneWidget);
-        expect(find.text('LOADED'), findsOneWidget);
+        expect(find.text('1 BUTTON'), findsOneWidget);
         expect(
           find.text('PLUGIN: YAML:GITHUB-SUNSET-GRADIENT'),
           findsOneWidget,
@@ -659,7 +659,7 @@ buttons:
           of: find.ancestor(
             of: find.text('GitHub Sunset Gradient'),
             matching: find.byType(Row),
-          ).first,
+          ).last,
           matching: find.byType(SettingsToggleSwitch),
         );
         await tester.ensureVisible(pluginRowToggle);
@@ -668,7 +668,10 @@ buttons:
           () => manager.byId('github-sunset-gradient')?.enabled == false,
         );
 
-        expect(find.text('UNLOADED'), findsOneWidget);
+        expect(
+          tester.widget<SettingsToggleSwitch>(pluginRowToggle).value,
+          isFalse,
+        );
         expect(find.text('PLUGIN: GITHUB'), findsOneWidget);
 
         // 3. Create a brand new custom YAML plugin via the built-in editor
