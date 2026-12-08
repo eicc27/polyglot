@@ -12,10 +12,12 @@ import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/shell_assistant_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
+import 'package:polyglot/ui/features/transcript/ansi_text.dart';
 
 /// Fake [ProcessRunner] simulating both one-shot `git` invocations and the
 /// persistent NUL-delimited headless `zsh` highlight bridge.
@@ -26,6 +28,7 @@ final class _FakeShellProcessRunner implements ProcessRunner {
     this.bridgeHasHighlighter = true,
     this.bridgeAliases = const <String, String>{},
     this.bridgeFunctions = const <String>{},
+    this.bridgeStartupDelay = Duration.zero,
     this.highlightResponder,
   });
 
@@ -34,6 +37,7 @@ final class _FakeShellProcessRunner implements ProcessRunner {
   final bool bridgeHasHighlighter;
   final Map<String, String> bridgeAliases;
   final Set<String> bridgeFunctions;
+  final Duration bridgeStartupDelay;
   final List<String> Function(String buffer, String? cwd)? highlightResponder;
 
   int startCalls = 0;
@@ -88,6 +92,7 @@ final class _FakeShellProcessRunner implements ProcessRunner {
       hasHighlighter: bridgeHasHighlighter,
       aliases: bridgeAliases,
       functions: bridgeFunctions,
+      startupDelay: bridgeStartupDelay,
       highlightResponder: highlightResponder,
       onCwd: (cwd) => lastCwdSent = cwd,
       onKill: () => bridgeKilled = true,
@@ -101,18 +106,23 @@ final class _FakeZshBridgeProcess implements ManagedProcess {
     required this.hasHighlighter,
     required this.aliases,
     required this.functions,
+    this.startupDelay = Duration.zero,
     required this.highlightResponder,
     required this.onCwd,
     required this.onKill,
   }) {
     _stdinController.stream.listen(_onStdinBytes);
-    // Emit startup handshake asynchronously on the next microtask.
-    scheduleMicrotask(_emitStartup);
+    if (startupDelay > Duration.zero) {
+      Timer(startupDelay, _emitStartup);
+    } else {
+      scheduleMicrotask(_emitStartup);
+    }
   }
 
   final bool hasHighlighter;
   final Map<String, String> aliases;
   final Set<String> functions;
+  final Duration startupDelay;
   final List<String> Function(String buffer, String? cwd)? highlightResponder;
   final ValueChanged<String> onCwd;
   final VoidCallback onKill;
@@ -564,6 +574,134 @@ void main() {
         }
       },
       skip: Platform.isWindows,
+    );
+
+    test(
+      'SessionController.runLocalShellCommand awaits cold zsh bridge startup before evaluating aliases like kl',
+      () async {
+        final bridgeRunner = _FakeShellProcessRunner(
+          bridgeHasHighlighter: false,
+          bridgeAliases: const {'kl': 'kubectl logs'},
+          bridgeStartupDelay: const Duration(milliseconds: 60),
+        );
+        final execRunner = _FakeShellProcessRunner(bridgeHasHighlighter: false);
+        final assistant = ShellAssistantService(
+          processRunner: bridgeRunner,
+          enableZshBridge: true,
+          isWindowsOverride: false,
+          zshExecutableOverride: '/bin/zsh',
+          environmentOverride: const {'PATH': ''},
+        );
+        final bus = AgentStateEventBus();
+        final controller = SessionController(
+          id: 'shell-cold-alias-test',
+          profile: AgentPresets.agy(),
+          workspacePath: Directory.current.path,
+          eventBus: bus,
+          connectAgent: ({
+            required profile,
+            required workingDirectory,
+            executableOverride,
+            onPermissionRequest,
+          }) => throw UnimplementedError(),
+          processRunner: execRunner,
+          shellAssistant: assistant,
+        );
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          await bus.dispose();
+          assistant.dispose();
+        });
+
+        // Do NOT call assistant.ensureReady() beforehand: runLocalShellCommand
+        // must wait for cold startup so `kl` is discovered and wrapped with rc.
+        await controller.runLocalShellCommand('kl', sharedWithAgent: true);
+
+        expect(execRunner.startedCommands, hasLength(1));
+        final envShell = Platform.environment['SHELL'] ?? '';
+        if (p.basename(envShell).toLowerCase() == 'zsh') {
+          expect(
+            execRunner.startedCommands.first.$2.last,
+            ShellAssistantService.buildZshRcCommand('kl'),
+          );
+        }
+      },
+      skip: Platform.isWindows,
+    );
+  });
+
+  group('AnsiText rendering & LocalShellEntry ANSI stripping', () {
+    testWidgets(
+      'renders 16-color, 256-color, and 24-bit truecolor SGR while stripping non-SGR CSI/OSC sequences',
+      (tester) async {
+        const raw =
+            '\x1B[?1049h\x1B]11;?\x07\x1B[2;1H'
+            '\x1B[32mPASS\x1B[0m '
+            '\x1B[38;5;81m<Enter>\x1B[m '
+            '\x1B[38;2;255;128;0morange\x1B[0m';
+
+        late PolyglotColors darkColors;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  darkColors = context.colors;
+                  return const AnsiText(data: raw, selectable: false);
+                },
+              ),
+            ),
+          ),
+        );
+
+        final rich = tester.widget<Text>(find.byType(Text));
+        final rootSpan = rich.textSpan! as TextSpan;
+        expect(rootSpan.toPlainText(), 'PASS <Enter> orange');
+        final children = rootSpan.children!.cast<TextSpan>();
+        expect(
+          children.any(
+            (s) => s.text == 'PASS' && s.style?.color == darkColors.statusOk,
+          ),
+          isTrue,
+        );
+        expect(
+          children.any(
+            (s) =>
+                s.text == '<Enter>' &&
+                s.style?.color == const Color.fromARGB(255, 95, 215, 255),
+          ),
+          isTrue,
+        );
+        expect(
+          children.any(
+            (s) =>
+                s.text == 'orange' &&
+                s.style?.color == const Color.fromARGB(255, 255, 128, 0),
+          ),
+          isTrue,
+        );
+
+        expect(AnsiText.stripAllAnsi(raw), 'PASS <Enter> orange');
+
+        final shellEntry = LocalShellEntry(
+          id: 'sh-ansi-1',
+          timestamp: DateTime(2026, 12, 8),
+          command: 'vim',
+          workingDirectory: '/tmp',
+          stdout: raw,
+          stderr: '\x1B[31mVim: Warning\x1B[0m',
+          exitCode: 0,
+        );
+        final xml = shellEntry.formatForAgentContext();
+        expect(xml, contains('PASS <Enter> orange'));
+        expect(xml, contains('Vim: Warning'));
+        expect(xml, isNot(contains('\x1B')));
+      },
     );
   });
 

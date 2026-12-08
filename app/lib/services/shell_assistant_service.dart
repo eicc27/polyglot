@@ -563,13 +563,22 @@ final class ShellAssistantService extends ChangeNotifier {
   }
 
   /// Returns `true` if [command] invokes any alias or function discovered from
-  /// the user's `.zshrc`, meaning execution should source `~/.zshrc` first.
+  /// the user's `.zshrc`, or any non-path command word absent from `$PATH` and
+  /// shell builtins (catching newly added or deferred `.zshrc` commands).
   bool needsRcForCommand(String command) {
     if (_isWindows) return false;
-    if (_index.aliases.isEmpty && _index.functions.isEmpty) return false;
-    for (final word in extractCommandPositionWords(command)) {
+    final words = extractCommandPositionWords(command);
+    if (words.isEmpty) return false;
+    for (final word in words) {
       if (_index.aliases.containsKey(word) ||
           _index.functions.contains(word)) {
+        return true;
+      }
+      if (_pathScanned &&
+          !_looksLikePath(word) &&
+          !_index.builtins.contains(word) &&
+          !_posixBuiltins.contains(word) &&
+          !_index.pathExecutables.contains(word)) {
         return true;
       }
     }

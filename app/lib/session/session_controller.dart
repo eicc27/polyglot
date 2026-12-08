@@ -1775,13 +1775,23 @@ final class SessionController extends ChangeNotifier {
       executable = Platform.environment['COMSPEC'] ?? 'cmd.exe';
       args = <String>['/c', command];
     } else {
-      final envShell = Platform.environment['SHELL']?.trim();
+      final envShell =
+          (DesktopShellEnvironment.loadedShellEnv?['SHELL'] ??
+                  Platform.environment['SHELL'])
+              ?.trim();
       executable = (envShell != null && envShell.isNotEmpty)
           ? envShell
           : '/bin/sh';
       final isZsh = p.basename(executable).toLowerCase() == 'zsh';
-      final effectiveCommand =
-          (isZsh && (shellAssistant?.needsRcForCommand(command) ?? false))
+      var useRc = false;
+      if (isZsh && shellAssistant != null) {
+        await shellAssistant!.ensureReady().timeout(
+          const Duration(seconds: 4),
+          onTimeout: () {},
+        );
+        useRc = shellAssistant!.needsRcForCommand(command);
+      }
+      final effectiveCommand = useRc
           ? ShellAssistantService.buildZshRcCommand(command)
           : command;
       args = <String>['-c', effectiveCommand];

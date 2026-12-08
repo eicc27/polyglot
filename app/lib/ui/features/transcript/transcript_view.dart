@@ -34,6 +34,7 @@ import '../composer/composer_overlays.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
+import 'ansi_text.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
@@ -2531,7 +2532,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
 
   Future<void> _copyOutput() async {
     final text = widget.entry.combinedOutput.isNotEmpty
-        ? widget.entry.combinedOutput
+        ? AnsiText.stripAllAnsi(widget.entry.combinedOutput)
         : widget.entry.command;
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -2695,7 +2696,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () => widget.onQuoteOutput!(
-                          '\$ ${e.command}\n$output',
+                          '\$ ${e.command}\n${AnsiText.stripAllAnsi(output)}',
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(4),
@@ -2771,12 +2772,10 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
               child: SelectionArea(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-                  child: Text(
-                    output,
-                    style: PolyglotTypography.mono(
-                      colors.textSecondary,
-                      size: 11.5,
-                    ),
+                  child: AnsiText(
+                    data: output,
+                    fontSize: 11.5,
+                    selectable: false,
                   ),
                 ),
               ),
