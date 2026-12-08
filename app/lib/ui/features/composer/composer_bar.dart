@@ -2359,32 +2359,78 @@ final class _ComposerBarState extends State<ComposerBar> {
                 Row(
                   children: [
                     Expanded(
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: _buildAttachPlusButton(colors),
-                          ),
-                          _buildUnifiedModelControl(colors),
-                          if (hasThoughtLevel) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineEffortControl(colors),
-                          ],
-                          if (hasModes) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineModeControl(colors),
-                          ],
-                          if (_markdownPreviewMode ||
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final showMdPreview =
+                              _markdownPreviewMode ||
                               MarkdownInputActions.containsMarkdownSyntax(
                                 widget.controller.text,
-                              ))
-                            _buildMarkdownPreviewToggle(colors),
-                          _buildFocusModeButton(colors),
-                          _buildHeroWorkspaceChip(colors),
-                        ],
+                              );
+                          final singleLineThreshold = showMdPreview
+                              ? 560.0
+                              : 520.0;
+                          if (constraints.maxWidth >= singleLineThreshold) {
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: _buildAttachPlusButton(colors),
+                                ),
+                                _buildUnifiedModelControl(colors),
+                                if (hasThoughtLevel) ...[
+                                  const SizedBox(width: 4),
+                                  _MicroDot(color: colors.textMuted),
+                                  const SizedBox(width: 4),
+                                  _buildInlineEffortControl(colors),
+                                ],
+                                if (hasModes) ...[
+                                  const SizedBox(width: 4),
+                                  _MicroDot(color: colors.textMuted),
+                                  const SizedBox(width: 4),
+                                  _buildInlineModeControl(colors),
+                                ],
+                                if (showMdPreview) ...[
+                                  const SizedBox(width: 4),
+                                  _buildMarkdownPreviewToggle(colors),
+                                ],
+                                const SizedBox(width: 4),
+                                _buildFocusModeButton(colors),
+                                const SizedBox(width: 4),
+                                Flexible(
+                                  child: _buildHeroWorkspaceChip(
+                                    colors,
+                                    maxTextWidth: 200,
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: _buildAttachPlusButton(colors),
+                              ),
+                              _buildUnifiedModelControl(colors),
+                              if (hasThoughtLevel) ...[
+                                _MicroDot(color: colors.textMuted),
+                                _buildInlineEffortControl(colors),
+                              ],
+                              if (hasModes) ...[
+                                _MicroDot(color: colors.textMuted),
+                                _buildInlineModeControl(colors),
+                              ],
+                              if (showMdPreview)
+                                _buildMarkdownPreviewToggle(colors),
+                              _buildFocusModeButton(colors),
+                              _buildHeroWorkspaceChip(colors),
+                            ],
+                          );
+                        },
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -3106,7 +3152,10 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  Widget _buildHeroWorkspaceChip(PolyglotColors colors) {
+  Widget _buildHeroWorkspaceChip(
+    PolyglotColors colors, {
+    double maxTextWidth = 145,
+  }) {
     final ws = widget.workspacePath;
     final hasFolder = ws != null && ws.isNotEmpty;
     final interactive = widget.onSelectWorkspace != null;
@@ -3134,7 +3183,7 @@ final class _ComposerBarState extends State<ComposerBar> {
           const SizedBox(width: 5.5),
           Flexible(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 145),
+              constraints: BoxConstraints(maxWidth: maxTextWidth),
               child: Text(
                 label,
                 maxLines: 1,
