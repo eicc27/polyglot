@@ -1586,11 +1586,21 @@ void main() {
             ),
           ),
         );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 120)),
-        );
+        await tester.runAsync(() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 3));
+          while (DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            if (find.byType(RawImage).evaluate().isNotEmpty) break;
+          }
+        });
         await tester.pump();
-        await tester.pump();
+        if (find.byType(RawImage).evaluate().isEmpty) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          await tester.pump();
+          await tester.pump();
+        }
 
         expect(find.byType(RawImage), findsOneWidget);
 
@@ -1633,9 +1643,19 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pump();
 
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
-        );
+        await tester.runAsync(() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 3));
+          while (DateTime.now().isBefore(deadline) &&
+              (insertedTexts.length < 2 ||
+                  !dispatchedKeys.any(
+                    (k) =>
+                        k['type'] == 'keyDown' &&
+                        k['key'] == 'Enter' &&
+                        k['text'] == '\r',
+                  ))) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
         expect(insertedTexts, const <String>['octocat@github.com', '你好']);
         expect(
           dispatchedKeys.any(
