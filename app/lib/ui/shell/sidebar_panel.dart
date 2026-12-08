@@ -17,6 +17,7 @@ import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import '../design/provider_icon.dart';
 import '../features/transcript/transcript_search_bar.dart';
+import 'project_worktrees_dialog.dart';
 
 /// Collapsible left Sessions sidebar with calm tonal hierarchy:
 /// - Compact cross-session FTS5 search filter with highlighted snippets
@@ -395,6 +396,17 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                             : null,
                                         onNewSessionInWorkspace:
                                             widget.onNewSessionInFolder,
+                                        onBrowseWorktrees:
+                                            widget.workspaceService != null &&
+                                                widget.onNewSessionInFolder !=
+                                                    null
+                                            ? () => _openWorktreesPicker(
+                                                folder,
+                                                sessionsByProjectId[folder
+                                                        .id] ??
+                                                    const <SessionController>[],
+                                              )
+                                            : null,
                                         onRefreshWorktrees: folder.isGitRepo
                                             ? () => widget.workspaceService!
                                                   .refreshProjectWorktrees(
@@ -492,6 +504,28 @@ final class _SidebarPanelState extends State<SidebarPanel> {
         ),
       ),
     );
+  }
+
+  Future<void> _openWorktreesPicker(
+    ProjectRecord folder,
+    List<SessionController> projectSessions,
+  ) async {
+    final wsService = widget.workspaceService;
+    if (wsService == null) return;
+    final counts = <String, int>{};
+    for (final c in projectSessions) {
+      final path = c.state.workspacePath;
+      if (path.isEmpty) continue;
+      counts[path] = (counts[path] ?? 0) + 1;
+    }
+    final picked = await ProjectWorktreesDialog.show(
+      context,
+      project: folder,
+      workspaceService: wsService,
+      sessionCountsByPath: counts,
+    );
+    if (!mounted || picked == null || picked.isEmpty) return;
+    widget.onNewSessionInFolder?.call(picked);
   }
 
   Widget _buildRow(SessionController controller, {ProjectRecord? project}) {
@@ -797,6 +831,7 @@ final class _ProjectFolderRow extends StatefulWidget {
     required this.onToggleExpand,
     this.onNewSession,
     this.onNewSessionInWorkspace,
+    this.onBrowseWorktrees,
     this.onRefreshWorktrees,
     this.onRename,
     this.onTogglePin,
@@ -811,6 +846,7 @@ final class _ProjectFolderRow extends StatefulWidget {
   final VoidCallback onToggleExpand;
   final VoidCallback? onNewSession;
   final ValueChanged<String>? onNewSessionInWorkspace;
+  final VoidCallback? onBrowseWorktrees;
   final VoidCallback? onRefreshWorktrees;
   final VoidCallback? onRename;
   final VoidCallback? onTogglePin;
@@ -928,6 +964,33 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 ],
               ),
             ),
+        if (widget.onBrowseWorktrees != null && secondaryWorkspaces.length > 5)
+          PopupMenuItem<String>(
+            value: 'all_worktrees',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.search,
+                  size: 13.5,
+                  color: colors.accentPrimary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'All worktrees (${widget.workspaces.length})…',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.accentPrimary,
+                      size: 12,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (hasSessionItems && hasManageItems)
           const PopupMenuDivider(height: 8),
         if (widget.onRefreshWorktrees != null)
@@ -1050,6 +1113,8 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
     switch (action) {
       case 'new_session':
         widget.onNewSession?.call();
+      case 'all_worktrees':
+        widget.onBrowseWorktrees?.call();
       case 'refresh_worktrees':
         widget.onRefreshWorktrees?.call();
       case 'rename':

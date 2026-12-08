@@ -435,4 +435,94 @@ void main() {
       expect(renameCalled, isTrue);
     },
   );
+
+  testWidgets(
+    'Project with >5 worktrees shows All worktrees picker with live search filter',
+    (tester) async {
+      final project = workspaceService.projectFolders.first;
+      final extraDirs = <String>[];
+      await tester.runAsync(() async {
+        for (var i = 1; i <= 6; i++) {
+          final dir = p.join(tempRoot.path, 'alpha-wt-$i');
+          await Directory(dir).create(recursive: true);
+          extraDirs.add(dir);
+          await workspaceService.attachWorkspaceFolder(project.id, dir);
+        }
+      });
+
+      String? selectedWorkspace;
+      final theme = buildPolyglotTheme(
+        brightness: Brightness.light,
+        accentId: 'supernova',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: SidebarPanel(
+                isOpen: true,
+                sessionManager: manager,
+                workspaceService: workspaceService,
+                onNewSession: () {},
+                onNewSessionInFolder: (path) => selectedWorkspace = path,
+                onRenameProjectFolder: (_) {},
+                onTogglePinProjectFolder: (_) {},
+                onRemoveProjectFolder: (_) {},
+                onSelectSession: (_) {},
+                onCloseSession: (_) {},
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Badge shows 7 wt (root + 6 extra).
+      expect(find.text('7 wt'), findsOneWidget);
+
+      final rowFinder = find.ancestor(
+        of: find.text('Alpha Project'),
+        matching: find.byWidgetPredicate(
+          (w) => w is SizedBox && w.height == 30,
+        ),
+      );
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+      await gesture.moveTo(tester.getCenter(rowFinder));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Folder actions'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('All worktrees (7)…'), findsOneWidget);
+      await tester.tap(find.text('All worktrees (7)…'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Alpha Project · Worktrees'), findsOneWidget);
+      expect(find.textContaining('7 worktrees'), findsOneWidget);
+
+      // Filter down to the 6th worktree and select it.
+      final filterField = find.byType(TextField).last;
+      await tester.enterText(filterField, 'wt-6');
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('1 of 7 matching'), findsOneWidget);
+      await tester.tap(find.text('alpha-wt-6'));
+      await tester.pumpAndSettle();
+
+      expect(selectedWorkspace, extraDirs[5]);
+    },
+  );
 }
