@@ -243,7 +243,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   int _shellCompletionSelectedIndex = 0;
   int _shellCompletionEpoch = 0;
   int _shellHighlightEpoch = 0;
-  Timer? _shellHighlightDebounce;
+  bool _shellHighlightInFlight = false;
+  ({String text, String? cwd})? _pendingShellHighlight;
   String? _lastShellHighlightQueryText;
   String? _lastShellHighlightQueryCwd;
   String _lastObservedShellText = '';
@@ -436,7 +437,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   @override
   void dispose() {
-    _shellHighlightDebounce?.cancel();
+    _pendingShellHighlight = null;
     widget.shellAssistant?.removeListener(_onShellAssistantChanged);
     widget.attachmentInbox?.removeListener(_drainAttachmentInbox);
     unawaited(_droppedFilesSub?.cancel());
@@ -540,7 +541,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _exitShellMode() {
-    _shellHighlightDebounce?.cancel();
+    _pendingShellHighlight = null;
+    _shellHighlightInFlight = false;
     _shellHighlightEpoch++;
     _shellMode = null;
     _lastShellHighlightQueryText = null;
@@ -556,7 +558,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   void _syncShellHighlight({bool immediate = false, bool force = false}) {
     final ctrl = widget.controller;
     if (_shellMode == null) {
-      _shellHighlightDebounce?.cancel();
+      _pendingShellHighlight = null;
+      _shellHighlightInFlight = false;
       _shellHighlightEpoch++;
       _lastShellHighlightQueryText = null;
       _lastShellHighlightQueryCwd = null;
@@ -570,7 +573,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final cwd = widget.workspacePath;
 
     // Ensure Markdown styling is disabled while in shell mode without
-    // wiping valid spans for the same text.
+    // wiping projected spans for the current command.
     if (ctrl is MarkdownTextEditingController && !ctrl.isShellModeActive) {
       ctrl.setShellHighlight(active: true);
     }
@@ -578,7 +581,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final assistant = widget.shellAssistant;
     if (assistant == null) return;
     if (text.isEmpty) {
-      _shellHighlightDebounce?.cancel();
+      _pendingShellHighlight = null;
       _shellHighlightEpoch++;
       _lastShellHighlightQueryText = '';
       _lastShellHighlightQueryCwd = cwd;
@@ -597,29 +600,49 @@ final class _ComposerBarState extends State<ComposerBar> {
     _lastShellHighlightQueryText = text;
     _lastShellHighlightQueryCwd = cwd;
 
-    final epoch = ++_shellHighlightEpoch;
-    _shellHighlightDebounce?.cancel();
-
-    Future<void> run() async {
-      final spans = await assistant.highlight(text, cwd: cwd);
-      if (!mounted ||
-          epoch != _shellHighlightEpoch ||
-          _shellMode == null ||
-          widget.controller.text != text) {
-        return;
-      }
-      if (ctrl is MarkdownTextEditingController) {
-        ctrl.setShellHighlight(active: true, text: text, spans: spans);
-      }
+    // Zero-delay in-flight coalescing: dispatch immediately if idle (~1-3ms
+    // local IPC), or coalesce bursts into a single latest-wins follow-up
+    // without artificial debounce frames.
+    if (_shellHighlightInFlight && !force) {
+      _pendingShellHighlight = (text: text, cwd: cwd);
+      return;
     }
 
-    if (immediate) {
-      unawaited(run());
-    } else {
-      _shellHighlightDebounce = Timer(
-        const Duration(milliseconds: 24),
-        () => unawaited(run()),
-      );
+    unawaited(_dispatchShellHighlight(text: text, cwd: cwd));
+  }
+
+  Future<void> _dispatchShellHighlight({
+    required String text,
+    required String? cwd,
+  }) async {
+    final assistant = widget.shellAssistant;
+    if (assistant == null || !mounted || _shellMode == null) return;
+
+    final epoch = ++_shellHighlightEpoch;
+    _shellHighlightInFlight = true;
+    _pendingShellHighlight = null;
+
+    try {
+      final spans = await assistant.highlight(text, cwd: cwd);
+      if (!mounted || _shellMode == null || epoch != _shellHighlightEpoch) {
+        return;
+      }
+      final ctrl = widget.controller;
+      if (ctrl is MarkdownTextEditingController) {
+        // Apply even if the user already typed another character: controller's
+        // prefix/suffix projection carries these fresh spans smoothly onto the
+        // newest text while the coalesced follow-up query completes.
+        ctrl.setShellHighlight(active: true, text: text, spans: spans);
+      }
+    } finally {
+      if (epoch == _shellHighlightEpoch) {
+        _shellHighlightInFlight = false;
+        final next = _pendingShellHighlight;
+        _pendingShellHighlight = null;
+        if (next != null && mounted && _shellMode != null) {
+          unawaited(_dispatchShellHighlight(text: next.text, cwd: next.cwd));
+        }
+      }
     }
   }
 

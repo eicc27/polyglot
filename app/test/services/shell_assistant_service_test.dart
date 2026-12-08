@@ -362,6 +362,70 @@ void main() {
         expect(children.last.style?.fontWeight, FontWeight.w600);
       },
     );
+
+    test(
+      'projectShellSpans preserves prefix, stretches inside quotes/tokens, shifts suffix, and avoids white flicker across edits',
+      () {
+        // 1. Typing space + args after `git` keeps `git` green without flashing.
+        final afterSpace = MarkdownTextEditingController.projectShellSpans(
+          oldText: 'git',
+          newText: 'git ',
+          oldSpans: const [ShellHighlightSpan(start: 0, end: 3, fg: 'green')],
+        );
+        expect(afterSpace, const [
+          ShellHighlightSpan(start: 0, end: 3, fg: 'green'),
+        ]);
+
+        final afterArgs = MarkdownTextEditingController.projectShellSpans(
+          oldText: 'git status',
+          newText: 'git status --short',
+          oldSpans: const [ShellHighlightSpan(start: 0, end: 3, fg: 'green')],
+        );
+        expect(afterArgs, const [
+          ShellHighlightSpan(start: 0, end: 3, fg: 'green'),
+        ]);
+
+        // 2. Typing non-whitespace extends touching token smoothly until zsh replies.
+        final typingToken = MarkdownTextEditingController.projectShellSpans(
+          oldText: 'gi',
+          newText: 'git',
+          oldSpans: const [
+            ShellHighlightSpan(start: 0, end: 2, fg: 'red', bold: true),
+          ],
+        );
+        expect(typingToken, const [
+          ShellHighlightSpan(start: 0, end: 3, fg: 'red', bold: true),
+        ]);
+
+        // 3. Editing inside a quoted string stretches the string span cleanly.
+        final insideQuote = MarkdownTextEditingController.projectShellSpans(
+          oldText: "echo 'hi'",
+          newText: "echo 'hi there'",
+          oldSpans: const [
+            ShellHighlightSpan(start: 0, end: 4, fg: 'green'),
+            ShellHighlightSpan(start: 5, end: 9, fg: 'yellow'),
+          ],
+        );
+        expect(insideQuote, const [
+          ShellHighlightSpan(start: 0, end: 4, fg: 'green'),
+          ShellHighlightSpan(start: 5, end: 15, fg: 'yellow'),
+        ]);
+
+        // 4. Inserting a flag before a highlighted path shifts the suffix span.
+        final insertMiddle = MarkdownTextEditingController.projectShellSpans(
+          oldText: 'ls README.md',
+          newText: 'ls -la README.md',
+          oldSpans: const [
+            ShellHighlightSpan(start: 0, end: 2, fg: 'green'),
+            ShellHighlightSpan(start: 3, end: 12, underline: true),
+          ],
+        );
+        expect(insertMiddle, const [
+          ShellHighlightSpan(start: 0, end: 2, fg: 'green'),
+          ShellHighlightSpan(start: 7, end: 16, underline: true),
+        ]);
+      },
+    );
   });
 
   group('ShellAssistantService command analysis & bridge protocol', () {

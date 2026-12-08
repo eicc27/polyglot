@@ -219,7 +219,19 @@ final class MarkdownTextEditingController extends TextEditingController {
     String raw,
     TextStyle baseStyle,
   ) {
-    if (_shellHighlightSpans.isEmpty || _shellHighlightText != raw) {
+    final prevText = _shellHighlightText;
+    if (_shellHighlightSpans.isEmpty || prevText == null || prevText.isEmpty) {
+      return <InlineSpan>[TextSpan(text: raw, style: baseStyle)];
+    }
+
+    final effectiveSpans = prevText == raw
+        ? _shellHighlightSpans
+        : projectShellSpans(
+            oldText: prevText,
+            newText: raw,
+            oldSpans: _shellHighlightSpans,
+          );
+    if (effectiveSpans.isEmpty) {
       return <InlineSpan>[TextSpan(text: raw, style: baseStyle)];
     }
 
@@ -228,7 +240,7 @@ final class MarkdownTextEditingController extends TextEditingController {
     final out = <InlineSpan>[];
     var cursor = 0;
 
-    for (final span in _shellHighlightSpans) {
+    for (final span in effectiveSpans) {
       final start = span.start.clamp(cursor, raw.length);
       final end = span.end.clamp(start, raw.length);
       if (start > cursor) {
@@ -250,6 +262,105 @@ final class MarkdownTextEditingController extends TextEditingController {
     }
     return out;
   }
+
+  /// Projects previously computed [oldSpans] for [oldText] onto [newText] using
+  /// minimal prefix/suffix diffing so unchanged tokens stay stably highlighted
+  /// across keystrokes while the authoritative async zsh plugin response is in
+  /// flight (eliminating green -> plain -> green flicker).
+  static List<ShellHighlightSpan> projectShellSpans({
+    required String oldText,
+    required String newText,
+    required List<ShellHighlightSpan> oldSpans,
+  }) {
+    if (oldSpans.isEmpty || newText.isEmpty) {
+      return const <ShellHighlightSpan>[];
+    }
+    if (oldText == newText) return oldSpans;
+
+    final minLen = math.min(oldText.length, newText.length);
+    var prefixLen = 0;
+    while (prefixLen < minLen &&
+        oldText.codeUnitAt(prefixLen) == newText.codeUnitAt(prefixLen)) {
+      prefixLen++;
+    }
+
+    final maxSuffix = minLen - prefixLen;
+    var suffixLen = 0;
+    while (suffixLen < maxSuffix &&
+        oldText.codeUnitAt(oldText.length - 1 - suffixLen) ==
+            newText.codeUnitAt(newText.length - 1 - suffixLen)) {
+      suffixLen++;
+    }
+
+    final oldEditStart = prefixLen;
+    final oldEditEnd = oldText.length - suffixLen;
+    final newEditEnd = newText.length - suffixLen;
+    final delta = newText.length - oldText.length;
+    final inserted = newEditEnd > oldEditStart
+        ? newText.substring(oldEditStart, newEditEnd)
+        : '';
+    final insertedHasWhitespace =
+        inserted.isNotEmpty && _whitespacePattern.hasMatch(inserted);
+
+    final projected = <ShellHighlightSpan>[];
+    var cursor = 0;
+
+    for (final span in oldSpans) {
+      int nextStart;
+      int nextEnd;
+
+      if (span.end < oldEditStart) {
+        // Strictly inside unchanged prefix.
+        nextStart = span.start;
+        nextEnd = span.end;
+      } else if (span.end == oldEditStart) {
+        // Touches edit point on the left: extend smoothly across non-whitespace
+        // typing (e.g. continuing a command/string), stay put on whitespace.
+        nextStart = span.start;
+        nextEnd = (!insertedHasWhitespace && newEditEnd > oldEditStart)
+            ? newEditEnd
+            : span.end;
+      } else if (span.start >= oldEditEnd) {
+        // Strictly inside unchanged suffix: shift by net edit delta.
+        nextStart = span.start + delta;
+        nextEnd = span.end + delta;
+      } else if (span.start < oldEditStart && span.end > oldEditEnd) {
+        // Edit happened strictly inside this span (e.g. editing inside quotes).
+        nextStart = span.start;
+        nextEnd = span.end + delta;
+      } else if (span.start < oldEditStart) {
+        // Left part survives before the edited region.
+        nextStart = span.start;
+        nextEnd = oldEditStart;
+      } else {
+        // Right part survives after the edited region.
+        nextStart = newEditEnd;
+        nextEnd = span.end + delta;
+      }
+
+      nextStart = nextStart.clamp(cursor, newText.length);
+      nextEnd = nextEnd.clamp(nextStart, newText.length);
+      if (nextEnd > nextStart) {
+        projected.add(
+          ShellHighlightSpan(
+            start: nextStart,
+            end: nextEnd,
+            fg: span.fg,
+            bg: span.bg,
+            bold: span.bold,
+            italic: span.italic,
+            underline: span.underline,
+            faint: span.faint,
+          ),
+        );
+        cursor = nextEnd;
+      }
+    }
+
+    return projected;
+  }
+
+  static final RegExp _whitespacePattern = RegExp(r'\s');
 
   static TextStyle _applyShellSpanStyle(
     TextStyle base,
