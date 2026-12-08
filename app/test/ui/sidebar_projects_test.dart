@@ -14,6 +14,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/shell/project_folder_dialog.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 final class _StubProcessRunner implements ProcessRunner {
@@ -152,6 +153,199 @@ void main() {
       await tester.tap(find.byTooltip('Add or create project folder'));
       await tester.pump();
       expect(addTapped, isTrue);
+    },
+  );
+
+  testWidgets(
+    'ProjectFolderDialog.showAdd renders Aerospace tonal modal with live status badges and creates folder',
+    (tester) async {
+      final newDirPath = p.join(tempRoot.path, 'fresh_project');
+      final theme = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: 'supernova',
+      );
+      ProjectFolder? created;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    created = await ProjectFolderDialog.showAdd(
+                      context,
+                      workspaceService: workspaceService,
+                    );
+                  },
+                  child: const Text('Open Add'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Add'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Project Folder'), findsOneWidget);
+      expect(find.text('Browse…'), findsOneWidget);
+      expect(find.text('Create folder on disk if missing'), findsOneWidget);
+      expect(find.text('Pin to top of Projects'), findsOneWidget);
+
+      // Type a new non-existent absolute path -> shows WILL CREATE & Create & Add.
+      final fields = find.byType(TextField);
+      await tester.enterText(fields.at(0), newDirPath);
+      await tester.pump();
+      expect(find.text('WILL CREATE'), findsOneWidget);
+      expect(find.text('Create & Add'), findsOneWidget);
+
+      // Provide a custom display name and submit (inside runAsync for real disk I/O).
+      await tester.enterText(fields.at(1), 'Fresh Studio');
+      await tester.pump();
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Create & Add'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(created, isNotNull);
+      expect(created!.displayName, 'Fresh Studio');
+      expect(Directory(newDirPath).existsSync(), isTrue);
+      expect(workspaceService.findProjectByPath(newDirPath), isNotNull);
+    },
+  );
+
+  testWidgets(
+    'ProjectFolderDialog.showRename updates project display name',
+    (tester) async {
+      final existing = workspaceService.projectFolders.first;
+      final theme = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: 'supernova',
+      );
+      ProjectFolder? updated;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    updated = await ProjectFolderDialog.showRename(
+                      context,
+                      workspaceService: workspaceService,
+                      folder: existing,
+                    );
+                  },
+                  child: const Text('Open Rename'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Rename'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rename Project Folder'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Alpha Renamed');
+      await tester.pump();
+
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Save name'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(updated, isNotNull);
+      expect(updated!.displayName, 'Alpha Renamed');
+      expect(
+        workspaceService.findProjectById(existing.id)?.displayName,
+        'Alpha Renamed',
+      );
+    },
+  );
+
+  testWidgets(
+    'SidebarPanel groups linked Git worktree sessions under owning Project with branch badge',
+    (tester) async {
+      late String wtDir;
+      await tester.runAsync(() async {
+        final mainGitDir = p.join(projDir, '.git');
+        final wtMetaDir = p.join(mainGitDir, 'worktrees', 'feat-ui');
+        wtDir = p.join(tempRoot.path, 'alpha-feat-ui');
+        await Directory(wtMetaDir).create(recursive: true);
+        await Directory(wtDir).create(recursive: true);
+        await File(p.join(mainGitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+        await File(p.join(wtMetaDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/feat/wt-ui\n',
+        );
+        await File(p.join(wtMetaDir, 'commondir')).writeAsString('../..\n');
+        await File(p.join(wtDir, '.git')).writeAsString(
+          'gitdir: $wtMetaDir\n',
+        );
+      });
+
+      manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: wtDir,
+        initialTitle: 'Parallel Worktree Task',
+      );
+
+      final theme = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: 'supernova',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: SidebarPanel(
+                isOpen: true,
+                sessionManager: manager,
+                workspaceService: workspaceService,
+                onNewSession: () {},
+                onSelectSession: (_) {},
+                onCloseSession: (_) {},
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Worktree session groups under Alpha Project and shows its branch badge.
+      expect(find.text('Alpha Project'), findsOneWidget);
+      expect(find.text('Parallel Worktree Task'), findsOneWidget);
+      expect(find.text('feat/wt-ui'), findsOneWidget);
+
+      // Collapsing Alpha Project collapses BOTH main & worktree sessions together.
+      await tester.tap(find.text('Alpha Project'));
+      await tester.pumpAndSettle();
+      expect(find.text('Alpha Investigation'), findsNothing);
+      expect(find.text('Parallel Worktree Task'), findsNothing);
     },
   );
 }
