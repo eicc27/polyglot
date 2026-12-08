@@ -1725,7 +1725,7 @@ final class ShellCompletionPopover extends StatefulWidget {
 }
 
 final class _ShellCompletionPopoverState extends State<ShellCompletionPopover> {
-  static const double _rowHeight = 32;
+  static const double _rowHeight = 34;
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -1757,19 +1757,118 @@ final class _ShellCompletionPopoverState extends State<ShellCompletionPopover> {
     _scrollIndexIntoView(_scrollController, clamped, _rowHeight);
   }
 
-  (String badge, Color color) _kindMeta(
+  Widget _leadingIcon(
+    ShellCompletionItem item,
+    PolyglotColors colors, {
+    required bool active,
+  }) {
+    return switch (item.kind) {
+      ShellCompletionKind.directory => const PolyglotFolderIcon(size: 14),
+      ShellCompletionKind.file => PolyglotFileIcon(
+        filePath: item.label,
+        size: 14,
+      ),
+      ShellCompletionKind.alias => Icon(
+        Icons.bolt_rounded,
+        size: 14,
+        color: colors.accentPrimary,
+      ),
+      ShellCompletionKind.function => Icon(
+        Icons.functions_rounded,
+        size: 14,
+        color: colors.accentSecondary,
+      ),
+      ShellCompletionKind.branch => Icon(
+        Icons.fork_right_rounded,
+        size: 14,
+        color: colors.accentPrimary,
+      ),
+      ShellCompletionKind.script => Icon(
+        Icons.play_arrow_rounded,
+        size: 15,
+        color: colors.statusOk,
+      ),
+      ShellCompletionKind.command => Icon(
+        Icons.terminal_rounded,
+        size: 13.5,
+        color: active ? colors.accentPrimary : colors.textMuted,
+      ),
+    };
+  }
+
+  (String label, Color fg, Color bg) _trailingPillMeta(
     ShellCompletionKind kind,
     PolyglotColors colors,
   ) {
     return switch (kind) {
-      ShellCompletionKind.alias => ('alias', colors.accentPrimary),
-      ShellCompletionKind.function => ('fn', colors.accentSecondary),
-      ShellCompletionKind.command => ('cmd', colors.statusOk),
-      ShellCompletionKind.directory => ('dir', colors.accentSecondary),
-      ShellCompletionKind.file => ('file', colors.textSecondary),
-      ShellCompletionKind.branch => ('branch', colors.accentPrimary),
-      ShellCompletionKind.script => ('script', colors.statusOk),
+      ShellCompletionKind.alias => (
+        'alias',
+        colors.accentPrimary,
+        colors.accentPrimary.withValues(alpha: 0.12),
+      ),
+      ShellCompletionKind.function => (
+        'fn',
+        colors.accentSecondary,
+        colors.accentSecondary.withValues(alpha: 0.12),
+      ),
+      ShellCompletionKind.command => ('cmd', colors.textMuted, colors.bgSubtle),
+      ShellCompletionKind.directory => (
+        'dir',
+        colors.textSecondary,
+        colors.bgSubtle,
+      ),
+      ShellCompletionKind.file => ('file', colors.textMuted, colors.bgSubtle),
+      ShellCompletionKind.branch => (
+        'branch',
+        colors.accentPrimary,
+        colors.accentPrimary.withValues(alpha: 0.12),
+      ),
+      ShellCompletionKind.script => (
+        'script',
+        colors.statusOk,
+        colors.statusOk.withValues(alpha: 0.12),
+      ),
     };
+  }
+
+  Widget _buildHighlightedLabel(
+    String label,
+    PolyglotColors colors, {
+    required bool active,
+  }) {
+    final baseStyle = PolyglotTypography.mono(
+      colors.textPrimary,
+      size: 12,
+      weight: active ? FontWeight.w600 : FontWeight.w500,
+    );
+    final prefix = widget.prefix;
+    if (prefix.isNotEmpty &&
+        label.length >= prefix.length &&
+        label.substring(0, prefix.length).toLowerCase() ==
+            prefix.toLowerCase()) {
+      return Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: label.substring(0, prefix.length),
+              style: baseStyle.copyWith(
+                color: colors.accentPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            TextSpan(text: label.substring(prefix.length), style: baseStyle),
+          ],
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+    }
+    return Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: baseStyle,
+    );
   }
 
   @override
@@ -1828,6 +1927,12 @@ final class _ShellCompletionPopoverState extends State<ShellCompletionPopover> {
               ],
             ),
           ),
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: colors.borderSubtle.withValues(alpha: 0.4),
+          ),
+          const SizedBox(height: 4),
           Flexible(
             child: ListView.builder(
               controller: _scrollController,
@@ -1838,77 +1943,80 @@ final class _ShellCompletionPopoverState extends State<ShellCompletionPopover> {
               itemBuilder: (context, index) {
                 final item = widget.items[index];
                 final active = index == widget.selectedIndex;
-                final (badge, badgeColor) = _kindMeta(item.kind, colors);
-                return _TonalPopoverRow(
-                  selected: active,
-                  onTap: () => widget.onSelect(item),
-                  child: Row(
-                    children: [
-                      if (item.kind == ShellCompletionKind.directory)
-                        const PolyglotFolderIcon(size: 14)
-                      else if (item.kind == ShellCompletionKind.file)
-                        PolyglotFileIcon(filePath: item.label, size: 14)
-                      else
+                final (pillLabel, pillFg, pillBg) = _trailingPillMeta(
+                  item.kind,
+                  colors,
+                );
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 1),
+                  child: _TonalPopoverRow(
+                    selected: active,
+                    onTap: () => widget.onSelect(item),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: Center(
+                            child: _leadingIcon(item, colors, active: active),
+                          ),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                flex: 2,
+                                child: _buildHighlightedLabel(
+                                  item.label,
+                                  colors,
+                                  active: active,
+                                ),
+                              ),
+                              if (item.detail != null &&
+                                  item.detail!.isNotEmpty &&
+                                  item.detail != pillLabel) ...[
+                                const SizedBox(width: 8),
+                                Flexible(
+                                  flex: 2,
+                                  child: Text(
+                                    item.detail!,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.mono(
+                                      colors.textMuted,
+                                      size: 10.5,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
                         Container(
-                          width: 44,
-                          alignment: Alignment.center,
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 4,
-                            vertical: 1.5,
+                            horizontal: 6,
+                            vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: badgeColor.withValues(alpha: 0.14),
+                            color: pillBg,
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
-                            badge,
+                            pillLabel,
                             maxLines: 1,
                             style: PolyglotTypography.mono(
-                              badgeColor,
+                              pillFg,
                               size: 9.5,
-                              weight: FontWeight.w600,
+                              weight: FontWeight.w500,
                             ),
                           ),
                         ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Flexible(
-                              flex: 2,
-                              child: Text(
-                                item.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: PolyglotTypography.mono(
-                                  colors.textPrimary,
-                                  size: 12,
-                                  weight: active
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            if (item.detail != null &&
-                                item.detail!.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Flexible(
-                                flex: 2,
-                                child: Text(
-                                  item.detail!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: PolyglotTypography.mono(
-                                    colors.textMuted,
-                                    size: 10.5,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 );
               },

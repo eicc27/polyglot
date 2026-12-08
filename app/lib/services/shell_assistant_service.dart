@@ -631,6 +631,15 @@ final class ShellAssistantService extends ChangeNotifier {
       _pathScanFuture ??= _scanPathExecutables();
       await _pathScanFuture;
     }
+    if (_enableZshBridge &&
+        !_isWindows &&
+        !_bridgeInitialized &&
+        _bridgeInitFuture != null) {
+      await _bridgeInitFuture!.timeout(
+        const Duration(milliseconds: 350),
+        onTimeout: () {},
+      );
+    }
 
     final ctx = _analyzeCursorContext(input, safeCursor);
     final rawPrefix = ctx.rawPrefix;
@@ -750,13 +759,24 @@ final class ShellAssistantService extends ChangeNotifier {
       if (items.length >= limit) return items;
     }
 
-    // 3. Builtins + PATH executables merged alphabetically.
+    // 3. Builtins + PATH executables sorted cleanly (case-insensitive, and when
+    // prefix is empty, standard lowercase CLI tools rank ahead of macOS
+    // CamelCase/numeric system daemons like `2to3-3.12` or `AssetCache*`).
     final cmdPool = <String>{
       ..._index.builtins,
       ..._index.pathExecutables,
       ...(_isWindows ? _windowsCmdBuiltins : _posixBuiltins),
     };
-    final matchedCmds = cmdPool.where(matches).toList()..sort();
+    final matchedCmds = cmdPool.where(matches).toList()
+      ..sort((a, b) {
+        if (prefix.isEmpty) {
+          final aStd = _isStandardLowercaseCmd(a);
+          final bStd = _isStandardLowercaseCmd(b);
+          if (aStd != bStd) return aStd ? -1 : 1;
+        }
+        final cmp = a.toLowerCase().compareTo(b.toLowerCase());
+        return cmp != 0 ? cmp : a.compareTo(b);
+      });
     for (final name in matchedCmds) {
       if (!seen.add(name)) continue;
       items.add(
@@ -1352,6 +1372,13 @@ while IFS= read -r -d '' _p_msg; do
   esac
 done
 ''';
+
+  static bool _isStandardLowercaseCmd(String name) {
+    if (name.isEmpty) return false;
+    final first = name.codeUnitAt(0);
+    if (first < 0x61 || first > 0x7A) return false; // must start with 'a'..'z'
+    return name == name.toLowerCase();
+  }
 
   static bool _looksLikePath(String token) {
     return token.contains('/') ||

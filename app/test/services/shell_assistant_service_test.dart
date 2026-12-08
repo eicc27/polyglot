@@ -524,6 +524,27 @@ void main() {
       expect(res.items.first.kind, ShellCompletionKind.alias);
       expect(res.items.first.detail, 'git status');
       expect(res.commonPrefix, 'g');
+
+      // Empty prefix ranks standard lowercase commands ahead of macOS CamelCase/numeric utilities.
+      final serviceMixed = ShellAssistantService(
+        enableZshBridge: false,
+        isWindowsOverride: false,
+        environmentOverride: const {'PATH': ''},
+        initialIndex: const ShellCommandIndex(
+          pathExecutables: {
+            '2to3-3.12',
+            'AssetCacheLocatorUtil',
+            'BTLEServer',
+            'git',
+            'awk',
+          },
+        ),
+      );
+      addTearDown(serviceMixed.dispose);
+      final emptyRes = await serviceMixed.complete('', cursorOffset: 0);
+      final labels = emptyRes.items.map((e) => e.label).toList();
+      expect(labels.indexOf('awk'), lessThan(labels.indexOf('AssetCacheLocatorUtil')));
+      expect(labels.indexOf('git'), lessThan(labels.indexOf('2to3-3.12')));
     });
 
     test('completes workspace directories, files, space escaping, git branches, git status files, and npm scripts', () async {
@@ -717,6 +738,14 @@ void main() {
         expect(find.byType(ShellCompletionPopover), findsOneWidget);
         expect(find.text('git-st'), findsOneWidget);
         expect(find.text('git-sw'), findsOneWidget);
+
+        // Verify trailing kind pill stays compact (never vertically stretched to row height).
+        final aliasPillFinder = find.ancestor(
+          of: find.text('alias').first,
+          matching: find.byType(Container),
+        );
+        final pillSize = tester.getSize(aliasPillFinder.first);
+        expect(pillSize.height, lessThanOrEqualTo(22.0));
 
         // ArrowDown + Enter picks `git-sw ` without losing focus.
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
