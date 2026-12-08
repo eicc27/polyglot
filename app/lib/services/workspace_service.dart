@@ -292,7 +292,9 @@ final class WorkspaceService extends ChangeNotifier {
   }
 
   /// Refreshes live Git worktrees for [idOrPath], backfilling `gitCommonDir`
-  /// when newly discovered, and returns the combined workspace list.
+  /// when newly discovered, auto-healing `rootPath` to a surviving checkout
+  /// when the recorded root was removed on disk, and returning the combined
+  /// workspace list.
   Future<List<GitWorktreeEntry>> refreshProjectWorktrees(
     String idOrPath,
   ) async {
@@ -300,28 +302,52 @@ final class WorkspaceService extends ChangeNotifier {
         findProjectById(idOrPath) ?? resolveProjectForWorkspace(idOrPath);
     if (project == null) return const <GitWorktreeEntry>[];
 
-    final discovered = await _worktreeInspector.listWorktrees(project.rootPath);
+    final discovered = await _worktreeInspector.listWorktrees(
+      project.rootPath,
+      fallbackGitCommonDir: project.gitCommonDir,
+    );
     if (_disposed) return const <GitWorktreeEntry>[];
     _worktreeCache[project.id] = discovered;
 
+    final rootExists = Directory(project.rootPath).existsSync();
+    final healedRoot = !rootExists
+        ? GitWorktreeInspector.resolveBestSurvivingRoot(discovered)
+        : null;
+    final effectiveRoot = healedRoot ?? project.rootPath;
     final detectedCommon = GitWorktreeInspector.resolveGitCommonDirSync(
-      project.rootPath,
+      effectiveRoot,
     );
-    if (detectedCommon != null &&
+
+    final needsRootHeal =
+        healedRoot != null && !_samePath(healedRoot, project.rootPath);
+    final needsCommonUpdate =
+        detectedCommon != null &&
         (project.gitCommonDir == null ||
-            !_samePath(project.gitCommonDir!, detectedCommon))) {
+            !_samePath(project.gitCommonDir!, detectedCommon));
+
+    if (needsRootHeal || needsCommonUpdate) {
       await _settingsService.update((current) {
         final updated = current.projectFolders
-            .map(
-              (f) => f.id == project.id
-                  ? f.copyWith(gitCommonDir: detectedCommon)
-                  : f,
-            )
+            .map((f) {
+              if (f.id != project.id) return f;
+              return f.copyWith(
+                rootPath: needsRootHeal ? healedRoot : null,
+                gitCommonDir: needsCommonUpdate ? detectedCommon : null,
+              );
+            })
             .toList(growable: false);
         return current.copyWith(
           projectFolders: List<ProjectRecord>.unmodifiable(updated),
         );
       });
+      if (needsRootHeal &&
+          _activeWorkspacePath != null &&
+          _samePath(_activeWorkspacePath!, project.rootPath)) {
+        _activeWorkspacePath = healedRoot;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
     } else {
       _syncWorktreeWatchers();
       if (!_disposed) {
@@ -478,9 +504,21 @@ final class WorkspaceService extends ChangeNotifier {
       });
     } else {
       final nowMs = _clock().millisecondsSinceEpoch;
+      // When registering a linked Git worktree for the first time, anchor the
+      // project's rootPath to its main working tree when available so deleting
+      // the temporary worktree later never orphans the project root.
+      final mainCheckout = detectedCommonDir != null
+          ? GitWorktreeInspector.resolveMainCheckoutPathSync(normalized)
+          : null;
+      final canonicalRoot =
+          mainCheckout != null &&
+              Directory(mainCheckout).existsSync() &&
+              !_samePath(mainCheckout, normalized)
+          ? mainCheckout
+          : normalized;
       resultFolder = ProjectRecord(
         id: 'proj-$nowMs-${++_idCounter}',
-        path: normalized,
+        path: canonicalRoot,
         name: effectiveName,
         gitCommonDir: detectedCommonDir,
         pinned: pinned,
@@ -664,10 +702,13 @@ final class WorkspaceService extends ChangeNotifier {
     return updated;
   }
 
-  /// Updates a registered project's custom [name] or [pinned] state.
+  /// Updates a registered project's custom [name], [pinned] state, and/or
+  /// rebinds its [rootPath] to another directory on disk.
   /// Returns `null` if no matching project is registered.
   Future<ProjectRecord?> updateProjectFolder(
     String idOrPath, {
+    String? rootPath,
+    bool createIfMissing = false,
     String? name,
     bool clearName = false,
     bool? pinned,
@@ -676,21 +717,123 @@ final class WorkspaceService extends ChangeNotifier {
         findProjectById(idOrPath) ?? resolveProjectForWorkspace(idOrPath);
     if (target == null) return null;
 
+    String? nextRootPath;
+    String? nextGitCommonDir;
+    var clearGitCommon = false;
+    var rootChanged = false;
+
+    if (rootPath != null) {
+      final normalized = normalizePath(rootPath);
+      if (normalized.isEmpty) {
+        throw const WorkspaceFolderException(
+          'Project folder path cannot be empty.',
+          statusCode: 400,
+        );
+      }
+      if (!p.isAbsolute(normalized)) {
+        throw WorkspaceFolderException(
+          'Project folder path must be an absolute path: $normalized',
+          statusCode: 400,
+        );
+      }
+
+      if (!_samePath(normalized, target.rootPath)) {
+        final entityType = await FileSystemEntity.type(normalized);
+        if (entityType == FileSystemEntityType.file ||
+            entityType == FileSystemEntityType.link) {
+          throw WorkspaceFolderException(
+            'Path exists and is not a directory: $normalized',
+            statusCode: 400,
+          );
+        }
+        if (entityType == FileSystemEntityType.notFound) {
+          if (!createIfMissing) {
+            throw WorkspaceFolderException(
+              'Folder does not exist on disk: $normalized',
+              statusCode: 400,
+            );
+          }
+          try {
+            await Directory(normalized).create(recursive: true);
+          } on FileSystemException catch (err) {
+            throw WorkspaceFolderException(
+              'Failed to create folder "$normalized": ${err.message}',
+              statusCode: 400,
+            );
+          }
+        }
+
+        final conflict = findProjectByPath(normalized);
+        if (conflict != null && conflict.id != target.id) {
+          throw WorkspaceFolderException(
+            'Another project ("${conflict.displayName}") is already bound to $normalized',
+            statusCode: 409,
+          );
+        }
+
+        final detectedCommon = GitWorktreeInspector.resolveGitCommonDirSync(
+          normalized,
+        );
+        nextRootPath = normalized;
+        if (detectedCommon != null) {
+          nextGitCommonDir = detectedCommon;
+        } else {
+          clearGitCommon = true;
+        }
+        rootChanged = true;
+      }
+    }
+
     final cleanName = name?.trim();
     final updated = target.copyWith(
+      rootPath: nextRootPath,
+      gitCommonDir: nextGitCommonDir,
+      clearGitCommonDir: clearGitCommon,
       name: (cleanName != null && cleanName.isNotEmpty) ? cleanName : null,
-      clearName: clearName || (name != null && (cleanName == null || cleanName.isEmpty)),
+      clearName:
+          clearName || (name != null && (cleanName == null || cleanName.isEmpty)),
       pinned: pinned ?? target.pinned,
     );
+
+    if (rootChanged) {
+      _worktreeCache.remove(target.id);
+    }
 
     await _settingsService.update((current) {
       final list = current.projectFolders
           .map((f) => f.id == target.id ? updated : f)
           .toList(growable: false);
+      final recents = rootChanged
+          ? <String>[
+              updated.rootPath,
+              ...current.recentWorkspaces.where(
+                (r) => !_samePath(r, updated.rootPath),
+              ),
+            ].take(maxRecentCount).toList(growable: false)
+          : current.recentWorkspaces;
       return current.copyWith(
         projectFolders: List<ProjectRecord>.unmodifiable(list),
+        recentWorkspaces: List<String>.unmodifiable(recents),
       );
     });
+
+    if (rootChanged) {
+      if (_activeWorkspacePath != null &&
+          _samePath(_activeWorkspacePath!, target.rootPath)) {
+        _activeWorkspacePath = updated.rootPath;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+      if (updated.isGitRepo) {
+        await refreshProjectWorktrees(updated.id);
+      } else {
+        _syncWorktreeWatchers();
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+    }
     return updated;
   }
 

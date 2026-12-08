@@ -986,5 +986,157 @@ void main() {
         expect(watchedService.workspacesForProject(projectId).length, 1);
       },
     );
+
+    test(
+      'auto-heals project rootPath via fallback gitCommonDir when recorded worktree is deleted, anchors new linked worktrees to main checkout, and supports manual rootPath rebinding',
+      () async {
+        final resolvedTemp = await tempRoot.resolveSymbolicLinks();
+        final gitRepo = p.join(resolvedTemp, 'heal_repo');
+        await Directory(gitRepo).create(recursive: true);
+        final initRes = await Process.run('git', const <String>[
+          'init',
+        ], workingDirectory: gitRepo);
+        if (initRes.exitCode != 0) return;
+
+        await Process.run('git', const <String>[
+          'config',
+          'user.email',
+          'test@polyglot.local',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', const <String>[
+          'config',
+          'user.name',
+          'Polyglot Test',
+        ], workingDirectory: gitRepo);
+        await File(p.join(gitRepo, 'README.md')).writeAsString('# heal\n');
+        await Process.run('git', const <String>[
+          'add',
+          '.',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', const <String>[
+          'commit',
+          '-m',
+          'init',
+        ], workingDirectory: gitRepo);
+
+        final wtPath = p.join(resolvedTemp, 'heal_repo_wt1');
+        final addWt = await Process.run('git', <String>[
+          'worktree',
+          'add',
+          '-b',
+          'feat/temp-wt',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(addWt.exitCode, 0, reason: addWt.stderr.toString());
+
+        // 1. Adding a linked worktree as a new project anchors rootPath to main
+        // checkout while keeping the chosen worktree as active workspace.
+        final addedFromWt = await workspaceService.addProjectFolder(
+          wtPath,
+          selectActive: true,
+        );
+        expect(
+          WorkspaceService.samePath(addedFromWt.folder.rootPath, gitRepo),
+          isTrue,
+        );
+        expect(
+          WorkspaceService.samePath(
+            workspaceService.activeWorkspacePath!,
+            wtPath,
+          ),
+          isTrue,
+        );
+
+        // 2. Simulate a legacy/existing project whose rootPath pointed to the
+        // linked worktree that gets deleted on disk while gitCommonDir survives.
+        final commonDir = GitWorktreeInspector.resolveGitCommonDirSync(gitRepo)!;
+        await settingsService.update((current) {
+          final mutated = current.projectFolders
+              .map(
+                (f) => f.id == addedFromWt.folder.id
+                    ? f.copyWith(rootPath: wtPath, gitCommonDir: commonDir)
+                    : f,
+              )
+              .toList(growable: false);
+          return current.copyWith(
+            projectFolders: List<ProjectRecord>.unmodifiable(mutated),
+          );
+        });
+        await workspaceService.selectWorkspace(wtPath);
+
+        final rmWt = await Process.run('git', <String>[
+          'worktree',
+          'remove',
+          '--force',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(rmWt.exitCode, 0, reason: rmWt.stderr.toString());
+        expect(Directory(wtPath).existsSync(), isFalse);
+
+        final refreshed = await workspaceService.refreshProjectWorktrees(
+          addedFromWt.folder.id,
+        );
+        expect(refreshed.any((e) => e.existsOnDisk), isTrue);
+        final healedProject = workspaceService.findProjectById(
+          addedFromWt.folder.id,
+        )!;
+        expect(
+          WorkspaceService.samePath(healedProject.rootPath, gitRepo),
+          isTrue,
+        );
+        expect(
+          WorkspaceService.samePath(
+            workspaceService.activeWorkspacePath!,
+            gitRepo,
+          ),
+          isTrue,
+        );
+
+        // 3. Bare-repo porcelain fallback picks surviving `main` worktree over
+        // arbitrary feature worktrees without falsely tagging them WorkspaceKind.main.
+        final bareWtFeat = p.join(tempRoot.path, 'bare_wt_feat');
+        final bareWtMain = p.join(tempRoot.path, 'bare_wt_main');
+        await Directory(bareWtFeat).create(recursive: true);
+        await Directory(bareWtMain).create(recursive: true);
+        final parsedBare = GitWorktreeInspector.parsePorcelainWorktreeList('''
+worktree ${p.join(tempRoot.path, 'repo.git')}
+bare
+
+worktree $bareWtFeat
+HEAD 1111111
+branch refs/heads/feat/abc
+
+worktree $bareWtMain
+HEAD 2222222
+branch refs/heads/main
+''');
+        expect(parsedBare.length, 2);
+        expect(parsedBare.every((e) => e.kind == WorkspaceKind.worktree), isTrue);
+        expect(
+          WorkspaceService.samePath(
+            GitWorktreeInspector.resolveBestSurvivingRoot(parsedBare)!,
+            bareWtMain,
+          ),
+          isTrue,
+        );
+
+        // 4. Manual rootPath rebinding via updateProjectFolder preserves id/name
+        // and updates gitCommonDir (clearing it when moving to a non-Git folder).
+        final plainDir = p.join(tempRoot.path, 'plain_rebind_dir');
+        await Directory(plainDir).create(recursive: true);
+        final rebound = await workspaceService.updateProjectFolder(
+          healedProject.id,
+          rootPath: plainDir,
+          name: 'Rebound Project',
+          pinned: true,
+        );
+        expect(rebound, isNotNull);
+        expect(rebound!.id, healedProject.id);
+        expect(rebound.displayName, 'Rebound Project');
+        expect(rebound.pinned, isTrue);
+        expect(WorkspaceService.samePath(rebound.rootPath, plainDir), isTrue);
+        expect(rebound.gitCommonDir, isNull);
+      },
+    );
   });
 }

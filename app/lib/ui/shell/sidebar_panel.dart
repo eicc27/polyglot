@@ -1038,7 +1038,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Rename',
+                    'Edit project…',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
