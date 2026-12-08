@@ -16,6 +16,7 @@ import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/composer_history_service.dart';
 import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_file_indexer.dart';
@@ -117,6 +118,7 @@ final class ComposerBar extends StatefulWidget {
     this.attachmentInbox,
     this.onRunShellCommand,
     this.shellAssistant,
+    this.inputHistory,
   });
 
   final TextEditingController controller;
@@ -141,6 +143,10 @@ final class ComposerBar extends StatefulWidget {
   /// Optional shell intelligence service powering real zsh syntax-highlighting
   /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode.
   final ShellAssistantService? shellAssistant;
+
+  /// Optional shared input history store powering terminal-style `↑` / `↓`
+  /// recall across prompts and inline `!` / `!!` shell commands.
+  final ComposerHistoryService? inputHistory;
   final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
@@ -249,6 +255,23 @@ final class _ComposerBarState extends State<ComposerBar> {
   String? _lastShellHighlightQueryCwd;
   String _lastObservedShellText = '';
   bool _suppressNextShellCompletionClear = false;
+
+  // Terminal-style `↑` / `↓` input history navigation state across the entire
+  // composer (normal prompts + `!` / `!!` commands).
+  ComposerHistoryService? _fallbackInputHistory;
+  int _historyIndex = -1;
+  String _historyDraftText = '';
+  ComposerShellMode? _historyDraftShellMode;
+  ComposerWorkflowMode? _historyDraftWorkflowMode;
+  List<ComposerHistoryEntry> _historySnapshot = const <ComposerHistoryEntry>[];
+  String? _historyLastRecalledText;
+  bool _suppressHistoryResetOnTextChange = false;
+
+  ComposerHistoryService get _effectiveInputHistory =>
+      widget.inputHistory ??
+      (_fallbackInputHistory ??= ComposerHistoryService(
+        loadOsShellHistory: false,
+      ));
 
   // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
   bool _markdownPreviewMode = false;
@@ -438,6 +461,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   @override
   void dispose() {
     _pendingShellHighlight = null;
+    _fallbackInputHistory?.dispose();
+    _fallbackInputHistory = null;
     widget.shellAssistant?.removeListener(_onShellAssistantChanged);
     widget.attachmentInbox?.removeListener(_drainAttachmentInbox);
     unawaited(_droppedFilesSub?.cancel());
@@ -458,6 +483,11 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   void _onTextChange() {
     if (_focusDialogOpen) return;
+    if (!_suppressHistoryResetOnTextChange &&
+        _historyIndex >= 0 &&
+        widget.controller.text != _historyLastRecalledText) {
+      _resetHistoryBrowsing();
+    }
     _updateInlinePopovers();
     if (mounted) setState(() {});
     _syncPopoverOverlay();
@@ -533,6 +563,184 @@ final class _ComposerBarState extends State<ComposerBar> {
     _shellCompletion = null;
     _shellCompletionSelectedIndex = 0;
     _shellCompletionEpoch++;
+  }
+
+  void _resetHistoryBrowsing() {
+    _historyIndex = -1;
+    _historyDraftText = '';
+    _historyDraftShellMode = null;
+    _historyDraftWorkflowMode = null;
+    _historySnapshot = const <ComposerHistoryEntry>[];
+    _historyLastRecalledText = null;
+  }
+
+  void _applyComposerHistoryValue({
+    required String text,
+    required ComposerShellMode? shellMode,
+    required ComposerWorkflowMode? workflowMode,
+    required bool isHistoryRecall,
+  }) {
+    final safeWorkflow =
+        (shellMode == null &&
+            workflowMode != null &&
+            _supportsWorkflowMode(workflowMode))
+        ? workflowMode
+        : null;
+    _suppressHistoryResetOnTextChange = true;
+    try {
+      _clearSlashState();
+      _clearMentionState();
+      _clearShellCompletionState();
+      _unsupportedNotice = null;
+      if (shellMode == null) {
+        _exitShellMode();
+        _activeWorkflowMode = safeWorkflow;
+      } else {
+        _activeWorkflowMode = null;
+        _markdownPreviewMode = false;
+        _shellMode = shellMode;
+      }
+      if (isHistoryRecall) {
+        // Prevent leading `/command` or trailing `@mention` popovers from
+        // opening mid-skim and intercepting subsequent `↑`/`↓` keypresses.
+        _dismissedSlashToken = _leadingSlashToken(text);
+        final lastAt = text.lastIndexOf('@');
+        if (lastAt >= 0) {
+          _dismissedMentionOffset = lastAt;
+          _dismissedMentionToken = _mentionTokenAt(text, lastAt);
+        } else {
+          _dismissedMentionOffset = null;
+          _dismissedMentionToken = null;
+        }
+        _historyLastRecalledText = text;
+      } else {
+        _dismissedSlashToken = null;
+        _dismissedMentionOffset = null;
+        _dismissedMentionToken = null;
+      }
+      widget.controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      if (shellMode != null) {
+        _syncShellHighlight(immediate: true);
+      }
+      setState(() {});
+      _syncPopoverOverlay();
+    } finally {
+      _suppressHistoryResetOnTextChange = false;
+    }
+  }
+
+  bool _handleHistoryArrow({required bool up}) {
+    if (_hasAnyPopover) return false;
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isShiftPressed) {
+      return false;
+    }
+
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    if (sel.isValid && !sel.isCollapsed) return false;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    final beforeCursor = text.substring(0, cursor);
+    final afterCursor = text.substring(cursor);
+    final atRecallBoundary =
+        _historyIndex >= 0 &&
+        text == _historyLastRecalledText &&
+        cursor == text.length;
+
+    if (up) {
+      final onFirstLine = !beforeCursor.contains('\n');
+      if (!onFirstLine && !atRecallBoundary) return false;
+
+      if (_historyIndex == -1) {
+        final shellOnly = _shellMode != null;
+        final snapshot = _effectiveInputHistory.entriesForNavigation(
+          shellOnly: shellOnly,
+          defaultShellKind: _shellMode == ComposerShellMode.localOnly
+              ? ComposerHistoryKind.shellLocalOnly
+              : ComposerHistoryKind.shellAgentAware,
+        );
+        if (snapshot.isEmpty) return false;
+        _historyDraftText = text;
+        _historyDraftShellMode = _shellMode;
+        _historyDraftWorkflowMode = _activeWorkflowMode;
+        _historySnapshot = snapshot;
+        _historyIndex = 0;
+      } else {
+        if (_historyIndex + 1 >= _historySnapshot.length) {
+          return true;
+        }
+        _historyIndex++;
+      }
+
+      final entry = _historySnapshot[_historyIndex];
+      final nextShellMode = switch (entry.kind) {
+        ComposerHistoryKind.shellAgentAware =>
+          widget.onRunShellCommand != null
+              ? ComposerShellMode.agentAware
+              : null,
+        ComposerHistoryKind.shellLocalOnly =>
+          widget.onRunShellCommand != null
+              ? ComposerShellMode.localOnly
+              : null,
+        ComposerHistoryKind.prompt => null,
+      };
+      final nextWorkflow = entry.workflowModeName != null
+          ? ComposerWorkflowMode.fromCommandName(entry.workflowModeName!)
+          : null;
+      _applyComposerHistoryValue(
+        text: entry.text,
+        shellMode: nextShellMode,
+        workflowMode: nextWorkflow,
+        isHistoryRecall: true,
+      );
+      return true;
+    }
+
+    // ArrowDown: only active while browsing history.
+    if (_historyIndex < 0) return false;
+    final onLastLine = !afterCursor.contains('\n');
+    if (!onLastLine && !atRecallBoundary) return false;
+
+    if (_historyIndex == 0) {
+      final draftText = _historyDraftText;
+      final draftShell = _historyDraftShellMode;
+      final draftWorkflow = _historyDraftWorkflowMode;
+      _resetHistoryBrowsing();
+      _applyComposerHistoryValue(
+        text: draftText,
+        shellMode: draftShell,
+        workflowMode: draftWorkflow,
+        isHistoryRecall: false,
+      );
+      return true;
+    }
+
+    _historyIndex--;
+    final entry = _historySnapshot[_historyIndex];
+    final nextShellMode = switch (entry.kind) {
+      ComposerHistoryKind.shellAgentAware =>
+        widget.onRunShellCommand != null ? ComposerShellMode.agentAware : null,
+      ComposerHistoryKind.shellLocalOnly =>
+        widget.onRunShellCommand != null ? ComposerShellMode.localOnly : null,
+      ComposerHistoryKind.prompt => null,
+    };
+    final nextWorkflow = entry.workflowModeName != null
+        ? ComposerWorkflowMode.fromCommandName(entry.workflowModeName!)
+        : null;
+    _applyComposerHistoryValue(
+      text: entry.text,
+      shellMode: nextShellMode,
+      workflowMode: nextWorkflow,
+      isHistoryRecall: true,
+    );
+    return true;
   }
 
   void _onShellAssistantChanged() {
@@ -1314,6 +1522,14 @@ final class _ComposerBarState extends State<ComposerBar> {
         : rawText;
 
     final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
+    if (rawText.isNotEmpty) {
+      _effectiveInputHistory.record(
+        rawText,
+        kind: ComposerHistoryKind.prompt,
+        workflowModeName: activeMode?.slashName,
+      );
+    }
+    _resetHistoryBrowsing();
     _dismissedSlashToken = null;
     _dismissedMentionOffset = null;
     _dismissedMentionToken = null;
@@ -1344,6 +1560,13 @@ final class _ComposerBarState extends State<ComposerBar> {
       widget.focusNode.requestFocus();
       return;
     }
+    _effectiveInputHistory.record(
+      cmd,
+      kind: mode == ComposerShellMode.localOnly
+          ? ComposerHistoryKind.shellLocalOnly
+          : ComposerHistoryKind.shellAgentAware,
+    );
+    _resetHistoryBrowsing();
     widget.controller.clear();
     setState(() {
       _exitShellMode();
@@ -1553,6 +1776,17 @@ final class _ComposerBarState extends State<ComposerBar> {
       }
     }
 
+    if (!_hasAnyPopover) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+          _handleHistoryArrow(up: true)) {
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+          _handleHistoryArrow(up: false)) {
+        return KeyEventResult.handled;
+      }
+    }
+
     if (!isKeyDown) return KeyEventResult.ignored;
 
     // Desktop Markdown formatting shortcuts (Ctrl/Cmd+B/I/E, Ctrl/Cmd+Shift+K)
@@ -1604,7 +1838,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(_exitShellMode);
+        setState(() {
+          _resetHistoryBrowsing();
+          _exitShellMode();
+        });
         _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
@@ -3413,7 +3650,10 @@ final class _ComposerBarState extends State<ComposerBar> {
                 key: const ValueKey<String>('composer-shell-mode-exit'),
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
-                  setState(_exitShellMode);
+                  setState(() {
+                    _resetHistoryBrowsing();
+                    _exitShellMode();
+                  });
                   _syncPopoverOverlay();
                   widget.focusNode.requestFocus();
                 },
