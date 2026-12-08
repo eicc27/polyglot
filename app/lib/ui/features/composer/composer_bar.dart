@@ -2624,6 +2624,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 ),
               ] else ...[
                 Row(
+                  key: const ValueKey<String>('composer-docked-input-row'),
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
@@ -2888,22 +2889,27 @@ final class _ComposerBarState extends State<ComposerBar> {
         ),
       ),
     );
-    if (!isShell) return field;
     return Row(
+      key: const ValueKey<String>('composer-text-row'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: EdgeInsets.only(top: widget.heroMode ? 2 : 1.5, right: 8),
-          child: Text(
-            shellMode == ComposerShellMode.localOnly ? '!! \$' : '! \$',
-            style: PolyglotTypography.mono(
-              shellAccent,
-              size: widget.heroMode ? 13.5 : 12.5,
-              weight: FontWeight.w700,
+        if (isShell)
+          Padding(
+            key: const ValueKey<String>('composer-shell-prompt-prefix'),
+            padding: EdgeInsets.only(top: widget.heroMode ? 2 : 1.5, right: 8),
+            child: Text(
+              shellMode == ComposerShellMode.localOnly ? '!! \$' : '! \$',
+              style: PolyglotTypography.mono(
+                shellAccent,
+                size: widget.heroMode ? 13.5 : 12.5,
+                weight: FontWeight.w700,
+              ),
             ),
           ),
+        Expanded(
+          key: const ValueKey<String>('composer-input-expanded'),
+          child: field,
         ),
-        Expanded(child: field),
       ],
     );
   }

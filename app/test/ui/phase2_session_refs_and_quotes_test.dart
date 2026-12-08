@@ -665,11 +665,24 @@ void main() {
         isNot(monoFamily),
       );
 
-      // 1. Typing `!` enters agent-aware shell mode with monospace font & `! $` prefix.
+      // 1. Typing `!` enters agent-aware shell mode with monospace font & `! $` prefix
+      //    while preserving the exact same EditableTextState & FocusNode (zero unmount).
       await tester.tap(tfFinder);
+      await tester.pump();
+      final editableBefore = tester.state<EditableTextState>(
+        find.byType(EditableText),
+      );
       await tester.enterText(tfFinder, '!');
       await tester.pumpAndSettle();
 
+      expect(focusNode.hasFocus, isTrue);
+      expect(
+        identical(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          editableBefore,
+        ),
+        isTrue,
+      );
       expect(find.text('! Shell'), findsOneWidget);
       expect(find.text('! \$'), findsOneWidget);
       expect(ctrl.text, isEmpty);
@@ -681,16 +694,33 @@ void main() {
       // 2. Typing a second `!` upgrades smoothly to `!! Local shell` (private).
       await tester.enterText(tfFinder, '!');
       await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isTrue);
+      expect(
+        identical(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          editableBefore,
+        ),
+        isTrue,
+      );
       expect(find.text('!! Local shell'), findsOneWidget);
       expect(find.text('!! \$'), findsOneWidget);
 
-      // 3. Backspace on empty input steps down `!!` -> `!` -> normal mode.
+      // 3. Backspace on empty input steps down `!!` -> `!` -> normal mode without losing focus.
       await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
       await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isTrue);
       expect(find.text('! Shell'), findsOneWidget);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
       await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isTrue);
+      expect(
+        identical(
+          tester.state<EditableTextState>(find.byType(EditableText)),
+          editableBefore,
+        ),
+        isTrue,
+      );
       expect(find.text('! Shell'), findsNothing);
       expect(find.text('!! Local shell'), findsNothing);
       expect(
