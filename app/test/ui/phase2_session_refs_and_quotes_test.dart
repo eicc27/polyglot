@@ -19,11 +19,13 @@ import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/design/file_icon_theme.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_icons.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/composer_overlays.dart';
+import 'package:polyglot/ui/features/transcript/markdown_view.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/app_shell.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
@@ -609,4 +611,397 @@ void main() {
       expect(sidebarAfter.isOpen, isTrue);
     },
   );
+
+  testWidgets(
+    'ComposerBar ! and !! shell command mode switches to monospace, steps down on Backspace/Esc, and dispatches shared vs private commands',
+    (tester) async {
+      final ctrl = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(ctrl.dispose);
+      addTearDown(focusNode.dispose);
+
+      final calls = <(String cmd, bool shared)>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 680,
+                child: ComposerBar(
+                  controller: ctrl,
+                  focusNode: focusNode,
+                  heroMode: false,
+                  agentId: 'agy',
+                  agentName: 'Antigravity',
+                  providerKind: AgentProviderKind.antigravity,
+                  isAgentReady: true,
+                  isBusy: false,
+                  workspacePath: '',
+                  recentWorkspaces: const [],
+                  onSubmit: (_, _) {},
+                  onStop: () {},
+                  onRunShellCommand: (cmd, {required sharedWithAgent}) {
+                    calls.add((cmd, sharedWithAgent));
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final monoFamily = PolyglotTypography.mono(Colors.white).fontFamily;
+      final tfFinder = find.byType(TextField);
+      // Normal mode uses body font (not mono).
+      expect(
+        tester.widget<TextField>(tfFinder).style?.fontFamily,
+        isNot(monoFamily),
+      );
+
+      // 1. Typing `!` enters agent-aware shell mode with monospace font & `! $` prefix.
+      await tester.tap(tfFinder);
+      await tester.enterText(tfFinder, '!');
+      await tester.pumpAndSettle();
+
+      expect(find.text('! Shell'), findsOneWidget);
+      expect(find.text('! \$'), findsOneWidget);
+      expect(ctrl.text, isEmpty);
+      expect(
+        tester.widget<TextField>(tfFinder).style?.fontFamily,
+        monoFamily,
+      );
+
+      // 2. Typing a second `!` upgrades smoothly to `!! Local shell` (private).
+      await tester.enterText(tfFinder, '!');
+      await tester.pumpAndSettle();
+      expect(find.text('!! Local shell'), findsOneWidget);
+      expect(find.text('!! \$'), findsOneWidget);
+
+      // 3. Backspace on empty input steps down `!!` -> `!` -> normal mode.
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.text('! Shell'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+      await tester.pumpAndSettle();
+      expect(find.text('! Shell'), findsNothing);
+      expect(find.text('!! Local shell'), findsNothing);
+      expect(
+        tester.widget<TextField>(tfFinder).style?.fontFamily,
+        isNot(monoFamily),
+      );
+
+      // 4. Entering `!git status` and tapping run invokes sharedWithAgent: true.
+      await tester.enterText(tfFinder, '!git status');
+      await tester.pumpAndSettle();
+      expect(find.text('! Shell'), findsOneWidget);
+      expect(ctrl.text, 'git status');
+      await tester.tap(find.byKey(const ValueKey<String>('composer-shell-run-button')));
+      await tester.pumpAndSettle();
+      expect(calls, [('git status', true)]);
+      expect(find.text('! Shell'), findsNothing);
+
+      // 5. Entering `!!pwd` and hitting Enter invokes sharedWithAgent: false.
+      await tester.enterText(tfFinder, '!!pwd');
+      await tester.pumpAndSettle();
+      expect(find.text('!! Local shell'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(calls, [('git status', true), ('pwd', false)]);
+
+      // 6. Esc exits shell mode cleanly.
+      await tester.enterText(tfFinder, '!!ls');
+      await tester.pumpAndSettle();
+      expect(find.text('!! Local shell'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('!! Local shell'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'SessionController.runLocalShellCommand buffers !cmd for agent context while keeping !!cmd strictly private and persisted',
+    (tester) async {
+      final db = PolyglotDatabase.inMemory();
+      final eventBus = AgentStateEventBus();
+      final fakeRunner = _ShellFakeProcessRunner();
+      final manager = SessionManager(
+        processRunner: fakeRunner,
+        eventBus: eventBus,
+        database: db,
+      );
+      addTearDown(() async {
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+      });
+
+      final ctrl = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Shell Test',
+        select: true,
+      );
+
+      // `!cmd` (agent-aware) buffers into pendingShellContextCount and handoff context.
+      final shared = await ctrl.runLocalShellCommand(
+        'git status -sb',
+        sharedWithAgent: true,
+      );
+      expect(shared, isNotNull);
+      expect(shared!.sharedWithAgent, isTrue);
+      expect(shared.stdout, contains('ran: git status -sb'));
+      expect(ctrl.pendingShellContextCount, 1);
+
+      // `!!cmd` (private) executes locally without touching agent context buffer.
+      final priv = await ctrl.runLocalShellCommand(
+        'cat ~/.secret',
+        sharedWithAgent: false,
+      );
+      expect(priv, isNotNull);
+      expect(priv!.sharedWithAgent, isFalse);
+      expect(ctrl.pendingShellContextCount, 1);
+
+      // Handoff summary includes `!cmd` and strictly excludes `!!cmd`.
+      final handoff = ctrl.state.buildHandoffContext(
+        includeSummary: true,
+        includeDiffs: false,
+        includeTerminalOutput: true,
+      );
+      expect(handoff, contains('git status -sb'));
+      expect(handoff, isNot(contains('cat ~/.secret')));
+
+      // SQLite round-trip preserves both entries with their visibility flags.
+      final loaded = db.loadAllSessions().single;
+      final shellEntries = loaded.entries.whereType<LocalShellEntry>().toList();
+      expect(shellEntries.length, 2);
+      expect(shellEntries[0].command, 'git status -sb');
+      expect(shellEntries[0].sharedWithAgent, isTrue);
+      expect(shellEntries[1].command, 'cat ~/.secret');
+      expect(shellEntries[1].sharedWithAgent, isFalse);
+
+      // Render TranscriptView and verify both cards display their visibility pills.
+      final composerCtrl = TextEditingController();
+      final composerFocus = FocusNode();
+      addTearDown(composerCtrl.dispose);
+      addTearDown(composerFocus.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: TranscriptView(
+                controller: ctrl,
+                composerController: composerCtrl,
+                composerFocusNode: composerFocus,
+                recentWorkspaces: const [],
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('! Queued for agent'), findsOneWidget);
+      expect(find.text('!! Local only'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Free drag-selecting partial agent output shows floating Quote pill and quotes only the selected excerpt',
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    (tester) async {
+      final db = PolyglotDatabase.inMemory();
+      final eventBus = AgentStateEventBus();
+      final manager = SessionManager(
+        processRunner: const _NoopProcessRunner(),
+        eventBus: eventBus,
+        database: db,
+      );
+      final composerCtrl = TextEditingController();
+      final composerFocus = FocusNode();
+      addTearDown(() async {
+        composerCtrl.dispose();
+        composerFocus.dispose();
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+      });
+
+      final now = DateTime.utc(2026, 12, 8, 17, 40);
+      db.saveSession(
+        SessionSnapshot(
+          id: 'sess-drag-quote',
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: '',
+          title: 'Free Quote Session',
+          status: SessionStatus.idle,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'u-q1',
+              timestamp: now.subtract(const Duration(minutes: 1)),
+              text: 'Explain token refresh',
+            ),
+            AssistantMessageEntry(
+              id: 'a-q1',
+              timestamp: now,
+              text:
+                  'Alpha paragraph first line here.\n\nTargetUniqueSnippet for partial quote test.\n\nOmega trailing paragraph.',
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+            ),
+          ],
+          createdAt: now.subtract(const Duration(minutes: 1)),
+          updatedAt: now,
+        ),
+      );
+      manager.restoreFromDatabase();
+      final ctrl = manager.sessionById('sess-drag-quote')!;
+      ctrl.ensureEntriesLoaded();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: TranscriptView(
+                controller: ctrl,
+                composerController: composerCtrl,
+                composerFocusNode: composerFocus,
+                recentWorkspaces: const [],
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Drag-select across the middle paragraph only.
+      final targetFinder = find.textContaining('TargetUniqueSnippet');
+      expect(targetFinder, findsOneWidget);
+      final rect = tester.getRect(targetFinder);
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.addPointer(location: Offset(rect.left + 1, rect.center.dy));
+      addTearDown(gesture.removePointer);
+      await gesture.down(Offset(rect.left + 1, rect.center.dy));
+      await tester.pump(const Duration(milliseconds: 50));
+      await gesture.moveTo(Offset(rect.left + 120, rect.center.dy));
+      await tester.pump(const Duration(milliseconds: 50));
+      await gesture.moveTo(Offset(rect.left + 280, rect.center.dy));
+      await tester.pump(const Duration(milliseconds: 50));
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      // Floating Quote pill appears immediately after drag-selection.
+      final quoteBtn = find.byKey(
+        const ValueKey<String>('floating-selection-quote-button'),
+      );
+      expect(quoteBtn, findsOneWidget);
+
+      await tester.tap(quoteBtn);
+      await tester.pumpAndSettle();
+
+      // Quoted pill contains the selected excerpt and NOT the unselected Omega paragraph.
+      expect(find.textContaining('Turn 1: TargetUnique'), findsOneWidget);
+      expect(find.textContaining('Omega trailing'), findsOneWidget); // only in transcript, not in quote pill
+      expect(quoteBtn, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Directory file:// links in Markdown render PolyglotFolderIcon instead of file icon',
+    (tester) async {
+      late Directory tempDir;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('polyglot_dir_link_');
+      });
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final dirUri = Uri.directory(tempDir.path).toString();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: PolyglotMarkdownView(
+                data: 'Open [my-folder]($dirUri) now.',
+                workspacePath: tempDir.path,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('my-folder'), findsOneWidget);
+      expect(find.byType(PolyglotFolderIcon), findsOneWidget);
+    },
+  );
+}
+
+final class _ShellFakeProcessRunner extends _NoopProcessRunner {
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) async {
+    final cmd = arguments.isNotEmpty ? arguments.last : executable;
+    return CommandOutput(
+      exitCode: 0,
+      stdout: 'ran: $cmd\n',
+      stderr: '',
+    );
+  }
 }

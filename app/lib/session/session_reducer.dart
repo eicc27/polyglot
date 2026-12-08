@@ -398,7 +398,7 @@ abstract final class SessionReducer {
         case ProviderHandoffEntry(:final fromAgentId, :final toAgentId):
           addParticipant(fromAgentId);
           addParticipant(toAgentId);
-        case UserPromptEntry():
+        case UserPromptEntry() || LocalShellEntry():
           break;
       }
     }

@@ -131,6 +131,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'transcript-search');
   final Map<String, GlobalKey> _entryKeys = <String, GlobalKey>{};
+  final Map<String, String> _selectedTextByEntryId = <String, String>{};
   final ComposerAttachmentInbox _localAttachmentInbox = ComposerAttachmentInbox();
   String? _quoteHighlightEntryId;
   Timer? _quoteHighlightTimer;
@@ -977,6 +978,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
+                        onRunShellCommand: (cmd, {required sharedWithAgent}) =>
+                            unawaited(
+                              widget.controller.runLocalShellCommand(
+                                cmd,
+                                sharedWithAgent: sharedWithAgent,
+                              ),
+                            ),
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
@@ -1114,6 +1122,22 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
     ),
+    final LocalShellEntry shell => _LocalShellCard(
+      key: ValueKey<String>(shell.id),
+      entry: shell,
+      onQuoteOutput: (quoted) {
+        final trimmed = quoted.trim();
+        if (trimmed.isEmpty) return;
+        _effectiveAttachmentInbox.enqueue(
+          ComposerAttachment.quote(
+            id: 'quote-${DateTime.now().microsecondsSinceEpoch}-${++_quoteAttachmentCounter}',
+            sourceSessionId: state.id,
+            sourceEntryId: shell.id,
+            quotedText: trimmed,
+          ),
+        );
+      },
+    ),
     final ThoughtEntry thought => _ThoughtRow(
       key: ValueKey<String>(thought.id),
       entry: thought,
@@ -1242,6 +1266,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
               turnIndex: turnIndex,
             )
           : null,
+      onSelectionTextChanged: !message.isStreaming
+          ? (selected) {
+              if (selected.isEmpty) {
+                _selectedTextByEntryId.remove(message.id);
+              } else {
+                _selectedTextByEntryId[message.id] = selected;
+              }
+            }
+          : null,
     );
     final footer = showTurnFooter
         ? _TurnStatsFooter(
@@ -1255,10 +1288,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
             ),
             onQuoteTurn: message.text.trim().isNotEmpty
                 ? () {
-                    final text = _collectTurnAssistantText(
-                      widget.controller.state.entries,
-                      index,
-                    );
+                    final activeSel =
+                        _selectedTextByEntryId[message.id]?.trim();
+                    final text =
+                        (activeSel != null && activeSel.isNotEmpty)
+                        ? activeSel
+                        : _collectTurnAssistantText(
+                            widget.controller.state.entries,
+                            index,
+                          );
                     _enqueueTurnQuote(
                       message: message,
                       quotedText: text,
@@ -1530,6 +1568,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImage,
     this.onQuoteSelection,
+    this.onSelectionTextChanged,
   });
 
   final String data;
@@ -1538,6 +1577,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onQuoteSelection;
+  final ValueChanged<String>? onSelectionTextChanged;
 
   @override
   State<_MemoizedMarkdownBody> createState() => _MemoizedMarkdownBodyState();
@@ -1615,6 +1655,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImage: widget.onOpenImage,
       onQuoteSelection: widget.onQuoteSelection,
+      onSelectionTextChanged: widget.onSelectionTextChanged,
     );
   }
 }
@@ -2445,6 +2486,244 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+final class _LocalShellCard extends StatefulWidget {
+  const _LocalShellCard({
+    super.key,
+    required this.entry,
+    this.onQuoteOutput,
+  });
+
+  final LocalShellEntry entry;
+  final ValueChanged<String>? onQuoteOutput;
+
+  @override
+  State<_LocalShellCard> createState() => _LocalShellCardState();
+}
+
+final class _LocalShellCardState extends State<_LocalShellCard> {
+  bool _expanded = true;
+  bool _copied = false;
+  Timer? _copiedTimer;
+
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyOutput() async {
+    final text = widget.entry.combinedOutput.isNotEmpty
+        ? widget.entry.combinedOutput
+        : widget.entry.command;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _copiedTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final e = widget.entry;
+    final isShared = e.sharedWithAgent;
+    final accent = isShared ? colors.accentPrimary : colors.accentSecondary;
+    final output = e.combinedOutput;
+    final hasOutput = output.isNotEmpty;
+
+    final statusLabel = e.isRunning
+        ? 'Running…'
+        : (e.exitCode == 0 ? 'exit 0' : 'exit ${e.exitCode ?? '?'}');
+    final statusColor = e.isRunning
+        ? accent
+        : (e.exitCode == 0 ? colors.statusOk : colors.statusDanger);
+
+    final visibilityLabel = !isShared
+        ? '!! Local only'
+        : (e.contextDelivered ? '! Shared with agent' : '! Queued for agent');
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          accent.withValues(alpha: isDark ? 0.06 : 0.035),
+          colors.bgElevated,
+        ),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: accent.withValues(alpha: isDark ? 0.30 : 0.28),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(11, 8, 9, 8),
+            child: Row(
+              children: [
+                Icon(
+                  isShared
+                      ? Icons.terminal_rounded
+                      : Icons.visibility_off_outlined,
+                  size: 14,
+                  color: accent,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    '\$ ${e.command}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textPrimary,
+                      size: 12,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: isDark ? 0.16 : 0.11),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    visibilityLabel,
+                    style: PolyglotTypography.mono(
+                      accent,
+                      size: 10,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: isDark ? 0.16 : 0.11),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    e.durationMs != null && !e.isRunning
+                        ? '$statusLabel · ${e.durationMs}ms'
+                        : statusLabel,
+                    style: PolyglotTypography.mono(
+                      statusColor,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (hasOutput && widget.onQuoteOutput != null) ...[
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: 'Quote command output into composer',
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => widget.onQuoteOutput!(
+                          '\$ ${e.command}\n$output',
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.format_quote_rounded,
+                            size: 14,
+                            color: colors.textMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 2),
+                Tooltip(
+                  message: _copied ? 'Copied' : 'Copy output',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => unawaited(_copyOutput()),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+                          size: 13,
+                          color: _copied ? colors.statusOk : colors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (hasOutput) ...[
+                  const SizedBox(width: 2),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _expanded = !_expanded),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          _expanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 15,
+                          color: colors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (hasOutput && _expanded)
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 280),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? colors.bgCanvas.withValues(alpha: 0.72)
+                    : colors.bgSubtle.withValues(alpha: 0.75),
+                borderRadius: const BorderRadius.vertical(
+                  bottom: Radius.circular(9),
+                ),
+                border: Border(
+                  top: BorderSide(
+                    color: colors.borderSubtle.withValues(alpha: 0.45),
+                  ),
+                ),
+              ),
+              child: SelectionArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+                  child: Text(
+                    output,
+                    style: PolyglotTypography.mono(
+                      colors.textSecondary,
+                      size: 11.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

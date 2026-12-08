@@ -1409,6 +1409,17 @@ final class _AppShellState extends State<AppShell> {
         lower.startsWith('data:image/') ||
         PolyglotImageCodec.isSvgSource(normalized);
 
+    if (!isRemoteOrData) {
+      final resolvedLocal = DesktopWindow.resolveLocalPath(
+        normalized,
+        workspacePath: ws,
+      );
+      if (FileSystemEntity.isDirectorySync(resolvedLocal)) {
+        unawaited(DesktopWindow.openInDefaultApp(resolvedLocal));
+        return;
+      }
+    }
+
     if (!settings.openFileLinksInPreview &&
         !isRemoteOrData &&
         !isImageTarget) {
@@ -1924,6 +1935,33 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _runShellFromEmptyState(
+    String command, {
+    required bool sharedWithAgent,
+  }) async {
+    final ws = widget.workspaceService.activeWorkspacePath ?? '';
+    final adapter =
+        widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??
+        widget.agentRegistry.defaultAdapter;
+    final settings = widget.settingsService.settings;
+    final override = settings.executableOverrideFor(adapter.id);
+    final controller = widget.sessionManager.createSession(
+      profile: adapter.profile,
+      workspacePath: ws,
+      executableOverride: override,
+      autoCancelPermissions: false,
+      preferredModelId: _draftModelId ?? settings.preferredModelId,
+      preferredThoughtLevel:
+          _draftThoughtLevel ?? settings.preferredThoughtLevel,
+      preferredModeId: _draftModeId ?? settings.preferredModeId,
+      onPermissionRequested: _handlePermissionNotification,
+    );
+    await controller.runLocalShellCommand(
+      command,
+      sharedWithAgent: sharedWithAgent,
+    );
+  }
+
   Future<void> _openForkReview(SessionController session) async {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
@@ -2244,6 +2282,14 @@ final class _AppShellState extends State<AppShell> {
                                           attachments,
                                         ),
                                       ),
+                                  onRunShellCommand:
+                                      (cmd, {required sharedWithAgent}) =>
+                                          unawaited(
+                                            _runShellFromEmptyState(
+                                              cmd,
+                                              sharedWithAgent: sharedWithAgent,
+                                            ),
+                                          ),
                                   onOpenSettings: _openSettings,
                                   onOpenAgentsSettings: () => _openSettings(
                                     initialTab: SettingsTab.agents,

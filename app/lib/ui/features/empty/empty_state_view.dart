@@ -46,6 +46,7 @@ final class EmptyStateView extends StatelessWidget {
     this.availableSessions = const <SessionReferenceOption>[],
     this.existingSessionIds,
     this.attachmentInbox,
+    this.onRunShellCommand,
   });
 
   final TextEditingController composerController;
@@ -73,6 +74,8 @@ final class EmptyStateView extends StatelessWidget {
   final List<SessionReferenceOption> availableSessions;
   final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
+  final void Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
 
   @override
   Widget build(BuildContext context) {
@@ -217,6 +220,7 @@ final class EmptyStateView extends StatelessWidget {
                                   availableSessions: availableSessions,
                                   existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
+                                  onRunShellCommand: onRunShellCommand,
                                   onUniversalCommand: onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,

@@ -502,6 +502,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       nextIndex = i + 1;
       final entry = allEntries[i];
       if (!includeThoughts && entry is ThoughtEntry) continue;
+      if (entry is LocalShellEntry && !entry.sharedWithAgent) continue;
       serializedEntries.add(
         _serializeTranscriptEntry(
           entry,
@@ -727,6 +728,21 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           if (entry.toModelLabel != null) 'toModelLabel': entry.toModelLabel,
           if (entry.summaryNote != null) 'summaryNote': entry.summaryNote,
         };
+      case LocalShellEntry():
+        final map = <String, Object?>{
+          ...base,
+          'type': 'local_shell',
+          'command': entry.command,
+          'workingDirectory': entry.workingDirectory,
+          'exitCode': entry.exitCode,
+          'sharedWithAgent': entry.sharedWithAgent,
+        };
+        if (includeToolOutput && entry.combinedOutput.isNotEmpty) {
+          final (out, truncated) = _truncate(entry.combinedOutput, maxChars);
+          map['output'] = out;
+          if (truncated) map['outputTruncated'] = true;
+        }
+        return map;
       case ToolCallEntry():
         final map = <String, Object?>{
           ...base,

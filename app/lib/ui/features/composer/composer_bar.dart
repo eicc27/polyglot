@@ -33,6 +33,16 @@ import 'composer_overlays.dart';
 import 'markdown_text_controller.dart';
 import 'prompt_queue_tray.dart';
 
+/// Inline shell execution mode triggered by typing `!` (agent-aware) or `!!`
+/// (local-only private) at the start of the composer textarea.
+enum ComposerShellMode {
+  /// `!cmd`: executes locally and buffers command + output for the next agent prompt.
+  agentAware,
+
+  /// `!!cmd`: executes locally only; hidden from the agent and cross-session readers.
+  localOnly,
+}
+
 /// Aerospace Composer supporting Hero (empty state) and Docked (active
 /// transcript) presentations with:
 /// - Uniform 28px single-line attachment strip + `+N more ⌄` overflow
@@ -104,6 +114,7 @@ final class ComposerBar extends StatefulWidget {
     this.availableSessions = const <SessionReferenceOption>[],
     this.existingSessionIds,
     this.attachmentInbox,
+    this.onRunShellCommand,
   });
 
   final TextEditingController controller;
@@ -119,6 +130,11 @@ final class ComposerBar extends StatefulWidget {
   final List<SessionReferenceOption> availableSessions;
   final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
+
+  /// Callback invoked when submitting an inline `!cmd` (`sharedWithAgent: true`)
+  /// or `!!cmd` (`sharedWithAgent: false`) local shell command.
+  final void Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
   final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
@@ -216,6 +232,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   // Active workflow mode pill (`/goal`, `/plan`, `/browser`, `/schedule`, etc.).
   ComposerWorkflowMode? _activeWorkflowMode;
+  ComposerShellMode? _shellMode;
 
   // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
   bool _markdownPreviewMode = false;
@@ -480,6 +497,53 @@ final class _ComposerBarState extends State<ComposerBar> {
   void _updateInlinePopovers({bool allowControllerMutation = true}) {
     if (_focusDialogOpen) return;
     final text = widget.controller.text;
+
+    // Detect leading `!` (agent-aware shell) or `!!` (local-only private shell)
+    // and transition smoothly into Aerospace terminal command mode.
+    if (widget.onRunShellCommand != null && _activeWorkflowMode == null) {
+      if (_shellMode == null && text.startsWith('!')) {
+        if (!allowControllerMutation) {
+          _schedulePostFramePopoverUpdate();
+          return;
+        }
+        final isDouble = text.startsWith('!!');
+        final remainder = text.substring(isDouble ? 2 : 1);
+        _shellMode = isDouble
+            ? ComposerShellMode.localOnly
+            : ComposerShellMode.agentAware;
+        _markdownPreviewMode = false;
+        _dismissedSlashToken = null;
+        _clearSlashState();
+        _unsupportedNotice = null;
+        _clearMentionState();
+        widget.controller.value = TextEditingValue(
+          text: remainder,
+          selection: TextSelection.collapsed(offset: remainder.length),
+        );
+        return;
+      }
+      if (_shellMode == ComposerShellMode.agentAware && text.startsWith('!')) {
+        if (!allowControllerMutation) {
+          _schedulePostFramePopoverUpdate();
+          return;
+        }
+        final remainder = text.substring(1);
+        _shellMode = ComposerShellMode.localOnly;
+        widget.controller.value = TextEditingValue(
+          text: remainder,
+          selection: TextSelection.collapsed(offset: remainder.length),
+        );
+        return;
+      }
+    }
+
+    if (_shellMode != null) {
+      _clearSlashState();
+      _clearMentionState();
+      _unsupportedNotice = null;
+      return;
+    }
+
     // Automatically promote `/<workflow> <...>` into a crisp WorkflowModePill
     // when the active provider supports that workflow mode (or cross-provider
     // `/goal` & `/plan`).
@@ -1017,7 +1081,31 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
+  void _submitShellCommand() {
+    final mode = _shellMode;
+    final runner = widget.onRunShellCommand;
+    if (mode == null || runner == null) return;
+    final cmd = widget.controller.text.trim();
+    if (cmd.isEmpty) {
+      widget.focusNode.requestFocus();
+      return;
+    }
+    widget.controller.clear();
+    setState(() {
+      _shellMode = null;
+      _clearSlashState();
+      _clearMentionState();
+    });
+    _syncPopoverOverlay();
+    runner(cmd, sharedWithAgent: mode == ComposerShellMode.agentAware);
+    widget.focusNode.requestFocus();
+  }
+
   void _submitIfReady() {
+    if (_shellMode != null) {
+      _submitShellCommand();
+      return;
+    }
     if (widget.isBusy) {
       _queueCurrentDraft();
       return;
@@ -1219,6 +1307,23 @@ final class _ComposerBarState extends State<ComposerBar> {
       }
     }
 
+    // Graceful exit/step-down for inline `!` / `!!` shell command mode.
+    if (_shellMode != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _shellMode = null);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.backspace &&
+          widget.controller.text.isEmpty) {
+        setState(() {
+          _shellMode = _shellMode == ComposerShellMode.localOnly
+              ? ComposerShellMode.agentAware
+              : null;
+        });
+        return KeyEventResult.handled;
+      }
+    }
+
     // Exit active Workflow mode cleanly on Backspace or Esc when input is empty.
     if (_activeWorkflowMode != null &&
         widget.controller.text.isEmpty &&
@@ -1232,6 +1337,14 @@ final class _ComposerBarState extends State<ComposerBar> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
+
+    if (_shellMode != null) {
+      if (HardwareKeyboard.instance.isShiftPressed) {
+        return KeyEventResult.ignored;
+      }
+      _submitShellCommand();
+      return KeyEventResult.handled;
+    }
 
     if (HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed) {
@@ -2374,13 +2487,32 @@ final class _ComposerBarState extends State<ComposerBar> {
     final colors = context.colors;
     final isDark = context.isDark;
     final activeMode = _activeWorkflowMode;
-    final canSend =
-        (activeMode != null
-            ? (!activeMode.requiresArgument ||
-                  widget.controller.text.trim().isNotEmpty)
-            : (widget.controller.text.trim().isNotEmpty ||
-                  _attachments.isNotEmpty)) &&
-        !widget.isBusy;
+    final shellMode = _shellMode;
+    final canSend = shellMode != null
+        ? widget.controller.text.trim().isNotEmpty
+        : ((activeMode != null
+                  ? (!activeMode.requiresArgument ||
+                        widget.controller.text.trim().isNotEmpty)
+                  : (widget.controller.text.trim().isNotEmpty ||
+                        _attachments.isNotEmpty)) &&
+              !widget.isBusy);
+    final shellAccent = shellMode == ComposerShellMode.localOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
+    final surfaceColor = shellMode != null
+        ? Color.alphaBlend(
+            shellAccent.withValues(alpha: isDark ? 0.08 : 0.045),
+            colors.bgElevated,
+          )
+        : colors.bgElevated;
+    final restingBorderColor = shellMode != null
+        ? shellAccent.withValues(alpha: isDark ? 0.52 : 0.48)
+        : (widget.heroMode
+              ? colors.borderStrong.withValues(alpha: 0.85)
+              : colors.borderSubtle.withValues(alpha: 0.7));
+    final focusBorderColor = shellMode != null
+        ? shellAccent.withValues(alpha: isDark ? 0.75 : 0.72)
+        : colors.accentPrimary.withValues(alpha: isDark ? 0.48 : 0.45);
     final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
     final heroShadows = widget.heroMode
@@ -2423,13 +2555,11 @@ final class _ComposerBarState extends State<ComposerBar> {
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: colors.bgElevated,
+              color: surfaceColor,
               borderRadius: radius,
               border: Border.all(
-                color: widget.heroMode
-                    ? colors.borderStrong.withValues(alpha: 0.85)
-                    : colors.borderSubtle.withValues(alpha: 0.7),
-                width: widget.heroMode ? 1.1 : 1.0,
+                color: restingBorderColor,
+                width: widget.heroMode || shellMode != null ? 1.15 : 1.0,
               ),
               boxShadow: heroShadows,
             ),
@@ -2445,10 +2575,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 decoration: BoxDecoration(
                   borderRadius: radius,
                   border: Border.all(
-                    color: colors.accentPrimary.withValues(
-                      alpha: isDark ? 0.48 : 0.45,
-                    ),
-                    width: widget.heroMode ? 1.2 : 1.1,
+                    color: focusBorderColor,
+                    width: widget.heroMode || shellMode != null ? 1.3 : 1.1,
                   ),
                 ),
               ),
@@ -2463,6 +2591,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (shellMode != null) _buildShellModePill(colors, shellMode),
               if (_activeWorkflowMode != null)
                 _buildWorkflowModePill(colors, _activeWorkflowMode!),
               if (_attachments.isNotEmpty)
@@ -2706,39 +2835,78 @@ final class _ComposerBarState extends State<ComposerBar> {
     PolyglotColors colors, {
     required int minLines,
     required int maxLines,
-  }) => Focus(
-    onKeyEvent: _handleKeyEvent,
-    child: TextField(
-      controller: widget.controller,
-      focusNode: widget.focusNode,
-      minLines: minLines,
-      maxLines: maxLines,
-      keyboardType: TextInputType.multiline,
-      textInputAction: TextInputAction.newline,
-      style: PolyglotTypography.body(
-        colors.textPrimary,
-        size: widget.heroMode ? 15 : 13.5,
-      ),
-      decoration: InputDecoration(
-        isDense: true,
-        border: InputBorder.none,
-        contentPadding: EdgeInsets.zero,
-        hintText: widget.hasPendingPermission
-            ? 'Agent is awaiting permission… (draft & queue next prompt)'
-            : (widget.isBusy
-                  ? _busyHintText()
-                  : (_activeWorkflowMode != null
-                        ? _activeWorkflowMode!.hintText
-                        : (widget.heroMode
-                              ? 'Describe a feature, inspect a repo, or start a conversation…'
-                              : 'Follow up with ${widget.agentName}… (/ commands, @ files)'))),
-        hintStyle: PolyglotTypography.body(
-          widget.heroMode ? colors.textSecondary : colors.textMuted,
-          size: widget.heroMode ? 15 : 13.5,
+  }) {
+    final shellMode = _shellMode;
+    final isShell = shellMode != null;
+    final shellAccent = shellMode == ComposerShellMode.localOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
+    final field = Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: TextField(
+        controller: widget.controller,
+        focusNode: widget.focusNode,
+        minLines: minLines,
+        maxLines: maxLines,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: isShell
+            ? PolyglotTypography.mono(
+                colors.textPrimary,
+                size: widget.heroMode ? 13.5 : 12.5,
+              )
+            : PolyglotTypography.body(
+                colors.textPrimary,
+                size: widget.heroMode ? 15 : 13.5,
+              ),
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: isShell
+              ? (shellMode == ComposerShellMode.localOnly
+                    ? 'Run private local command (hidden from agent)…'
+                    : 'Run shell command (output shared with agent on next prompt)…')
+              : (widget.hasPendingPermission
+                    ? 'Agent is awaiting permission… (draft & queue next prompt)'
+                    : (widget.isBusy
+                          ? _busyHintText()
+                          : (_activeWorkflowMode != null
+                                ? _activeWorkflowMode!.hintText
+                                : (widget.heroMode
+                                      ? 'Describe a feature, inspect a repo, or start a conversation…'
+                                      : 'Follow up with ${widget.agentName}… (/ commands, @ files, ! shell)')))),
+          hintStyle: isShell
+              ? PolyglotTypography.mono(
+                  colors.textMuted,
+                  size: widget.heroMode ? 13 : 12,
+                )
+              : PolyglotTypography.body(
+                  widget.heroMode ? colors.textSecondary : colors.textMuted,
+                  size: widget.heroMode ? 15 : 13.5,
+                ),
         ),
       ),
-    ),
-  );
+    );
+    if (!isShell) return field;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(top: widget.heroMode ? 2 : 1.5, right: 8),
+          child: Text(
+            shellMode == ComposerShellMode.localOnly ? '!! \$' : '! \$',
+            style: PolyglotTypography.mono(
+              shellAccent,
+              size: widget.heroMode ? 13.5 : 12.5,
+              weight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Expanded(child: field),
+      ],
+    );
+  }
 
   Widget _buildFocusModeButton(PolyglotColors colors) {
     final text = widget.controller.text;
@@ -2849,6 +3017,106 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     ),
   );
+
+  Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
+    final isLocalOnly = mode == ComposerShellMode.localOnly;
+    final accent = isLocalOnly ? colors.accentSecondary : colors.accentPrimary;
+    final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.12);
+    final label = isLocalOnly ? '!! Local shell' : '! Shell';
+    final subtitle = isLocalOnly
+        ? 'Private · hidden from agent'
+        : 'Shared with agent on next prompt';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(
+        children: [
+          Tooltip(
+            message: isLocalOnly
+                ? 'Click to switch to ! (shared with agent)'
+                : 'Click to switch to !! (private local-only)',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('composer-shell-mode-pill'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() {
+                    _shellMode = isLocalOnly
+                        ? ComposerShellMode.agentAware
+                        : ComposerShellMode.localOnly;
+                  });
+                  widget.focusNode.requestFocus();
+                },
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isLocalOnly
+                            ? Icons.visibility_off_outlined
+                            : Icons.terminal_rounded,
+                        size: 13,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        style: PolyglotTypography.mono(
+                          accent,
+                          size: 11,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        subtitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 11,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: 'Exit shell mode (Esc)',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('composer-shell-mode-exit'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() => _shellMode = null);
+                  widget.focusNode.requestFocus();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    PolyglotIcons.close,
+                    size: 12.5,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildWorkflowModePill(
     PolyglotColors colors,
@@ -3417,6 +3685,47 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildActionButton(PolyglotColors colors, {required bool canSend}) {
+    final shellMode = _shellMode;
+    if (shellMode != null) {
+      final accent = shellMode == ComposerShellMode.localOnly
+          ? colors.accentSecondary
+          : colors.accentPrimary;
+      final onAccent = shellMode == ComposerShellMode.localOnly
+          ? (context.isDark ? colors.bgCanvas : Colors.white)
+          : colors.accentOnPrimary;
+      final tip = shellMode == ComposerShellMode.localOnly
+          ? 'Run local command (hidden from agent)'
+          : 'Run shell command (shared with agent)';
+      return Tooltip(
+        message: tip,
+        child: MouseRegion(
+          cursor: canSend
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: GestureDetector(
+            key: const ValueKey<String>('composer-shell-run-button'),
+            behavior: HitTestBehavior.opaque,
+            onTap: canSend ? _submitShellCommand : null,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: canSend ? accent : colors.bgHover,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Center(
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 18,
+                  color: canSend ? onAccent : colors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (widget.isBusy) {
       final hasQueueOrSteer =
           _hasDraft &&

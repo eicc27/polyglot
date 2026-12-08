@@ -181,6 +181,98 @@ final class UserPromptEntry extends TranscriptEntry {
   final bool isSteered;
 }
 
+/// Inline local shell command executed directly from the composer via `!cmd`
+/// (shared with the agent on the next prompt) or `!!cmd` (private local-only,
+/// hidden from the agent and cross-session readers).
+final class LocalShellEntry extends TranscriptEntry {
+  const LocalShellEntry({
+    required super.id,
+    required super.timestamp,
+    required this.command,
+    required this.workingDirectory,
+    this.stdout = '',
+    this.stderr = '',
+    this.exitCode,
+    this.isRunning = false,
+    this.sharedWithAgent = true,
+    this.contextDelivered = false,
+    this.durationMs,
+  });
+
+  final String command;
+  final String workingDirectory;
+  final String stdout;
+  final String stderr;
+  final int? exitCode;
+  final bool isRunning;
+
+  /// `true` for `!cmd` (agent-aware); `false` for `!!cmd` (local-only private).
+  final bool sharedWithAgent;
+
+  /// `true` once a `!cmd` entry's output has been attached to an outgoing prompt.
+  final bool contextDelivered;
+  final int? durationMs;
+
+  bool get succeeded => exitCode == 0;
+
+  String get combinedOutput {
+    final out = stdout.trimRight();
+    final err = stderr.trimRight();
+    if (out.isNotEmpty && err.isNotEmpty) {
+      return '$out\n$err';
+    }
+    return out.isNotEmpty ? out : err;
+  }
+
+  LocalShellEntry copyWith({
+    String? stdout,
+    String? stderr,
+    int? exitCode,
+    bool? isRunning,
+    bool? sharedWithAgent,
+    bool? contextDelivered,
+    int? durationMs,
+  }) => LocalShellEntry(
+    id: id,
+    timestamp: timestamp,
+    command: command,
+    workingDirectory: workingDirectory,
+    stdout: stdout ?? this.stdout,
+    stderr: stderr ?? this.stderr,
+    exitCode: exitCode ?? this.exitCode,
+    isRunning: isRunning ?? this.isRunning,
+    sharedWithAgent: sharedWithAgent ?? this.sharedWithAgent,
+    contextDelivered: contextDelivered ?? this.contextDelivered,
+    durationMs: durationMs ?? this.durationMs,
+  );
+
+  /// Formats this command and its output into a bounded XML block for
+  /// injection into the next prompt when [sharedWithAgent] is `true`.
+  String formatForAgentContext({int maxOutputChars = 12000}) {
+    final buf = StringBuffer()
+      ..writeln(
+        '<user_shell_command cwd="$workingDirectory" exit_code="${exitCode ?? -1}">',
+      )
+      ..writeln('<command>$command</command>');
+    final out = stdout.trimRight();
+    final err = stderr.trimRight();
+    if (out.isNotEmpty) {
+      final clipped = out.length > maxOutputChars
+          ? '${out.substring(0, maxOutputChars)}\n... [truncated ${out.length - maxOutputChars} chars]'
+          : out;
+      buf.writeln('<stdout>\n$clipped\n</stdout>');
+    }
+    if (err.isNotEmpty) {
+      final clipped = err.length > maxOutputChars
+          ? '${err.substring(0, maxOutputChars)}\n... [truncated ${err.length - maxOutputChars} chars]'
+          : err;
+      buf.writeln('<stderr>\n$clipped\n</stderr>');
+    }
+    buf.write('</user_shell_command>');
+    return buf.toString();
+  }
+}
+
 /// Inline cross-provider handoff marker rendered when switching providers mid-thread.
 final class ProviderHandoffEntry extends TranscriptEntry {
   const ProviderHandoffEntry({
@@ -979,6 +1071,20 @@ final class SessionSnapshot {
               toolBuf.write('\n  Output: ${_truncateText(outputText, 240)}');
             }
             chronological.add((isDialogue: false, line: toolBuf.toString()));
+          case LocalShellEntry(
+            :final command,
+            :final exitCode,
+            :final sharedWithAgent,
+            :final combinedOutput,
+          ):
+            if (!sharedWithAgent) break;
+            final shBuf = StringBuffer(
+              'User shell [exit ${exitCode ?? '?'}]: \$ $command',
+            );
+            if (includeTerminalOutput && combinedOutput.isNotEmpty) {
+              shBuf.write('\n  Output: ${_truncateText(combinedOutput, 240)}');
+            }
+            chronological.add((isDialogue: false, line: shBuf.toString()));
           case ThoughtEntry() || ProviderHandoffEntry():
             break;
         }
