@@ -351,8 +351,9 @@ void main() {
   );
 
   testWidgets(
-    'Hovering a project row preserves fixed row height and renders uniform 22x22 action buttons',
+    'Hovering a project row preserves fixed row height, renders uniform 22x22 action buttons, and opens interactive actions menu',
     (tester) async {
+      var renameCalled = false;
       final theme = buildPolyglotTheme(
         brightness: Brightness.light,
         accentId: 'supernova',
@@ -375,7 +376,7 @@ void main() {
                 workspaceService: workspaceService,
                 onNewSession: () {},
                 onNewSessionInFolder: (_) {},
-                onRenameProjectFolder: (_) {},
+                onRenameProjectFolder: (_) => renameCalled = true,
                 onTogglePinProjectFolder: (_) {},
                 onRemoveProjectFolder: (_) {},
                 onSelectSession: (_) {},
@@ -416,6 +417,22 @@ void main() {
       expect(menuButton, findsOneWidget);
       expect(tester.getSize(addButton), const Size(22, 22));
       expect(tester.getSize(menuButton), const Size(22, 22));
+
+      // Opening the menu preserves theme hover feedback (not transparent) and dispatches actions.
+      await tester.tap(menuButton);
+      await tester.pumpAndSettle();
+
+      final renameFinder = find.text('Rename');
+      expect(renameFinder, findsOneWidget);
+      final menuElement = tester.element(renameFinder);
+      expect(
+        Theme.of(menuElement).hoverColor,
+        theme.extension<PolyglotColors>()!.bgHover,
+      );
+
+      await tester.tap(renameFinder);
+      await tester.pumpAndSettle();
+      expect(renameCalled, isTrue);
     },
   );
 }

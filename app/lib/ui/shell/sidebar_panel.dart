@@ -821,8 +821,245 @@ final class _ProjectFolderRow extends StatefulWidget {
 }
 
 final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
+  final GlobalKey _menuButtonKey = GlobalKey();
   bool _hovered = false;
   bool _menuOpen = false;
+
+  Future<void> _openActionsMenu() async {
+    final colors = context.colors;
+    final folder = widget.folder;
+    final buttonBox =
+        _menuButtonKey.currentContext?.findRenderObject() as RenderBox?;
+    final overlayBox =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final RelativeRect position;
+    if (buttonBox != null && overlayBox != null) {
+      final topLeft = buttonBox.localToGlobal(
+        const Offset(0, 26),
+        ancestor: overlayBox,
+      );
+      final bottomRight = buttonBox.localToGlobal(
+        buttonBox.size.bottomRight(const Offset(0, 26)),
+        ancestor: overlayBox,
+      );
+      position = RelativeRect.fromRect(
+        Rect.fromPoints(topLeft, bottomRight),
+        Offset.zero & overlayBox.size,
+      );
+    } else {
+      position = const RelativeRect.fromLTRB(160, 120, 16, 0);
+    }
+
+    final secondaryWorkspaces = widget.workspaces
+        .where((ws) => !WorkspaceService.samePath(ws.path, folder.rootPath))
+        .toList(growable: false);
+    final hasSessionItems =
+        widget.onNewSession != null ||
+        (widget.onNewSessionInWorkspace != null &&
+            secondaryWorkspaces.isNotEmpty);
+    final hasManageItems =
+        widget.onRefreshWorktrees != null ||
+        widget.onRename != null ||
+        widget.onTogglePin != null;
+
+    setState(() => _menuOpen = true);
+    final action = await showMenu<String>(
+      context: context,
+      position: position,
+      color: colors.bgElevated,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(9),
+        side: BorderSide(color: colors.borderSubtle.withValues(alpha: 0.75)),
+      ),
+      items: <PopupMenuEntry<String>>[
+        if (widget.onNewSession != null)
+          PopupMenuItem<String>(
+            value: 'new_session',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.newSession,
+                  size: 14,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'New session',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (widget.onNewSessionInWorkspace != null &&
+            secondaryWorkspaces.isNotEmpty)
+          for (final ws in secondaryWorkspaces.take(5))
+            PopupMenuItem<String>(
+              value: 'ws:${ws.path}',
+              height: 32,
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.call_split_rounded,
+                    size: 13.5,
+                    color: colors.accentSecondary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'New in ${ws.displayLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        if (hasSessionItems && hasManageItems)
+          const PopupMenuDivider(height: 8),
+        if (widget.onRefreshWorktrees != null)
+          PopupMenuItem<String>(
+            value: 'refresh_worktrees',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.refresh,
+                  size: 13.5,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Refresh worktrees',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (widget.onRename != null)
+          PopupMenuItem<String>(
+            value: 'rename',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.edit,
+                  size: 13.5,
+                  color: colors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Rename',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (widget.onTogglePin != null)
+          PopupMenuItem<String>(
+            value: 'pin',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.push_pin_outlined,
+                  size: 13.5,
+                  color: folder.pinned
+                      ? colors.accentPrimary
+                      : colors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    folder.pinned ? 'Unpin' : 'Pin',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if ((hasSessionItems || hasManageItems) && widget.onRemove != null)
+          const PopupMenuDivider(height: 8),
+        if (widget.onRemove != null)
+          PopupMenuItem<String>(
+            value: 'remove',
+            height: 32,
+            child: Row(
+              children: [
+                Icon(
+                  PolyglotIcons.close,
+                  size: 13.5,
+                  color: colors.statusDanger,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Remove from Projects',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.statusDanger,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (!mounted) return;
+    setState(() => _menuOpen = false);
+    if (action == null) return;
+    if (action.startsWith('ws:')) {
+      widget.onNewSessionInWorkspace?.call(action.substring(3));
+      return;
+    }
+    switch (action) {
+      case 'new_session':
+        widget.onNewSession?.call();
+      case 'refresh_worktrees':
+        widget.onRefreshWorktrees?.call();
+      case 'rename':
+        widget.onRename?.call();
+      case 'pin':
+        widget.onTogglePin?.call();
+      case 'remove':
+        widget.onRemove?.call();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -957,215 +1194,16 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                             (widget.onRename != null ||
                                 widget.onTogglePin != null ||
                                 widget.onRemove != null))
-                          Theme(
-                            data: Theme.of(context).copyWith(
-                              hoverColor: Colors.transparent,
-                              splashColor: Colors.transparent,
-                              highlightColor: Colors.transparent,
-                            ),
-                            child: PopupMenuButton<String>(
-                              tooltip: 'Folder actions',
-                              padding: EdgeInsets.zero,
-                              offset: const Offset(0, 26),
-                              color: colors.bgElevated,
-                              surfaceTintColor: Colors.transparent,
-                              onOpened: () => setState(() => _menuOpen = true),
-                              onCanceled: () =>
-                                  setState(() => _menuOpen = false),
-                              onSelected: (action) {
-                                setState(() => _menuOpen = false);
-                                if (action.startsWith('ws:')) {
-                                  widget.onNewSessionInWorkspace?.call(
-                                    action.substring(3),
-                                  );
-                                  return;
-                                }
-                                switch (action) {
-                                  case 'new_session':
-                                    widget.onNewSession?.call();
-                                  case 'refresh_worktrees':
-                                    widget.onRefreshWorktrees?.call();
-                                  case 'rename':
-                                    widget.onRename?.call();
-                                  case 'pin':
-                                    widget.onTogglePin?.call();
-                                  case 'remove':
-                                    widget.onRemove?.call();
-                                }
-                              },
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(9),
-                                side: BorderSide(
-                                  color: colors.borderSubtle.withValues(
-                                    alpha: 0.75,
-                                  ),
-                                ),
-                              ),
-                              elevation: 8,
-                              itemBuilder: (context) {
-                                final secondaryWorkspaces = widget.workspaces
-                                    .where(
-                                      (ws) => !WorkspaceService.samePath(
-                                        ws.path,
-                                        folder.rootPath,
-                                      ),
-                                    )
-                                    .toList(growable: false);
-                                return <PopupMenuEntry<String>>[
-                                  if (widget.onNewSession != null)
-                                    PopupMenuItem<String>(
-                                      value: 'new_session',
-                                      height: 32,
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            PolyglotIcons.newSession,
-                                            size: 14,
-                                            color: colors.textSecondary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'New session',
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.textPrimary,
-                                              size: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (widget.onNewSessionInWorkspace != null &&
-                                      secondaryWorkspaces.isNotEmpty)
-                                    for (final ws in secondaryWorkspaces.take(
-                                      5,
-                                    ))
-                                      PopupMenuItem<String>(
-                                        value: 'ws:${ws.path}',
-                                        height: 32,
-                                        child: Row(
-                                          children: [
-                                            Icon(
-                                              Icons.call_split_rounded,
-                                              size: 13.5,
-                                              color: colors.accentSecondary,
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: Text(
-                                                'New in ${ws.displayLabel}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style:
-                                                    PolyglotTypography.uiLabel(
-                                                      colors.textPrimary,
-                                                      size: 12,
-                                                    ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                  if (widget.onRefreshWorktrees != null)
-                                    PopupMenuItem<String>(
-                                      value: 'refresh_worktrees',
-                                      height: 32,
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            PolyglotIcons.refresh,
-                                            size: 13.5,
-                                            color: colors.textSecondary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'Refresh worktrees',
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.textPrimary,
-                                              size: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (widget.onRename != null)
-                                    PopupMenuItem<String>(
-                                      value: 'rename',
-                                      height: 32,
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            PolyglotIcons.edit,
-                                            size: 13.5,
-                                            color: colors.textSecondary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'Rename',
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.textPrimary,
-                                              size: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (widget.onTogglePin != null)
-                                    PopupMenuItem<String>(
-                                      value: 'pin',
-                                      height: 32,
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            Icons.push_pin_outlined,
-                                            size: 13.5,
-                                            color: folder.pinned
-                                                ? colors.accentPrimary
-                                                : colors.textSecondary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            folder.pinned ? 'Unpin' : 'Pin',
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.textPrimary,
-                                              size: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  if (widget.onRemove != null)
-                                    PopupMenuItem<String>(
-                                      value: 'remove',
-                                      height: 32,
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            PolyglotIcons.close,
-                                            size: 13.5,
-                                            color: colors.statusDanger,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'Remove from Projects',
-                                            style: PolyglotTypography.uiLabel(
-                                              colors.statusDanger,
-                                              size: 12,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                ];
-                              },
-                              child: _ProjectMenuTriggerIcon(
-                                icon: Icons.more_horiz_rounded,
-                                iconSize: 13.5,
-                                iconColor: colors.textMuted,
-                                hoverIconColor: colors.textPrimary,
-                                hoverBackgroundColor: actionHoverBg,
-                                active: _menuOpen,
-                              ),
-                            ),
+                          _SessionRowActionIcon(
+                            key: _menuButtonKey,
+                            icon: Icons.more_horiz_rounded,
+                            iconSize: 13.5,
+                            tooltip: 'Folder actions',
+                            iconColor: colors.textMuted,
+                            hoverIconColor: colors.textPrimary,
+                            hoverBackgroundColor: actionHoverBg,
+                            active: _menuOpen,
+                            onTap: _openActionsMenu,
                           ),
                       ],
                     ),
@@ -1174,71 +1212,6 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _ProjectMenuTriggerIcon extends StatefulWidget {
-  const _ProjectMenuTriggerIcon({
-    required this.icon,
-    required this.iconSize,
-    required this.iconColor,
-    required this.hoverIconColor,
-    required this.hoverBackgroundColor,
-    this.active = false,
-  });
-
-  final IconData icon;
-  final double iconSize;
-  final Color iconColor;
-  final Color hoverIconColor;
-  final Color hoverBackgroundColor;
-  final bool active;
-
-  @override
-  State<_ProjectMenuTriggerIcon> createState() =>
-      _ProjectMenuTriggerIconState();
-}
-
-final class _ProjectMenuTriggerIconState
-    extends State<_ProjectMenuTriggerIcon> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final highlighted = _hovered || widget.active;
-    final radius = BorderRadius.circular(6);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: SizedBox(
-        width: 22,
-        height: 22,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            AnimatedOpacity(
-              opacity: highlighted ? 1.0 : 0.0,
-              duration: PolyglotMotion.fast(context),
-              curve: PolyglotMotion.easeOut,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: widget.hoverBackgroundColor,
-                  borderRadius: radius,
-                ),
-              ),
-            ),
-            Center(
-              child: Icon(
-                widget.icon,
-                size: widget.iconSize,
-                color: highlighted ? widget.hoverIconColor : widget.iconColor,
-              ),
-            ),
-          ],
         ),
       ),
     );
@@ -1736,6 +1709,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
 
 final class _SessionRowActionIcon extends StatefulWidget {
   const _SessionRowActionIcon({
+    super.key,
     required this.icon,
     required this.iconSize,
     required this.tooltip,
@@ -1743,6 +1717,7 @@ final class _SessionRowActionIcon extends StatefulWidget {
     required this.hoverIconColor,
     required this.hoverBackgroundColor,
     required this.onTap,
+    this.active = false,
   });
 
   final IconData icon;
@@ -1752,6 +1727,7 @@ final class _SessionRowActionIcon extends StatefulWidget {
   final Color hoverIconColor;
   final Color hoverBackgroundColor;
   final VoidCallback onTap;
+  final bool active;
 
   @override
   State<_SessionRowActionIcon> createState() => _SessionRowActionIconState();
@@ -1762,6 +1738,7 @@ final class _SessionRowActionIconState extends State<_SessionRowActionIcon> {
 
   @override
   Widget build(BuildContext context) {
+    final highlighted = _hovered || widget.active;
     final radius = BorderRadius.circular(6);
     return Semantics(
       button: true,
@@ -1783,7 +1760,7 @@ final class _SessionRowActionIconState extends State<_SessionRowActionIcon> {
                 fit: StackFit.expand,
                 children: [
                   AnimatedOpacity(
-                    opacity: _hovered ? 1.0 : 0.0,
+                    opacity: highlighted ? 1.0 : 0.0,
                     duration: PolyglotMotion.fast(context),
                     curve: PolyglotMotion.easeOut,
                     child: DecoratedBox(
@@ -1797,7 +1774,7 @@ final class _SessionRowActionIconState extends State<_SessionRowActionIcon> {
                     child: Icon(
                       widget.icon,
                       size: widget.iconSize,
-                      color: _hovered
+                      color: highlighted
                           ? widget.hoverIconColor
                           : widget.iconColor,
                     ),
