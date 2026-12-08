@@ -36,8 +36,11 @@ uniform bool is_hair = false;
 uniform vec3 face_center_local = vec3(0.0, 1.35, 0.0);
 uniform float blush_strength : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 blush_color : source_color = vec3(0.98, 0.44, 0.52);
+uniform float gloomy_strength : hint_range(0.0, 1.0) = 0.0;
+uniform vec3 gloomy_color : source_color = vec3(0.56, 0.62, 0.80);
 
 varying float v_blush_mask;
+varying float v_gloomy_mask;
 varying vec3 v_bitangent_v;
 
 float _hair_hash11(float p) {
@@ -73,12 +76,15 @@ float _hair_strand_noise(vec2 p) {
 
 void vertex() {
 	v_blush_mask = 0.0;
+	v_gloomy_mask = 0.0;
 	if (is_face) {
 		vec3 rel = VERTEX - face_center_local;
 		float front_w = smoothstep(0.22, 0.72, NORMAL.z);
 		float side_w = exp(-pow((abs(rel.x) - 0.036) / 0.024, 2.0));
 		float height_w = exp(-pow((rel.y + 0.012) / 0.022, 2.0));
 		v_blush_mask = clamp(front_w * side_w * height_w, 0.0, 1.0);
+		float brow_w = smoothstep(-0.015, 0.065, rel.y);
+		v_gloomy_mask = clamp(front_w * brow_w, 0.0, 1.0);
 	}
 	vec3 bv = (MODELVIEW_MATRIX * vec4(BINORMAL, 0.0)).xyz;
 	float bl2 = dot(bv, bv);
@@ -94,6 +100,9 @@ void fragment() {
 	if (is_face && blush_strength > 0.001) {
 		float mask = max(v_blush_mask, smoothstep(0.35, 0.95, tex.a) * step(UV.y, 0.84) * v_blush_mask);
 		base_col = mix(base_col, blush_color, clamp(mask * blush_strength * 0.58, 0.0, 0.72));
+	}
+	if (is_face && gloomy_strength > 0.001) {
+		base_col = mix(base_col, base_col * gloomy_color, clamp(v_gloomy_mask * gloomy_strength * 0.65, 0.0, 0.55));
 	}
 	vec3 orm = use_orm_tex ? texture(orm_tex, UV).rgb : vec3(1.0, 0.78, 0.0);
 	// Subtle baked AO adds crisp garment depth without muddying skin or hair

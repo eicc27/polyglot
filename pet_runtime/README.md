@@ -18,6 +18,10 @@ Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (F
   - Hover brush impulses on cloth, hair, ribbons, and tails
   - Click-and-drag soft spring grab & release on free cloth/tail/hair
   - Headpat rub, tail fluff, cheek poke, and gentle torso tap reactions with auto-blink & blush
+- **Daily state machine, expressions & animated status bubbles** (`scripts/pet_expression_driver.gd`, `scripts/pet_bubble_overlay.gd`, `shaders/pet_face_overlay.gdshader`):
+  - Persistent per-state facial expressions + natural double-blinks + conversational mouth movement + optional 3D curved face decals (blush lines, sweat drops, gloom lines)
+  - Floating billboard emoji/status bubbles (`thinking`, `talking`, `working`, `needs_permission`, `done`, `error`, `sleep`, plus touch reactions) with pack-supplied PNG support and crisp built-in procedural fallbacks
+  - `enter → loop` daily motion sequencing and curated `Daily Emotes` menu via `pet.json`
 - **Localhost NDJSON IPC bridge** (`scripts/pet_ipc_bridge.gd`) ready for Polyglot's `AgentStateEventBus` (`idle`, `thinking`, `talking`, `working`, `needs_permission`, `done`, `error`) and runtime config patches.
 
 ## Running standalone
@@ -62,5 +66,6 @@ godot --path pet_runtime -- \
 - **Left-click on cheek / tail / head:** tap reaction
 - **Left-drag on body (or Alt + Left-drag / Middle-drag anywhere):** carry pet across your desktop
 - **Mouse wheel:** adjust zoom
-- **Right-click:** open preset, framing, animation, and agent-state menu
+- **Right-click:** open agent state, daily emotes, preset, framing, and bubble toggle menu
+- **`Tab`:** cycle Agent States (`idle → thinking → talking → working → needs_permission → done → error → sleep`)
 - **`F`:** toggle Full-Body ↔ Upper-Body framing · **`1/2/3`:** Eco / Balanced / High · **`R`:** reset · **`Esc`:** quit

@@ -27,6 +27,8 @@ class LoadedPet extends RefCounted:
 	var face_materials: Array[ShaderMaterial] = []
 	var outline_materials: Array[ShaderMaterial] = []
 	var manifest: Dictionary = {}
+	var pack_dir: String = ""
+	var expressions_path: String = ""
 	var is_sample_fox: bool = false
 	var display_name: String = "Sample Fox"
 	var bounds: AABB = AABB(Vector3(-0.35, 0.0, -0.35), Vector3(0.7, 1.0, 0.7))
@@ -64,6 +66,7 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 	if cfg.pack_path != "":
 		var pack_dir: String = _resolve_pack_dir(cfg.pack_path)
 		if pack_dir != "":
+			res.pack_dir = pack_dir
 			var man_path: String = pack_dir.path_join("pet.json")
 			if FileAccess.file_exists(man_path):
 				var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(man_path))
@@ -72,14 +75,20 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 					res.display_name = String(res.manifest.get("name", pack_dir.get_file()))
 					var m_rel: String = String(res.manifest.get("model", ""))
 					if m_rel != "" and resolved_model == "":
-						resolved_model = pack_dir.path_join(m_rel)
+						resolved_model = pack_dir.path_join(m_rel).simplify_path()
 					var p_rel: String = String(res.manifest.get("physics", ""))
 					if p_rel != "" and resolved_physics == "":
-						resolved_physics = pack_dir.path_join(p_rel)
+						resolved_physics = pack_dir.path_join(p_rel).simplify_path()
+					var pk_str: String = String(res.manifest.get("physics_key", ""))
+					if pk_str != "" and resolved_physics_key == "":
+						resolved_physics_key = pk_str
+					var e_rel: String = String(res.manifest.get("expressions", ""))
+					if e_rel != "":
+						res.expressions_path = pack_dir.path_join(e_rel).simplify_path()
 					var a_list: Variant = res.manifest.get("extra_animations", [])
 					if a_list is Array:
 						for a_rel in (a_list as Array):
-							extra_anims.append(pack_dir.path_join(String(a_rel)))
+							extra_anims.append(pack_dir.path_join(String(a_rel)).simplify_path())
 			if resolved_model == "":
 				for cand in ["model.glb", "pet.glb", "character.glb"]:
 					if FileAccess.file_exists(pack_dir.path_join(cand)):
@@ -87,6 +96,8 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 						break
 			if resolved_physics == "" and FileAccess.file_exists(pack_dir.path_join("physics.json")):
 				resolved_physics = pack_dir.path_join("physics.json")
+			if res.expressions_path == "" and FileAccess.file_exists(pack_dir.path_join("expressions.json")):
+				res.expressions_path = pack_dir.path_join("expressions.json")
 
 	# 2. Load external glTF/GLB model if supplied; otherwise instantiate built-in Sample Fox
 	if resolved_model != "" and FileAccess.file_exists(resolved_model):

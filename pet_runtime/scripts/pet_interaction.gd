@@ -15,7 +15,7 @@ const PetSampleFox = preload("res://scripts/pet_sample_fox.gd")
 ##   - Click-and-drag soft spring grab & release on cloth/tail/hair
 ##   - Anatomical hit-zone reactions: headpat rub, tail fluff/touch, cheek poke, gentle torso/bust tap
 
-signal zone_reacted(zone_id: String, reaction_name: String)
+signal zone_reacted(zone_id: String, reaction_name: String, bubble_id: String, duration_sec: float)
 signal drag_window_requested
 signal drag_window_ended
 
@@ -90,6 +90,7 @@ var _fox: PetSampleFox
 var _look_mod: LookAtModifier
 
 var _zones: Array[HitZone] = []
+var _reaction_manifest: Dictionary = {}
 
 # Active interaction state
 var _left_down: bool = false
@@ -117,6 +118,8 @@ var _recoil_val: float = 0.0
 var _recoil_vel: float = 0.0
 var _tilt_target: float = 0.0
 var _tilt_cur: float = 0.0
+var _look_weight_target: float = 1.0
+var _look_weight_cur: float = 1.0
 
 
 func setup(cfg: PetConfig, camera: Camera3D, pet: PetLoader.LoadedPet, expr: PetExpressionDriver) -> void:
@@ -127,6 +130,10 @@ func setup(cfg: PetConfig, camera: Camera3D, pet: PetLoader.LoadedPet, expr: Pet
 	_expr = expr
 	_fox = pet.root as PetSampleFox if pet.is_sample_fox else null
 	_zones.clear()
+	_reaction_manifest = {}
+	var rm_v: Variant = pet.manifest.get("reactions", {})
+	if rm_v is Dictionary:
+		_reaction_manifest = (rm_v as Dictionary).duplicate(true)
 	_last_cursor_scr = DisplayServer.mouse_get_position()
 
 	if _look_mod != null and is_instance_valid(_look_mod):
@@ -147,17 +154,25 @@ func setup(cfg: PetConfig, camera: Camera3D, pet: PetLoader.LoadedPet, expr: Pet
 		_build_hit_zones(_skel, pet.manifest)
 
 
-func set_agent_state(state_name: String) -> void:
-	match state_name:
-		"thinking":
-			_tilt_target = 0.14
-		"error":
-			_tilt_target = -0.10
-		"done":
-			_tilt_target = 0.0
-			_nod_vel += 1.6
-		_:
-			_tilt_target = 0.0
+func set_agent_state(state_name: String, state_cfg: Dictionary = {}) -> void:
+	if state_cfg.has("head_tilt"):
+		_tilt_target = float(state_cfg["head_tilt"])
+	else:
+		match state_name:
+			"thinking": _tilt_target = 0.12
+			"error":    _tilt_target = -0.10
+			"sleep":    _tilt_target = 0.14
+			"done":     _tilt_target = 0.0; _nod_vel += 1.5
+			_:          _tilt_target = 0.0
+
+	if state_cfg.has("look_weight"):
+		_look_weight_target = clampf(float(state_cfg["look_weight"]), 0.0, 1.0)
+	else:
+		match state_name:
+			"sleep":    _look_weight_target = 0.0
+			"thinking": _look_weight_target = 0.50
+			"working":  _look_weight_target = 0.60
+			_:          _look_weight_target = 1.0
 
 
 func set_debug_look_override(enabled: bool, norm_xy: Vector2 = Vector2.ZERO) -> void:
@@ -375,36 +390,59 @@ func _raycast_zone(ray_o: Vector3, ray_d: Vector3) -> String:
 
 func _trigger_zone_reaction(zone_id: String, intensity: float) -> void:
 	var react_name: String = "happy"
+	var bubble_id: String = "heart"
+	var cheek_idx: int = -1
+	var dur_sec: float = 2.0
 	match zone_id:
 		"head", "ears":
 			react_name = "happy"
+			bubble_id = "heart"
 			_nod_vel += 2.2 * intensity
 			if _physics != null:
 				_physics.apply_group_impulse("ear", Vector3(0.0, -0.75 * intensity, 0.0))
 				_physics.apply_group_impulse("hair", Vector3(0.0, -0.28 * intensity, 0.12 * intensity))
 		"tail":
 			react_name = "surprised"
+			bubble_id = "alert"
 			_recoil_vel += 1.6 * intensity
 			if _physics != null:
 				var dir_x: float = 1.4 if (Time.get_ticks_msec() % 2 == 0) else -1.4
 				_physics.apply_group_impulse("tail", Vector3(dir_x * intensity, 0.55 * intensity, -0.45 * intensity))
 		"cheek":
 			react_name = "shy"
+			bubble_id = "sakura"
 			_recoil_vel -= 1.8 * intensity
 		"chest":
 			react_name = "shy"
+			bubble_id = "angry"
 			_nod_vel += 0.9 * intensity
 			if _physics != null:
 				_physics.apply_soft_bust_impulse(Vector3(0.0, 0.12 * intensity, -0.09 * intensity))
 		_:
 			react_name = "happy"
+			bubble_id = "heart"
 			_nod_vel += 1.0 * intensity
 
+	# Apply any custom pack reaction mapping from pet.json ("reactions")
+	var custom_v: Variant = _reaction_manifest.get(zone_id, null)
+	if custom_v == null and zone_id == "ears":
+		custom_v = _reaction_manifest.get("head", null)
+	if custom_v is Dictionary:
+		var cd: Dictionary = custom_v as Dictionary
+		if cd.has("expression"):
+			react_name = String(cd["expression"])
+		if cd.has("cheek_overlay"):
+			cheek_idx = int(cd["cheek_overlay"])
+		if cd.has("bubble"):
+			bubble_id = String(cd["bubble"])
+		if cd.has("duration"):
+			dur_sec = float(cd["duration"])
+
 	if _expr != null:
-		_expr.trigger_reaction(react_name, 1.8)
+		_expr.trigger_reaction(react_name, dur_sec, cheek_idx)
 	if _fox != null:
 		_fox.trigger_reaction(zone_id, intensity)
-	zone_reacted.emit(zone_id, react_name)
+	zone_reacted.emit(zone_id, react_name, bubble_id, dur_sec)
 
 
 func _process(delta: float) -> void:
@@ -421,6 +459,7 @@ func _process(delta: float) -> void:
 	_recoil_val = clampf(_recoil_val + _recoil_vel * dt, -0.24, 0.24)
 
 	_tilt_cur = lerpf(_tilt_cur, _tilt_target, clampf(dt * 5.0, 0.0, 1.0))
+	_look_weight_cur = lerpf(_look_weight_cur, _look_weight_target, clampf(dt * 5.0, 0.0, 1.0))
 
 	# Natural human cursor look-at with soft saturation, eye-leads-head spring, and idle relax
 	var want_look: bool = (_cfg != null and _cfg.interaction_level != PetConfig.InteractionLevel.OFF)
@@ -468,12 +507,12 @@ func _process(delta: float) -> void:
 		_fox.set_look_target(_head_look)
 
 	if _look_mod != null:
-		_look_mod.enabled_look = want_look
-		# Natural human comfort range: +-24 deg yaw, +-14 deg pitch
-		_look_mod.head_yaw = _head_look.x * 0.42
-		_look_mod.head_pitch = _head_look.y * 0.24
-		_look_mod.eye_yaw = _eye_look.x * 0.45
-		_look_mod.eye_pitch = _eye_look.y * 0.26
+		_look_mod.enabled_look = want_look and _look_weight_cur > 0.02
+		# Natural human comfort range scaled softly by active daily pose weight
+		_look_mod.head_yaw = _head_look.x * 0.42 * _look_weight_cur
+		_look_mod.head_pitch = _head_look.y * 0.24 * _look_weight_cur
+		_look_mod.eye_yaw = _eye_look.x * 0.45 * _look_weight_cur
+		_look_mod.eye_pitch = _eye_look.y * 0.26 * _look_weight_cur
 		_look_mod.head_nod = _nod_val
 		_look_mod.head_recoil_yaw = _recoil_val
 		_look_mod.head_tilt_roll = _tilt_cur

@@ -330,16 +330,13 @@ func _process(delta: float) -> void:
 			eye_open = lerpf(0.12, 1.0, (_blink_phase - 0.12) / 0.10)
 		else:
 			_blink_phase = -1.0
-	if _happy_timer > 0.0:
+	if _agent_state == "sleep":
+		eye_open = 0.14
+	elif _happy_timer > 0.0 or _agent_state == "done":
 		eye_open = minf(eye_open, 0.42)
 	_eye_l.scale = Vector3(0.86, 1.08 * eye_open, 0.52)
 	_eye_r.scale = Vector3(0.86, 1.08 * eye_open, 0.52)
 
-	# Agent state visual indicators
-	_thought_orb.visible = (_agent_state == "thinking")
-	if _thought_orb.visible:
-		_thought_orb.position.y = 0.30 + sin(_time * 3.5) * 0.04
-	_alert_halo.visible = (_agent_state == "needs_permission")
-	if _alert_halo.visible:
-		_alert_halo.rotation.y = _time * 2.2
-		_alert_halo.position.y = 0.38 + sin(_time * 4.5) * 0.025
+	# Unified floating status bubbles are now rendered by PetBubbleOverlay (keep legacy meshes hidden)
+	_thought_orb.visible = false
+	_alert_halo.visible = false
