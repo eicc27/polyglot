@@ -25,8 +25,8 @@ window/vsync/vsync_mode=1
 [rendering]
 
 renderer/rendering_method="mobile"
+rendering_device/driver.windows="d3d12"
 viewport/transparent_background=true
 anti_aliasing/quality/msaa_3d=2
-anti_aliasing/quality/screen_space_aa=1
 textures/default_filters/anisotropic_filtering_level=3
 lights_and_shadows/directional_shadow/size=1024

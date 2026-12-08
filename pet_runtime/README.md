@@ -1,10 +1,10 @@
 # Polyglot Pet Runtime (M5 Milestone 1)
 
-Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (Mobile Vulkan)** for [Polyglot](../README.md) (see [ADR 0001](../docs/adr/0001-flutter-host-godot-pets.md)).
+Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (Forward Mobile — D3D12 DirectComposition on Windows, Vulkan/Metal elsewhere)** for [Polyglot](../README.md) (see [ADR 0001](../docs/adr/0001-flutter-host-godot-pets.md)).
 
 ## What's included
 
-- **Borderless, transparent, always-on-top desktop window** with zero-GPU-stall 2D silhouette click-through (`DisplayServer.window_set_mouse_passthrough`) and drag-to-carry across the screen with live cloth/hair inertia.
+- **Borderless, transparent, always-on-top HiDPI desktop window** with native D3D12 DirectComposition transparency on Windows, zero-crop dynamic click-through (`WINDOW_FLAG_MOUSE_PASSTHROUGH`), and smooth drag-to-carry with live cloth/hair inertia.
 - **Built-in Sample Fox fallback mascot** (`scripts/pet_sample_fox.gd`) — zero external binary assets needed to launch and test out of the box.
 - **Generic `.glb` / `.gltf` / `.zip` pet loader** (`scripts/pet_loader.gd`) with host-level performance safeguards:
   - Universal quality presets: **Eco / Balanced / High**
@@ -26,6 +26,8 @@ Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (M
 ```bash
 godot --path pet_runtime
 ```
+
+> **Windows transparency note:** Windows defaults to `d3d12` (native DirectComposition premultiplied-alpha swapchains) because NVIDIA's default Vulkan DXGI-layered present mode drops DWM window alpha. If you ever need an OpenGL fallback on older GPUs, append `--rendering-driver opengl3 --rendering-method gl_compatibility`.
 
 ### 2. Load any external `.glb` / `.pet.zip` character locally
 ```bash

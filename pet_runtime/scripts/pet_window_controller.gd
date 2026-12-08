@@ -67,6 +67,7 @@ func apply_window_settings() -> void:
 
 	_window.transparent_bg = true
 	_window.transparent = true
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true)
 	_window.borderless = _cfg.frameless
 	_window.always_on_top = _cfg.always_on_top
 	_apply_aa_and_filtering()
@@ -107,7 +108,11 @@ func apply_performance_settings() -> void:
 
 func _apply_aa_and_filtering() -> void:
 	_window.msaa_3d = _cfg.msaa_3d
-	_window.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if _cfg.preset != PetConfig.Preset.ECO else Viewport.SCREEN_SPACE_AA_DISABLED
+	# Keep screen-space FXAA disabled on transparent windows: FXAA blurs RGB into A=0
+	# background pixels without updating alpha, creating additive fringes under D3D12
+	# DirectComposition premultiplied alpha. Native HiDPI + MSAA 4x resolves RGB+A cleanly.
+	if RenderingServer.get_current_rendering_method() != "gl_compatibility":
+		_window.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	_window.scaling_3d_scale = _cfg.render_scale
 	# Slight negative mipmap bias keeps fine cloth embroidery, hair strands & eyes razor-sharp
 	_window.texture_mipmap_bias = -0.45 if _cfg.preset != PetConfig.Preset.ECO else -0.20

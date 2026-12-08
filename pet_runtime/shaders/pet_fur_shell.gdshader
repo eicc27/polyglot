@@ -42,6 +42,9 @@ void fragment() {
 	float ao = mix(0.72, 1.0, shell_t);
 	ALBEDO = base.rgb * mix(vec3(ao), tip_tint, shell_t * 0.65);
 	ALPHA = smoothstep(taper, taper * 0.45, dist) * mix(0.88, 0.42, shell_t);
+	if (ALPHA < 0.04) {
+		discard;
+	}
 	ROUGHNESS = 0.78;
 }
 
