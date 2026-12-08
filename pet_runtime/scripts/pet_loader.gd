@@ -390,7 +390,7 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 			sm.set_shader_parameter("is_face", is_face)
 			sm.set_shader_parameter("is_eye", is_eye)
 			sm.set_shader_parameter("is_hair", is_hair)
-			sm.set_shader_parameter("hair_spec_strength", 0.30 if is_hair else 0.0)
+			sm.set_shader_parameter("hair_spec_strength", 0.24 if is_hair else 0.0)
 			sm.set_shader_parameter("alpha_scissor", std.alpha_scissor_threshold if is_alpha_cut else 0.0)
 			if is_face:
 				sm.set_shader_parameter("face_center_local", mi.mesh.get_aabb().get_center())
