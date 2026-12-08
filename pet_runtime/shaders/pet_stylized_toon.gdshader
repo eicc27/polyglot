@@ -80,8 +80,10 @@ void vertex() {
 	if (is_face) {
 		vec3 rel = VERTEX - face_center_local;
 		float front_w = smoothstep(0.22, 0.72, NORMAL.z);
-		float side_w = exp(-pow((abs(rel.x) - 0.036) / 0.024, 2.0));
-		float height_w = exp(-pow((rel.y + 0.012) / 0.022, 2.0));
+		float dx = (abs(rel.x) - 0.036) / 0.024;
+		float dy = (rel.y + 0.012) / 0.022;
+		float side_w = exp(-(dx * dx));
+		float height_w = exp(-(dy * dy));
 		v_blush_mask = clamp(front_w * side_w * height_w, 0.0, 1.0);
 		float brow_w = smoothstep(-0.015, 0.065, rel.y);
 		v_gloomy_mask = clamp(front_w * brow_w, 0.0, 1.0);
@@ -118,7 +120,8 @@ void fragment() {
 }
 
 void light() {
-	vec3 n = normalize(NORMAL);
+	float n2 = dot(NORMAL, NORMAL);
+	vec3 n = n2 > 1e-6 ? NORMAL * inversesqrt(n2) : vec3(0.0, 0.0, 1.0);
 	vec3 v = normalize(VIEW);
 	vec3 l = normalize(LIGHT);
 	float ndl = dot(n, l);
@@ -151,21 +154,22 @@ void light() {
 			float glint_n = _hair_strand_noise(vec2(UV.x * 420.0 + 17.3, UV.y * 22.0 + 5.1));
 			float fiber_break = 0.25 + 0.75 * smoothstep(0.28, 0.86, glint_n);
 
-			vec3 h_vec = normalize(l + v);
+			vec3 hv_raw = l + v;
+			vec3 h_vec = dot(hv_raw, hv_raw) > 1e-6 ? normalize(hv_raw) : n;
 			float lit_vis = smoothstep(-0.10, 0.52, ndl) * mix(0.35, 1.0, atten);
 
 			// Primary cuticle lobe (R): delicate silky micro-glints (NO hard foil step!)
 			vec3 t_r = normalize(t_strand + n * (-0.08 + shift_n * 0.20));
 			float tdh_r = clamp(dot(t_r, h_vec), -1.0, 1.0);
 			float sin_r = sqrt(max(0.0, 1.0 - tdh_r * tdh_r));
-			float spec_r = pow(sin_r, 88.0) * fiber_break * lit_vis;
+			float spec_r = pow(max(sin_r, 1e-5), 88.0) * fiber_break * lit_vis;
 			vec3 r_col = mix(ALBEDO * 1.15 + vec3(0.14, 0.11, 0.13), vec3(1.0, 0.97, 0.96), 0.42);
 
 			// Secondary internal scatter lobe (TRT): soft warm pigment-rich silk glow!
 			vec3 t_trt = normalize(t_strand + n * (0.14 + shift_n * 0.22));
 			float tdh_trt = clamp(dot(t_trt, h_vec), -1.0, 1.0);
 			float sin_trt = sqrt(max(0.0, 1.0 - tdh_trt * tdh_trt));
-			float spec_trt = pow(sin_trt, 20.0) * (0.55 + 0.45 * glint_n) * smoothstep(-0.20, 0.50, ndl) * mix(0.45, 1.0, atten);
+			float spec_trt = pow(max(sin_trt, 1e-5), 20.0) * (0.55 + 0.45 * glint_n) * smoothstep(-0.20, 0.50, ndl) * mix(0.45, 1.0, atten);
 			vec3 trt_col = ALBEDO * ALBEDO * 1.35 + ALBEDO * 0.40;
 
 			float s_gain = hair_spec_strength * exposure_gain;
@@ -173,22 +177,24 @@ void light() {
 		}
 	} else {
 		float band = smoothstep(shadow_threshold - shadow_softness, shadow_threshold + shadow_softness, ndl * atten);
-		float term_glow = exp(-pow((ndl * atten - shadow_threshold) / max(shadow_softness * 1.4, 0.06), 2.0));
+		float td = (ndl * atten - shadow_threshold) / max(shadow_softness * 1.4, 0.06);
+		float term_glow = exp(-(td * td));
 		vec3 lit_col = mix(ALBEDO * shadow_tint, ALBEDO, band);
 		lit_col *= mix(vec3(1.0), sss_border_tint, term_glow * 0.35);
 		DIFFUSE_LIGHT += lit_col * LIGHT_COLOR * exposure_gain;
 
 		if (METALLIC > 0.22 && metal_spec_strength > 0.001) {
-			vec3 h = normalize(l + v);
+			vec3 hv_m = l + v;
+			vec3 h = dot(hv_m, hv_m) > 1e-6 ? normalize(hv_m) : n;
 			float ndh = max(dot(n, h), 0.0);
 			float gloss = mix(24.0, 96.0, 1.0 - ROUGHNESS);
-			float spec_v = pow(ndh, gloss) * metal_spec_strength * METALLIC * band;
+			float spec_v = pow(max(ndh, 1e-5), gloss) * metal_spec_strength * METALLIC * band;
 			SPECULAR_LIGHT += mix(vec3(1.0), ALBEDO, 0.5) * LIGHT_COLOR * spec_v * exposure_gain;
 		}
 	}
 
 	// Clean narrow Fresnel rim light (pigment-warmed on hair so it never looks silver/metallic!)
-	float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rim_power);
+	float fres = pow(max(1.0 - clamp(dot(n, v), 0.0, 1.0), 1e-5), rim_power);
 	float rim_mask = smoothstep(-0.20, 0.60, ndl);
 	vec3 eff_rim_col = is_hair ? mix(ALBEDO * 1.15, rim_color, 0.35) : rim_color;
 	float eff_rim_str = is_hair ? rim_strength * 0.55 : rim_strength;

@@ -23,7 +23,9 @@ float hash21(vec2 p) {
 
 void vertex() {
 	float h = shell_t * fur_length_m;
-	VERTEX += normalize(NORMAL) * h;
+	float n2 = dot(NORMAL, NORMAL);
+	vec3 nn = n2 > 1e-6 ? NORMAL * inversesqrt(n2) : vec3(0.0, 1.0, 0.0);
+	VERTEX += nn * h;
 	VERTEX.y -= (shell_t * shell_t) * gravity_droop;
 }
 
@@ -52,6 +54,6 @@ void light() {
 	float ndl = dot(NORMAL, LIGHT);
 	float band = smoothstep(-0.15, 0.25, ndl * ATTENUATION);
 	DIFFUSE_LIGHT += mix(ALBEDO * shadow_tint, ALBEDO, band) * LIGHT_COLOR * 0.56;
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.8);
+	float fres = pow(max(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1e-5), 2.8);
 	SPECULAR_LIGHT += rim_color * fres * rim_strength * (0.4 + 0.6 * shell_t) * ATTENUATION;
 }

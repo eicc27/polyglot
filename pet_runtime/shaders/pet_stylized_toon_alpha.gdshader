@@ -36,7 +36,8 @@ void fragment() {
 }
 
 void light() {
-	vec3 n = normalize(NORMAL);
+	float n2 = dot(NORMAL, NORMAL);
+	vec3 n = n2 > 1e-6 ? NORMAL * inversesqrt(n2) : vec3(0.0, 0.0, 1.0);
 	vec3 v = normalize(VIEW);
 	vec3 l = normalize(LIGHT);
 	float ndl = dot(n, l);
@@ -45,10 +46,11 @@ void light() {
 	vec3 lit_col = mix(ALBEDO * shadow_tint, ALBEDO, band);
 	DIFFUSE_LIGHT += lit_col * LIGHT_COLOR * exposure_gain;
 	if (METALLIC > 0.22 && metal_spec_strength > 0.001) {
-		vec3 h = normalize(l + v);
-		float spec_v = pow(max(dot(n, h), 0.0), mix(24.0, 96.0, 1.0 - ROUGHNESS)) * metal_spec_strength * METALLIC * band;
+		vec3 hv = l + v;
+		vec3 h = dot(hv, hv) > 1e-6 ? normalize(hv) : n;
+		float spec_v = pow(max(dot(n, h), 1e-5), mix(24.0, 96.0, 1.0 - ROUGHNESS)) * metal_spec_strength * METALLIC * band;
 		SPECULAR_LIGHT += mix(vec3(1.0), ALBEDO, 0.5) * LIGHT_COLOR * spec_v;
 	}
-	float fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rim_power);
+	float fres = pow(max(1.0 - clamp(dot(n, v), 0.0, 1.0), 1e-5), rim_power);
 	SPECULAR_LIGHT += rim_color * fres * rim_strength * (0.35 + 0.65 * smoothstep(-0.20, 0.60, ndl)) * atten;
 }

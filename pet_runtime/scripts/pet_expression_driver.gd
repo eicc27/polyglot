@@ -192,12 +192,13 @@ func _clear_overlay() -> void:
 
 
 func _resolve_pack_path(rel_path: String) -> String:
-	if rel_path == "":
+	var norm: String = rel_path.replace("\\", "/")
+	if norm == "":
 		return ""
-	if FileAccess.file_exists(rel_path):
-		return rel_path
+	if FileAccess.file_exists(norm):
+		return norm
 	if _pack_dir != "":
-		var cand: String = _pack_dir.path_join(rel_path).simplify_path()
+		var cand: String = _pack_dir.path_join(norm).simplify_path()
 		if FileAccess.file_exists(cand):
 			return cand
 	return ""

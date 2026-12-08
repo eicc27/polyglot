@@ -1,10 +1,10 @@
 # Polyglot Pet Runtime (M5 Milestone 1)
 
-Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (Forward Mobile — D3D12 DirectComposition on Windows, Vulkan/Metal elsewhere)** for [Polyglot](../README.md) (see [ADR 0001](../docs/adr/0001-flutter-host-godot-pets.md)).
+Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (Forward Mobile — D3D12 DirectComposition on Windows, native Metal on macOS, Vulkan on Linux)** for [Polyglot](../README.md) (see [ADR 0001](../docs/adr/0001-flutter-host-godot-pets.md)).
 
 ## What's included
 
-- **Borderless, transparent, always-on-top HiDPI desktop window** with native D3D12 DirectComposition transparency on Windows, zero-crop dynamic click-through (`WINDOW_FLAG_MOUSE_PASSTHROUGH`), and smooth drag-to-carry with live cloth/hair inertia.
+- **Borderless, transparent, always-on-top HiDPI desktop window** with native D3D12 DirectComposition transparency on Windows and native `CAMetalLayer` / Retina backing-scale support on macOS, zero-crop dynamic click-through (`WINDOW_FLAG_MOUSE_PASSTHROUGH`), and smooth drag-to-carry with live cloth/hair inertia.
 - **Built-in Sample Fox fallback mascot** (`scripts/pet_sample_fox.gd`) — zero external binary assets needed to launch and test out of the box.
 - **Generic `.glb` / `.gltf` / `.zip` pet loader** (`scripts/pet_loader.gd`) with host-level performance safeguards:
   - Universal quality presets: **Eco / Balanced / High**
@@ -31,10 +31,16 @@ Character-agnostic, transparent 3D desktop pet runtime built with **Godot 4.7 (F
 godot --path pet_runtime
 ```
 
-> **Windows transparency note:** Windows defaults to `d3d12` (native DirectComposition premultiplied-alpha swapchains) because NVIDIA's default Vulkan DXGI-layered present mode drops DWM window alpha. If you ever need an OpenGL fallback on older GPUs, append `--rendering-driver opengl3 --rendering-method gl_compatibility`.
+> **Platform transparency notes:**
+> - **Windows:** Defaults to `d3d12` (native DirectComposition premultiplied-alpha swapchains) because NVIDIA's default Vulkan DXGI-layered present mode drops DWM window alpha. For older GPUs, append `--rendering-driver opengl3 --rendering-method gl_compatibility`.
+> - **macOS:** Defaults to native `metal` (`CAMetalLayer` per-pixel transparency + Retina backing-scale sizing). Trackpad pinch-to-zoom and `Ctrl+Click` context menus are supported natively.
 
-### 2. Load any external `.glb` / `.pet.zip` character locally
+### 2. Load any external `.pet.zip` pack or `.glb` character locally
 ```bash
+# Self-contained .pet.zip bundle (macOS / Linux / Windows)
+godot --path pet_runtime -- --pet-pack "/path/to/character.pet.zip"
+
+# Or raw .glb + optional physics sidecar
 godot --path pet_runtime -- \
   --pet-model "/path/to/character.glb" \
   --pet-physics "/path/to/physics.json" \
@@ -65,7 +71,7 @@ godot --path pet_runtime -- \
 - **Left-drag on head:** headpat (head nod + ear wiggle + happy blush)
 - **Left-click on cheek / tail / head:** tap reaction
 - **Left-drag on body (or Alt + Left-drag / Middle-drag anywhere):** carry pet across your desktop
-- **Mouse wheel:** adjust zoom
-- **Right-click:** open agent state, daily emotes, preset, framing, and bubble toggle menu
+- **Mouse wheel / macOS trackpad pinch:** adjust zoom
+- **Right-click (or `Ctrl+Click` on macOS):** open agent state, daily emotes, preset, framing, and bubble toggle menu
 - **`Tab`:** cycle Agent States (`idle → thinking → talking → working → needs_permission → done → error → sleep`)
 - **`F`:** toggle Full-Body ↔ Upper-Body framing · **`1/2/3`:** Eco / Balanced / High · **`R`:** reset · **`Esc`:** quit

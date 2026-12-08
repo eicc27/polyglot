@@ -548,7 +548,10 @@ func _on_config_patch(patch: Dictionary) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+		var is_ctx_click: bool = mb.button_index == MOUSE_BUTTON_RIGHT or (
+			OS.get_name() == "macOS" and mb.button_index == MOUSE_BUTTON_LEFT and mb.ctrl_pressed
+		)
+		if is_ctx_click and mb.pressed:
 			_rebuild_menu_items()
 			_win_ctrl.set_menu_open(true)
 			var scr_p: Vector2i = DisplayServer.mouse_get_position()
@@ -561,6 +564,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_zoom_mul = clampf(_zoom_mul * 1.08, 0.55, 1.75)
+			_win_ctrl.notify_activity()
+			return
+
+	if event is InputEventMagnifyGesture:
+		var mg := event as InputEventMagnifyGesture
+		if mg.factor > 0.05:
+			_zoom_mul = clampf(_zoom_mul / mg.factor, 0.55, 1.75)
 			_win_ctrl.notify_activity()
 			return
 

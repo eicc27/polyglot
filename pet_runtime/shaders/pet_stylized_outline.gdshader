@@ -15,7 +15,9 @@ void vertex() {
 	float cam_dist = max(clip_pos.w, 0.25);
 	float vp_scale = clamp(VIEWPORT_SIZE.y / 720.0, 0.62, 1.15);
 	float world_off = (outline_width_mm * 0.001) * mix(1.0, cam_dist * 0.55, distance_scale) * vp_scale;
-	VERTEX += normalize(NORMAL) * world_off;
+	float n2 = dot(NORMAL, NORMAL);
+	vec3 nn = n2 > 1e-6 ? NORMAL * inversesqrt(n2) : vec3(0.0, 1.0, 0.0);
+	VERTEX += nn * world_off;
 }
 
 void fragment() {

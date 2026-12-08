@@ -61,14 +61,22 @@ func apply_window_settings() -> void:
 	if _window == null or _cfg == null:
 		return
 	var screen_idx: int = DisplayServer.window_get_current_screen()
-	var dpi: int = DisplayServer.screen_get_dpi(screen_idx)
-	var os_scale: float = DisplayServer.screen_get_scale(screen_idx)
-	_dpi_scale = clampf(maxf(os_scale, float(dpi) / 96.0), 1.0, 2.5) if dpi > 0 else maxf(os_scale, 1.0)
+	if OS.get_name() == "macOS":
+		# On macOS, DisplayServer window_set_size / mouse_get_position / screen_get_usable_rect
+		# operate in screen_get_max_scale() backing pixels (2.0 on Retina). Using dpi / 96.0
+		# oversizes 254-PPI MacBook Pro displays by ~25%.
+		_dpi_scale = clampf(DisplayServer.screen_get_max_scale(), 1.0, 3.0)
+	else:
+		var dpi: int = DisplayServer.screen_get_dpi(screen_idx)
+		var os_scale: float = DisplayServer.screen_get_scale(screen_idx)
+		_dpi_scale = clampf(maxf(os_scale, float(dpi) / 96.0), 1.0, 2.5) if dpi > 0 else maxf(os_scale, 1.0)
 
+	# Set borderless BEFORE enabling per-pixel transparency so macOS DisplayServer clears
+	# NSWindow shadow & background color cleanly during set_window_per_pixel_transparency_enabled.
+	_window.borderless = _cfg.frameless
 	_window.transparent_bg = true
 	_window.transparent = true
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true)
-	_window.borderless = _cfg.frameless
 	_window.always_on_top = _cfg.always_on_top
 	_apply_aa_and_filtering()
 
@@ -218,7 +226,7 @@ func _process(delta: float) -> void:
 		if _dragging or _menu_open:
 			_set_passthrough(false)
 			_hover_grace_sec = 0.25
-		elif inside_win and _is_cursor_over_character(Vector2(cur_mouse_scr - win_pos)):
+		elif inside_win and _is_cursor_over_character(Vector2(cur_mouse_scr - win_pos), win_sz):
 			_set_passthrough(false)
 			_hover_grace_sec = 0.16
 		else:
@@ -228,11 +236,16 @@ func _process(delta: float) -> void:
 				_set_passthrough(true)
 
 
-func _is_cursor_over_character(local_px: Vector2) -> bool:
+func _is_cursor_over_character(local_px: Vector2, win_sz: Vector2i) -> bool:
 	if _camera == null or _target_root == null:
 		return false
-	var ray_o: Vector3 = _camera.project_ray_origin(local_px)
-	var ray_d: Vector3 = _camera.project_ray_normal(local_px)
+	var vp_sz: Vector2 = _window.get_visible_rect().size
+	var vp_px := Vector2(
+		local_px.x * (vp_sz.x / float(maxi(win_sz.x, 1))),
+		local_px.y * (vp_sz.y / float(maxi(win_sz.y, 1)))
+	)
+	var ray_o: Vector3 = _camera.project_ray_origin(vp_px)
+	var ray_d: Vector3 = _camera.project_ray_normal(vp_px)
 
 	if _target_skel != null and _target_skel.get_bone_count() > 0:
 		var sk_xf: Transform3D = _target_skel.global_transform

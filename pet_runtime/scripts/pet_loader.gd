@@ -73,22 +73,22 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 				if parsed is Dictionary:
 					res.manifest = parsed
 					res.display_name = String(res.manifest.get("name", pack_dir.get_file()))
-					var m_rel: String = String(res.manifest.get("model", ""))
+					var m_rel: String = String(res.manifest.get("model", "")).replace("\\", "/")
 					if m_rel != "" and resolved_model == "":
 						resolved_model = pack_dir.path_join(m_rel).simplify_path()
-					var p_rel: String = String(res.manifest.get("physics", ""))
+					var p_rel: String = String(res.manifest.get("physics", "")).replace("\\", "/")
 					if p_rel != "" and resolved_physics == "":
 						resolved_physics = pack_dir.path_join(p_rel).simplify_path()
 					var pk_str: String = String(res.manifest.get("physics_key", ""))
 					if pk_str != "" and resolved_physics_key == "":
 						resolved_physics_key = pk_str
-					var e_rel: String = String(res.manifest.get("expressions", ""))
+					var e_rel: String = String(res.manifest.get("expressions", "")).replace("\\", "/")
 					if e_rel != "":
 						res.expressions_path = pack_dir.path_join(e_rel).simplify_path()
 					var a_list: Variant = res.manifest.get("extra_animations", [])
 					if a_list is Array:
 						for a_rel in (a_list as Array):
-							extra_anims.append(pack_dir.path_join(String(a_rel)).simplify_path())
+							extra_anims.append(pack_dir.path_join(String(a_rel).replace("\\", "/")).simplify_path())
 			if resolved_model == "":
 				for cand in ["model.glb", "pet.glb", "character.glb"]:
 					if FileAccess.file_exists(pack_dir.path_join(cand)):
@@ -167,28 +167,88 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 
 
 func _resolve_pack_dir(pack_path: String) -> String:
-	if DirAccess.dir_exists_absolute(pack_path):
-		return pack_path
-	if FileAccess.file_exists(pack_path) and pack_path.to_lower().ends_with(".zip"):
+	var norm_path: String = pack_path.replace("\\", "/")
+	if DirAccess.dir_exists_absolute(norm_path):
+		return _unwrap_single_pack_subdir(norm_path)
+	if FileAccess.file_exists(norm_path) and norm_path.to_lower().ends_with(".zip"):
+		var f_chk := FileAccess.open(norm_path, FileAccess.READ)
+		var zip_len: int = f_chk.get_length() if f_chk != null else 0
+		if f_chk != null:
+			f_chk.close()
+		var zip_mtime: int = FileAccess.get_modified_time(norm_path)
+		var stamp_str: String = "%d:%d" % [zip_len, zip_mtime]
+
+		var extract_dir: String = OS.get_user_data_dir().path_join("pet_pack_cache").path_join(str(norm_path.hash()))
+		var stamp_path: String = extract_dir.path_join(".pack_stamp")
+		if FileAccess.file_exists(stamp_path) and FileAccess.get_file_as_string(stamp_path).strip_edges() == stamp_str:
+			_temp_extract_dir = extract_dir
+			return _unwrap_single_pack_subdir(extract_dir)
+
 		var zr := ZIPReader.new()
-		if zr.open(pack_path) != OK:
-			push_warning("[PetLoader] Could not open zip pack: %s" % pack_path)
+		if zr.open(norm_path) != OK:
+			push_warning("[PetLoader] Could not open zip pack: %s" % norm_path)
 			return ""
-		var extract_dir: String = OS.get_user_data_dir().path_join("pet_pack_cache").path_join(str(pack_path.hash()))
+		if DirAccess.dir_exists_absolute(extract_dir):
+			_clear_dir_recursive(extract_dir)
 		DirAccess.make_dir_recursive_absolute(extract_dir)
 		for fpath in zr.get_files():
-			if fpath.ends_with("/") or fpath.contains(".."):
+			var rel: String = fpath.replace("\\", "/")
+			if rel.ends_with("/") or rel.contains("..") or rel.begins_with("__MACOSX/") or rel.get_file() == ".DS_Store":
 				continue
-			var out_path: String = extract_dir.path_join(fpath)
+			var out_path: String = extract_dir.path_join(rel)
 			DirAccess.make_dir_recursive_absolute(out_path.get_base_dir())
 			var f := FileAccess.open(out_path, FileAccess.WRITE)
 			if f != null:
 				f.store_buffer(zr.read_file(fpath))
 				f.close()
 		zr.close()
+		var sf := FileAccess.open(stamp_path, FileAccess.WRITE)
+		if sf != null:
+			sf.store_string(stamp_str)
+			sf.close()
 		_temp_extract_dir = extract_dir
-		return extract_dir
+		return _unwrap_single_pack_subdir(extract_dir)
 	return ""
+
+
+static func _unwrap_single_pack_subdir(dir_path: String) -> String:
+	if FileAccess.file_exists(dir_path.path_join("pet.json")) or FileAccess.file_exists(dir_path.path_join("model.glb")):
+		return dir_path
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return dir_path
+	var subdirs: Array[String] = []
+	da.list_dir_begin()
+	var nm: String = da.get_next()
+	while nm != "":
+		if nm != "." and nm != ".." and not nm.begins_with(".") and nm != "__MACOSX":
+			if da.current_is_dir():
+				subdirs.append(nm)
+		nm = da.get_next()
+	da.list_dir_end()
+	if subdirs.size() == 1:
+		var cand: String = dir_path.path_join(subdirs[0])
+		if FileAccess.file_exists(cand.path_join("pet.json")) or FileAccess.file_exists(cand.path_join("model.glb")):
+			return cand
+	return dir_path
+
+
+static func _clear_dir_recursive(dir_path: String) -> void:
+	var da := DirAccess.open(dir_path)
+	if da == null:
+		return
+	da.list_dir_begin()
+	var nm: String = da.get_next()
+	while nm != "":
+		if nm != "." and nm != "..":
+			var full: String = dir_path.path_join(nm)
+			if da.current_is_dir():
+				_clear_dir_recursive(full)
+				da.remove(nm)
+			else:
+				da.remove(nm)
+		nm = da.get_next()
+	da.list_dir_end()
 
 
 static func _load_gltf_file(path: String) -> Node3D:
@@ -295,8 +355,8 @@ static func _infer_generic_physics_dict(skel: Skeleton3D) -> Dictionary:
 			for cb in chain_bones:
 				used[cb] = true
 			chains.append({
-				"root_bone": skel.get_bone_name(chain_bones[0]),
-				"end_bone": skel.get_bone_name(chain_bones[chain_bones.size() - 1]),
+				"root": skel.get_bone_name(chain_bones[0]),
+				"end": skel.get_bone_name(chain_bones[chain_bones.size() - 1]),
 				"group": matched_grp,
 				"extend_end": true,
 			})

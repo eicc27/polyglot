@@ -369,8 +369,8 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 		var ch_d: Dictionary = ch_v
 		var grp: String = String(ch_d.get("group", "cloth"))
 		var grp_id: int = _group_to_id(grp)
-		var rb_name: String = String(ch_d.get("root", ""))
-		var eb_name: String = String(ch_d.get("end", ""))
+		var rb_name: String = String(ch_d.get("root", ch_d.get("root_bone", "")))
+		var eb_name: String = String(ch_d.get("end", ch_d.get("end_bone", "")))
 		var ext_end: bool = bool(ch_d.get("extend_end", false))
 
 		var low_rb_chk: String = rb_name.to_lower()

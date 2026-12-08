@@ -232,13 +232,14 @@ func _apply_active_bubble(bubble_id: String, force_repop: bool = false) -> void:
 
 
 func _load_pack_texture(rel_path: String) -> Texture2D:
-	if rel_path == "":
+	var norm: String = rel_path.replace("\\", "/")
+	if norm == "":
 		return null
-	if _tex_cache.has(rel_path):
-		return _tex_cache[rel_path] as Texture2D
-	var full_p: String = rel_path
+	if _tex_cache.has(norm):
+		return _tex_cache[norm] as Texture2D
+	var full_p: String = norm
 	if not FileAccess.file_exists(full_p) and _pack_dir != "":
-		full_p = _pack_dir.path_join(rel_path).simplify_path()
+		full_p = _pack_dir.path_join(norm).simplify_path()
 	if not FileAccess.file_exists(full_p):
 		return null
 	var img := Image.load_from_file(full_p)
@@ -247,7 +248,7 @@ func _load_pack_texture(rel_path: String) -> Texture2D:
 	if not img.has_mipmaps():
 		img.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(img)
-	_tex_cache[rel_path] = tex
+	_tex_cache[norm] = tex
 	return tex
 
 
