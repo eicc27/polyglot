@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -346,6 +347,75 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Alpha Investigation'), findsNothing);
       expect(find.text('Parallel Worktree Task'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Hovering a project row preserves fixed row height and renders uniform 22x22 action buttons',
+    (tester) async {
+      final theme = buildPolyglotTheme(
+        brightness: Brightness.light,
+        accentId: 'supernova',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: SidebarPanel(
+                isOpen: true,
+                sessionManager: manager,
+                workspaceService: workspaceService,
+                onNewSession: () {},
+                onNewSessionInFolder: (_) {},
+                onRenameProjectFolder: (_) {},
+                onTogglePinProjectFolder: (_) {},
+                onRemoveProjectFolder: (_) {},
+                onSelectSession: (_) {},
+                onCloseSession: (_) {},
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rowFinder = find.ancestor(
+        of: find.text('Alpha Project'),
+        matching: find.byWidgetPredicate(
+          (w) => w is SizedBox && w.height == 30,
+        ),
+      );
+      expect(rowFinder, findsOneWidget);
+      final heightBefore = tester.getSize(rowFinder).height;
+      expect(heightBefore, 30.0);
+
+      // Hover over the project row to reveal + and ... actions.
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+      await gesture.moveTo(tester.getCenter(rowFinder));
+      await tester.pumpAndSettle();
+
+      final heightWhileHovered = tester.getSize(rowFinder).height;
+      expect(heightWhileHovered, heightBefore);
+
+      final addButton = find.byTooltip('New session in Alpha Project');
+      final menuButton = find.byTooltip('Folder actions');
+      expect(addButton, findsOneWidget);
+      expect(menuButton, findsOneWidget);
+      expect(tester.getSize(addButton), const Size(22, 22));
+      expect(tester.getSize(menuButton), const Size(22, 22));
     },
   );
 }
