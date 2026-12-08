@@ -28,6 +28,7 @@ import '../../design/provider_icon.dart';
 import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
+import '../composer/composer_overlays.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
@@ -70,6 +71,9 @@ final class TranscriptView extends StatefulWidget {
     this.onCloseSearch,
     this.onCopyDiagnostics,
     this.droppedFilesStream,
+    this.availableSessions = const <SessionReferenceOption>[],
+    this.attachmentInbox,
+    this.onOpenSession,
   });
 
   final SessionController controller;
@@ -104,6 +108,9 @@ final class TranscriptView extends StatefulWidget {
   final VoidCallback? onCloseSearch;
   final Future<void> Function()? onCopyDiagnostics;
   final Stream<List<String>>? droppedFilesStream;
+  final List<SessionReferenceOption> availableSessions;
+  final ComposerAttachmentInbox? attachmentInbox;
+  final ValueChanged<String>? onOpenSession;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -122,7 +129,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'transcript-search');
   final Map<String, GlobalKey> _entryKeys = <String, GlobalKey>{};
+  final ComposerAttachmentInbox _localAttachmentInbox = ComposerAttachmentInbox();
+  String? _quoteHighlightEntryId;
+  Timer? _quoteHighlightTimer;
+  int _quoteAttachmentCounter = 0;
   int _knownUpToIndex = 0;
+
+  ComposerAttachmentInbox get _effectiveAttachmentInbox =>
+      widget.attachmentInbox ?? _localAttachmentInbox;
   final Set<String> _revealedDynamicIds = <String>{};
   List<InThreadMatch> _searchMatches = const [];
   int _activeMatchIndex = 0;
@@ -216,11 +230,52 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
   @override
   void dispose() {
+    _quoteHighlightTimer?.cancel();
+    _localAttachmentInbox.dispose();
     widget.controller.removeListener(_onSessionChanged);
     _searchController.dispose();
     _searchFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _enqueueTurnQuote({
+    required AssistantMessageEntry message,
+    required String quotedText,
+    required int turnIndex,
+  }) {
+    final trimmed = quotedText.trim();
+    if (trimmed.isEmpty) return;
+    _effectiveAttachmentInbox.enqueue(
+      ComposerAttachment.quote(
+        id: 'quote-${DateTime.now().microsecondsSinceEpoch}-${++_quoteAttachmentCounter}',
+        sourceSessionId: widget.controller.state.id,
+        sourceEntryId: message.id,
+        quotedText: trimmed,
+        turnIndex: turnIndex > 0 ? turnIndex : null,
+        agentId: message.agentId ?? widget.controller.profile.id,
+      ),
+    );
+  }
+
+  void _jumpToQuotedEntry(String entryId) {
+    final entries = widget.controller.state.entries;
+    final idx = entries.indexWhere((e) => e.id == entryId);
+    if (idx < 0) return;
+    _quoteHighlightTimer?.cancel();
+    setState(() => _quoteHighlightEntryId = entryId);
+    _scrollToMatch(
+      InThreadMatch(
+        entryId: entryId,
+        entryIndex: idx,
+        occurrenceIndexInEntry: 0,
+      ),
+    );
+    _quoteHighlightTimer = Timer(const Duration(milliseconds: 2200), () {
+      if (mounted && _quoteHighlightEntryId == entryId) {
+        setState(() => _quoteHighlightEntryId = null);
+      }
+    });
   }
 
   void _applyIncomingSearchRequest({required bool focusField}) {
@@ -619,8 +674,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
               isSessionBusy: state.isBusy,
               activeGoal: state.activeGoal,
             );
-            final isActiveMatch = activeMatchedEntryId == entry.id;
-            final isMatched = matchedEntryIds.contains(entry.id);
+            final isActiveMatch =
+                activeMatchedEntryId == entry.id ||
+                _quoteHighlightEntryId == entry.id;
+            final isMatched =
+                matchedEntryIds.contains(entry.id) ||
+                _quoteHighlightEntryId == entry.id;
             if (isMatched) {
               item = AnimatedContainer(
                 duration: PolyglotMotion.fast(context),
@@ -913,6 +972,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                 .call(enabled),
                         availableCommands: state.availableCommands,
                         hubSkills: widget.skillsRegistry?.skills ?? const [],
+                        availableSessions: widget.availableSessions,
+                        attachmentInbox: _effectiveAttachmentInbox,
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
@@ -1039,9 +1100,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final UserPromptEntry prompt => _UserPromptCard(
       entry: prompt,
       workspacePath: workspacePath,
+      currentSessionId: state.id,
       showImageThumbnails: widget.showImageThumbnails,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
+      onJumpToEntry: _jumpToQuotedEntry,
+      onOpenSession: widget.onOpenSession,
     ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
@@ -1151,6 +1215,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 _isActiveTurnGoalRun(entries)
             ? GoalOutcome.completed
             : null);
+    var turnIndex = 0;
+    for (var i = 0; i <= index; i++) {
+      if (entries[i] is UserPromptEntry) turnIndex++;
+    }
     final md = _MemoizedMarkdownBody(
       key: ValueKey<String>(message.id),
       data: message.text,
@@ -1163,6 +1231,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
         onOpenFileLink: widget.onOpenFileLink,
         onOpenImageLightbox: widget.onOpenImageLightbox,
       ),
+      onQuoteSelection: !message.isStreaming
+          ? (quoted) => _enqueueTurnQuote(
+              message: message,
+              quotedText: quoted,
+              turnIndex: turnIndex,
+            )
+          : null,
     );
     final footer = showTurnFooter
         ? _TurnStatsFooter(
@@ -1174,6 +1249,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
               widget.controller.state.entries,
               index,
             ),
+            onQuoteTurn: message.text.trim().isNotEmpty
+                ? () {
+                    final text = _collectTurnAssistantText(
+                      widget.controller.state.entries,
+                      index,
+                    );
+                    _enqueueTurnQuote(
+                      message: message,
+                      quotedText: text,
+                      turnIndex: turnIndex,
+                    );
+                  }
+                : null,
           )
         : null;
     final body = (goalOutcome == null && footer == null)
@@ -1437,6 +1525,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
     required this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
+    this.onQuoteSelection,
   });
 
   final String data;
@@ -1444,6 +1533,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
   final String workspacePath;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
+  final ValueChanged<String>? onQuoteSelection;
 
   @override
   State<_MemoizedMarkdownBody> createState() => _MemoizedMarkdownBodyState();
@@ -1520,6 +1610,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
       workspacePath: widget.workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImage: widget.onOpenImage,
+      onQuoteSelection: widget.onQuoteSelection,
     );
   }
 }
@@ -1528,6 +1619,7 @@ final class _TurnStatsFooter extends StatefulWidget {
   const _TurnStatsFooter({
     required this.hasCopyableText,
     required this.buildCopyText,
+    this.onQuoteTurn,
     this.usage,
     this.durationMs,
     this.modelLabel,
@@ -1538,6 +1630,7 @@ final class _TurnStatsFooter extends StatefulWidget {
   final String? modelLabel;
   final bool hasCopyableText;
   final String Function() buildCopyText;
+  final VoidCallback? onQuoteTurn;
 
   @override
   State<_TurnStatsFooter> createState() => _TurnStatsFooterState();
@@ -1692,8 +1785,19 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
                         children: statWidgets,
                       ),
               ),
-              if (widget.hasCopyableText) ...[
+              if (widget.onQuoteTurn != null) ...[
                 const SizedBox(width: 8),
+                PolyglotIconButton(
+                  icon: Icons.format_quote_rounded,
+                  size: 14,
+                  padding: const EdgeInsets.all(4),
+                  tooltip: 'Quote & comment on this turn',
+                  color: colors.textMuted,
+                  onPressed: widget.onQuoteTurn!,
+                ),
+              ],
+              if (widget.hasCopyableText) ...[
+                const SizedBox(width: 4),
                 PolyglotIconButton(
                   icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
                   size: 13.5,
@@ -1752,17 +1856,23 @@ final class _UserPromptCard extends StatefulWidget {
   const _UserPromptCard({
     required this.entry,
     required this.workspacePath,
+    this.currentSessionId,
     this.showImageThumbnails = true,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
+    this.onJumpToEntry,
+    this.onOpenSession,
   });
 
   final UserPromptEntry entry;
   final String workspacePath;
+  final String? currentSessionId;
   final bool showImageThumbnails;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
+  final ValueChanged<String>? onJumpToEntry;
+  final ValueChanged<String>? onOpenSession;
 
   @override
   State<_UserPromptCard> createState() => _UserPromptCardState();
@@ -1842,6 +1952,8 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     PromptAttachmentSummary att,
   ) {
     final isImage = att.kind == ComposerAttachmentKind.image;
+    final isSession = att.kind == ComposerAttachmentKind.session;
+    final isQuote = att.kind == ComposerAttachmentKind.quote;
     final canOpenFile =
         att.kind == ComposerAttachmentKind.file &&
         att.path != null &&
@@ -1850,7 +1962,22 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
         isImage &&
         att.path != null &&
         (widget.onOpenFileLink != null || widget.onOpenImageLightbox != null);
-    final clickable = canOpenFile || canOpenImage;
+    final canOpenSession =
+        isSession &&
+        att.sourceSessionId != null &&
+        att.sourceSessionId!.isNotEmpty &&
+        widget.onOpenSession != null;
+    final canJumpQuote =
+        isQuote &&
+        ((att.sourceSessionId == null ||
+                    att.sourceSessionId == widget.currentSessionId) &&
+                att.sourceEntryId != null &&
+                widget.onJumpToEntry != null ||
+            (att.sourceSessionId != null &&
+                att.sourceSessionId != widget.currentSessionId &&
+                widget.onOpenSession != null));
+    final clickable =
+        canOpenFile || canOpenImage || canOpenSession || canJumpQuote;
 
     Widget? thumb;
     if (isImage && widget.showImageThumbnails && att.path != null) {
@@ -1868,78 +1995,132 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
       }
     }
 
-    return MouseRegion(
-      cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      child: GestureDetector(
-        onTap: canOpenImage
-            ? () => _handleOpenAttachmentImage(att)
-            : (canOpenFile
-                  ? () => widget.onOpenFileLink!(
-                      FileLinkTarget(
-                        path: DesktopWindow.resolveLocalPath(
-                          att.path!,
-                          workspacePath: widget.workspacePath,
-                        ),
-                      ),
-                    )
-                  : null),
-        child: Container(
-          height: thumb != null ? 30 : 24,
-          padding: EdgeInsets.only(
-            left: thumb != null ? 4 : 7,
-            right: 8,
+    final tooltipMessage = switch (att.kind) {
+      ComposerAttachmentKind.quote =>
+        att.quotedText != null && att.quotedText!.isNotEmpty
+            ? (att.quotedText!.length > 260
+                  ? '${att.quotedText!.substring(0, 260)}…'
+                  : att.quotedText!)
+            : att.displayName,
+      ComposerAttachmentKind.session => [
+        'Open referenced session: ${att.displayName}',
+        if (att.projectName != null && att.projectName!.isNotEmpty)
+          att.projectName!,
+      ].join(' · '),
+      _ => att.path ?? att.displayName,
+    };
+
+    VoidCallback? onTap;
+    if (canOpenImage) {
+      onTap = () => _handleOpenAttachmentImage(att);
+    } else if (canOpenFile) {
+      onTap = () => widget.onOpenFileLink!(
+        FileLinkTarget(
+          path: DesktopWindow.resolveLocalPath(
+            att.path!,
+            workspacePath: widget.workspacePath,
           ),
-          decoration: BoxDecoration(
-            color: isDark ? colors.bgSubtle : colors.bgCanvas,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: colors.borderSubtle.withValues(alpha: 0.65),
+        ),
+      );
+    } else if (canOpenSession) {
+      onTap = () => widget.onOpenSession!(att.sourceSessionId!);
+    } else if (canJumpQuote) {
+      onTap = () {
+        if (att.sourceSessionId != null &&
+            att.sourceSessionId != widget.currentSessionId) {
+          widget.onOpenSession?.call(att.sourceSessionId!);
+        } else if (att.sourceEntryId != null) {
+          widget.onJumpToEntry?.call(att.sourceEntryId!);
+        }
+      };
+    }
+
+    return Tooltip(
+      message: tooltipMessage,
+      waitDuration: const Duration(milliseconds: 450),
+      child: MouseRegion(
+        cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            height: thumb != null ? 30 : 24,
+            padding: EdgeInsets.only(
+              left: thumb != null ? 4 : 7,
+              right: 8,
             ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (thumb != null)
-                ClipRRect(borderRadius: BorderRadius.circular(4), child: thumb)
-              else if (att.kind == ComposerAttachmentKind.folder)
-                const PolyglotFolderIcon(size: 12.5)
-              else if (att.kind == ComposerAttachmentKind.file)
-                PolyglotFileIcon(
-                  filePath: att.path ?? att.displayName,
-                  size: 12.5,
-                )
-              else
-                Icon(
-                  Icons.image_outlined,
-                  size: 12.5,
-                  color: colors.textMuted,
-                ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 180),
-                  child: Text(
-                    att.displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 11,
+            decoration: BoxDecoration(
+              color: isDark ? colors.bgSubtle : colors.bgCanvas,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: isSession
+                    ? colors.accentPrimary.withValues(alpha: 0.35)
+                    : (isQuote
+                          ? colors.accentSecondary.withValues(alpha: 0.38)
+                          : colors.borderSubtle.withValues(alpha: 0.65)),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (thumb != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: thumb,
+                  )
+                else if (att.kind == ComposerAttachmentKind.session)
+                  Icon(
+                    Icons.forum_outlined,
+                    size: 12.5,
+                    color: colors.accentPrimary,
+                  )
+                else if (att.kind == ComposerAttachmentKind.quote)
+                  Icon(
+                    Icons.format_quote_rounded,
+                    size: 13,
+                    color: colors.accentSecondary,
+                  )
+                else if (att.kind == ComposerAttachmentKind.folder)
+                  const PolyglotFolderIcon(size: 12.5)
+                else if (att.kind == ComposerAttachmentKind.file)
+                  PolyglotFileIcon(
+                    filePath: att.path ?? att.displayName,
+                    size: 12.5,
+                  )
+                else
+                  Icon(
+                    Icons.image_outlined,
+                    size: 12.5,
+                    color: colors.textMuted,
+                  ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isQuote ? 240 : 180,
+                    ),
+                    child: Text(
+                      att.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (canOpenImage && thumb != null) ...[
-                const SizedBox(width: 6),
-                Text(
-                  widget.onOpenFileLink != null ? 'Preview' : 'Lightbox',
-                  style: PolyglotTypography.mono(
-                    colors.textMuted,
-                    size: 9.5,
+                if (canOpenImage && thumb != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    widget.onOpenFileLink != null ? 'Preview' : 'Lightbox',
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

@@ -211,7 +211,10 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.tap(find.text('Create & Add'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (created == null && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
       });
       await tester.pumpAndSettle();
 

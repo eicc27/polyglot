@@ -101,6 +101,8 @@ final class ComposerBar extends StatefulWidget {
     this.onClearQueuedPrompts,
     this.onPauseQueue,
     this.onResumeQueue,
+    this.availableSessions = const <SessionReferenceOption>[],
+    this.attachmentInbox,
   });
 
   final TextEditingController controller;
@@ -113,6 +115,8 @@ final class ComposerBar extends StatefulWidget {
   final bool isBusy;
   final String? workspacePath;
   final List<WorkspaceEntry> recentWorkspaces;
+  final List<SessionReferenceOption> availableSessions;
+  final ComposerAttachmentInbox? attachmentInbox;
   final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
@@ -224,7 +228,11 @@ final class _ComposerBarState extends State<ComposerBar> {
   int? _dismissedMentionOffset;
   String? _dismissedMentionToken;
   List<WorkspaceContextItem> _mentionMatches = const [];
+  List<SessionReferenceOption> _mentionSessionMatches = const [];
   int _mentionSelectedIndex = 0;
+
+  int get _mentionTotalCount =>
+      _mentionSessionMatches.length + _mentionMatches.length;
   bool _mentionScanning = false;
   int _mentionSearchEpoch = 0;
 
@@ -260,6 +268,21 @@ final class _ComposerBarState extends State<ComposerBar> {
     _previewFocusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
     _subscribeDroppedFiles();
+    widget.attachmentInbox?.addListener(_drainAttachmentInbox);
+    _drainAttachmentInbox(focusComposer: false);
+  }
+
+  void _drainAttachmentInbox({bool focusComposer = true}) {
+    final inbox = widget.attachmentInbox;
+    if (inbox == null || !inbox.hasPending) return;
+    final incoming = inbox.takePending();
+    if (incoming.isEmpty || !mounted) return;
+    _addUniqueAttachments(incoming);
+    if (focusComposer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.focusNode.requestFocus();
+      });
+    }
   }
 
   void _subscribeDroppedFiles() {
@@ -297,13 +320,20 @@ final class _ComposerBarState extends State<ComposerBar> {
     setState(() {
       for (final att in incoming) {
         final dup =
-            att.path != null &&
-            _attachments.any(
-              (existing) =>
-                  existing.path != null &&
-                  existing.path == att.path &&
-                  existing.kind == att.kind,
-            );
+            (att.path != null &&
+                _attachments.any(
+                  (existing) =>
+                      existing.path != null &&
+                      existing.path == att.path &&
+                      existing.kind == att.kind,
+                )) ||
+            (att.kind == ComposerAttachmentKind.session &&
+                att.sourceSessionId != null &&
+                _attachments.any(
+                  (existing) =>
+                      existing.kind == ComposerAttachmentKind.session &&
+                      existing.sourceSessionId == att.sourceSessionId,
+                ));
         if (!dup) {
           _attachments.add(att);
         }
@@ -324,6 +354,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     if (oldWidget.droppedFilesStream != widget.droppedFilesStream) {
       _subscribeDroppedFiles();
+    }
+    if (oldWidget.attachmentInbox != widget.attachmentInbox) {
+      oldWidget.attachmentInbox?.removeListener(_drainAttachmentInbox);
+      widget.attachmentInbox?.addListener(_drainAttachmentInbox);
+      _drainAttachmentInbox(focusComposer: false);
     }
     if (oldWidget.isBusy != widget.isBusy) {
       final nextBusy = widget.isBusy;
@@ -350,6 +385,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   @override
   void dispose() {
+    widget.attachmentInbox?.removeListener(_drainAttachmentInbox);
     unawaited(_droppedFilesSub?.cancel());
     widget.focusNode.removeListener(_onFocusChange);
     _previewFocusNode.removeListener(_onFocusChange);
@@ -535,9 +571,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     _clearSlashState();
 
-    // 2. Check `@` workspace mention trigger
+    // 2. Check `@` context mention trigger (sessions + workspace files/folders)
     final ws = widget.workspacePath;
-    if (ws != null && ws.isNotEmpty) {
+    final hasWs = ws != null && ws.isNotEmpty;
+    final hasSessions = widget.availableSessions.isNotEmpty;
+    if (hasWs || hasSessions) {
       final atMatch = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(beforeCursor);
       if (atMatch != null) {
         final query = atMatch.group(1) ?? '';
@@ -547,11 +585,20 @@ final class _ComposerBarState extends State<ComposerBar> {
           _clearMentionState();
           return;
         }
-        if (_activeMentionQuery != query || _mentionStartOffset != atIndex) {
+        final sessionMatches = _filterSessionMentions(query);
+        if (_activeMentionQuery != query ||
+            _mentionStartOffset != atIndex ||
+            sessionMatches.length != _mentionSessionMatches.length) {
           _activeMentionQuery = query;
           _mentionStartOffset = atIndex;
+          _mentionSessionMatches = sessionMatches;
           _mentionSelectedIndex = 0;
-          unawaited(_runWorkspaceSearch(ws, query));
+          if (hasWs) {
+            unawaited(_runWorkspaceSearch(ws, query));
+          } else {
+            _mentionMatches = const [];
+            _mentionScanning = false;
+          }
         }
         return;
       }
@@ -559,10 +606,33 @@ final class _ComposerBarState extends State<ComposerBar> {
     _clearMentionState();
   }
 
+  List<SessionReferenceOption> _filterSessionMentions(String query) {
+    final all = widget.availableSessions;
+    if (all.isEmpty) return const <SessionReferenceOption>[];
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      return all.take(5).toList(growable: false);
+    }
+    final tokens = trimmed
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    return all
+        .where((s) {
+          final hay =
+              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.id}'
+                  .toLowerCase();
+          return tokens.every(hay.contains);
+        })
+        .take(6)
+        .toList(growable: false);
+  }
+
   void _clearMentionState() {
     _activeMentionQuery = null;
     _mentionStartOffset = -1;
     _mentionMatches = const [];
+    _mentionSessionMatches = const [];
     _mentionSelectedIndex = 0;
     _mentionScanning = false;
   }
@@ -580,7 +650,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     setState(() {
       _mentionMatches = matches;
       _mentionScanning = false;
-      if (_mentionSelectedIndex >= matches.length) _mentionSelectedIndex = 0;
+      if (_mentionSelectedIndex >= _mentionTotalCount) {
+        _mentionSelectedIndex = 0;
+      }
     });
   }
 
@@ -633,6 +705,45 @@ final class _ComposerBarState extends State<ComposerBar> {
       selection: TextSelection.collapsed(offset: inserted.length),
     );
     setState(_clearSlashState);
+    _syncPopoverOverlay();
+    widget.focusNode.requestFocus();
+  }
+
+  void _applyMentionSession(SessionReferenceOption session) {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    if (_mentionStartOffset >= 0 && _mentionStartOffset <= cursor) {
+      final nextText =
+          '${text.substring(0, _mentionStartOffset)}${text.substring(cursor)}';
+      widget.controller.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: _mentionStartOffset),
+      );
+    }
+
+    final alreadyAttached = _attachments.any(
+      (a) =>
+          a.kind == ComposerAttachmentKind.session &&
+          a.sourceSessionId == session.id,
+    );
+    if (!alreadyAttached) {
+      _attachments.add(
+        ComposerAttachment.session(
+          id: 'att-${++_attCounter}',
+          sessionId: session.id,
+          title: session.title,
+          projectName: session.projectName,
+          workspacePath: session.workspacePath,
+        ),
+      );
+    }
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
+    _clearMentionState();
+    setState(() {});
     _syncPopoverOverlay();
     widget.focusNode.requestFocus();
   }
@@ -1031,19 +1142,19 @@ final class _ComposerBarState extends State<ComposerBar> {
         _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
-      if (_mentionMatches.isNotEmpty) {
+      if (_mentionTotalCount > 0) {
         if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
           setState(
             () => _mentionSelectedIndex =
-                (_mentionSelectedIndex + 1) % _mentionMatches.length,
+                (_mentionSelectedIndex + 1) % _mentionTotalCount,
           );
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
           setState(
             () => _mentionSelectedIndex =
-                (_mentionSelectedIndex - 1 + _mentionMatches.length) %
-                _mentionMatches.length,
+                (_mentionSelectedIndex - 1 + _mentionTotalCount) %
+                _mentionTotalCount,
           );
           return KeyEventResult.handled;
         }
@@ -1051,7 +1162,15 @@ final class _ComposerBarState extends State<ComposerBar> {
             (event.logicalKey == LogicalKeyboardKey.tab ||
                 event.logicalKey == LogicalKeyboardKey.enter ||
                 event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-          _applyMentionItem(_mentionMatches[_mentionSelectedIndex]);
+          if (_mentionSelectedIndex < _mentionSessionMatches.length) {
+            _applyMentionSession(_mentionSessionMatches[_mentionSelectedIndex]);
+          } else {
+            _applyMentionItem(
+              _mentionMatches[
+                _mentionSelectedIndex - _mentionSessionMatches.length
+              ],
+            );
+          }
           return KeyEventResult.handled;
         }
       }
@@ -2547,9 +2666,11 @@ final class _ComposerBarState extends State<ComposerBar> {
           )
         : WorkspaceMentionPopover(
             query: _activeMentionQuery!,
+            sessions: _mentionSessionMatches,
             items: _mentionMatches,
             selectedIndex: _mentionSelectedIndex,
             isLoading: _mentionScanning,
+            onSelectSession: _applyMentionSession,
             onSelect: _applyMentionItem,
             maxHeight: maxHeight,
             margin: EdgeInsets.zero,

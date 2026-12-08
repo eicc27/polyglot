@@ -1,0 +1,371 @@
+import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/composer_attachment.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/polyglot_db.dart';
+import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/l10n/l10n.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/workspace_service.dart';
+import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/design/glow_layer.dart';
+import 'package:polyglot/ui/design/polyglot_icons.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/composer/composer_bar.dart';
+import 'package:polyglot/ui/features/composer/composer_overlays.dart';
+import 'package:polyglot/ui/features/transcript/transcript_view.dart';
+import 'package:polyglot/ui/shell/sidebar_panel.dart';
+
+final class _NoopProcessRunner implements ProcessRunner {
+  const _NoopProcessRunner();
+
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const <String>[],
+  }) async => null;
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => throw UnimplementedError();
+}
+
+void main() {
+  testWidgets(
+    '@ mention picker in ComposerBar searches and attaches SessionReferenceOption even without a workspace folder',
+    (tester) async {
+      final controller = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      String? submittedText;
+      List<ComposerAttachment> submittedAttachments = const [];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: Center(
+                child: SizedBox(
+                  width: 660,
+                  child: ComposerBar(
+                    controller: controller,
+                    focusNode: focusNode,
+                    heroMode: true,
+                    agentId: 'agy',
+                    agentName: 'Antigravity',
+                    providerKind: AgentProviderKind.antigravity,
+                    isAgentReady: true,
+                    isBusy: false,
+                    workspacePath: null,
+                    recentWorkspaces: const [],
+                    availableSessions: const <SessionReferenceOption>[
+                      SessionReferenceOption(
+                        id: 'sess-alpha',
+                        title: 'Auth Token Debugging',
+                        projectName: 'Managed Agents',
+                        worktreeBranch: 'fix/auth-skew',
+                      ),
+                      SessionReferenceOption(
+                        id: 'sess-beta',
+                        title: 'UI Theme Polish',
+                        projectName: 'Polyglot',
+                      ),
+                    ],
+                    onSubmit: (text, atts) {
+                      submittedText = text;
+                      submittedAttachments = atts;
+                    },
+                    onStop: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Type `@auth` -> popover shows matching Session option.
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), '@auth');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Auth Token Debugging'), findsOneWidget);
+      expect(find.text('Session'), findsOneWidget);
+      expect(find.text('UI Theme Polish'), findsNothing);
+
+      // Tap the session option -> attaches `.session` chip and clears `@auth`.
+      await tester.tap(find.text('Auth Token Debugging'));
+      await tester.pumpAndSettle();
+
+      expect(controller.text, isEmpty);
+      expect(find.text('Auth Token Debugging'), findsOneWidget);
+
+      // Type follow-up comment and submit.
+      await tester.enterText(
+        find.byType(TextField),
+        'Compare this with the previous findings.',
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(PolyglotIcons.send));
+      await tester.pumpAndSettle();
+
+      expect(submittedText, 'Compare this with the previous findings.');
+      expect(submittedAttachments.length, 1);
+      expect(submittedAttachments.first.kind, ComposerAttachmentKind.session);
+      expect(submittedAttachments.first.sourceSessionId, 'sess-alpha');
+    },
+  );
+
+  testWidgets(
+    'TranscriptView quotes assistant turns & code blocks into ComposerBar and renders clickable session/quote chips',
+    (tester) async {
+      final db = PolyglotDatabase.inMemory();
+      final eventBus = AgentStateEventBus();
+      final manager = SessionManager(
+        processRunner: const _NoopProcessRunner(),
+        eventBus: eventBus,
+        database: db,
+      );
+      final composerCtrl = TextEditingController();
+      final composerFocus = FocusNode();
+      addTearDown(() async {
+        composerCtrl.dispose();
+        composerFocus.dispose();
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+      });
+
+      final now = DateTime.now().toUtc();
+      db.saveSession(
+        SessionSnapshot(
+          id: 'sess-quote-ui',
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: '',
+          title: 'Review Session',
+          status: SessionStatus.idle,
+          activityState: AgentActivityState.done,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'u-1',
+              timestamp: now.subtract(const Duration(minutes: 2)),
+              text: 'Check auth logic',
+              attachments: const <PromptAttachmentSummary>[
+                PromptAttachmentSummary(
+                  kind: ComposerAttachmentKind.session,
+                  displayName: 'Sibling Auth Thread',
+                  sourceSessionId: 'sess-sibling-99',
+                  projectName: 'Backend',
+                ),
+              ],
+            ),
+            AssistantMessageEntry(
+              id: 'a-1',
+              timestamp: now.subtract(const Duration(minutes: 1)),
+              text:
+                  'Here is the proposed verifier:\n\n```dart\nfinal skew = Duration(seconds: 30);\n```',
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+              modelLabel: 'Gemini 4 Neon',
+            ),
+          ],
+          createdAt: now.subtract(const Duration(minutes: 2)),
+          updatedAt: now,
+        ),
+      );
+      manager.restoreFromDatabase();
+      final sessionCtrl = manager.sessionById('sess-quote-ui')!;
+      sessionCtrl.ensureEntriesLoaded();
+
+      String? openedSessionId;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: TranscriptView(
+                controller: sessionCtrl,
+                composerController: composerCtrl,
+                composerFocusNode: composerFocus,
+                recentWorkspaces: const [],
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+                onOpenSession: (id) => openedSessionId = id,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Sent session reference chip is clickable and opens referenced session.
+      expect(find.text('Sibling Auth Thread'), findsOneWidget);
+      await tester.tap(find.text('Sibling Auth Thread'));
+      await tester.pump();
+      expect(openedSessionId, 'sess-sibling-99');
+
+      // 2. Clicking Quote on the fenced code block attaches a quote pill to composer.
+      expect(find.text('Quote'), findsOneWidget);
+      await tester.tap(find.text('Quote'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Turn 1: ```dart'), findsOneWidget);
+
+      // 3. Clicking the turn footer Quote button attaches a second quote pill.
+      await tester.tap(find.byTooltip('Quote & comment on this turn'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Turn 1: Here is the proposed verifier'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'SidebarPanel reveals Reference in active session button on hovered sibling session',
+    (tester) async {
+      late Directory tempRoot;
+      late SettingsService settingsService;
+      late WorkspaceService workspaceService;
+      late PolyglotDatabase db;
+      late AgentStateEventBus eventBus;
+      late SessionManager manager;
+
+      await tester.runAsync(() async {
+        tempRoot = await Directory.systemTemp.createTemp('polyglot_ref_sb_');
+        settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tempRoot.path, 'settings.json')),
+        );
+        await settingsService.load();
+        workspaceService = WorkspaceService(
+          settingsService: settingsService,
+          enableWorktreeWatchers: false,
+        );
+      });
+      db = PolyglotDatabase.inMemory();
+      eventBus = AgentStateEventBus();
+      manager = SessionManager(
+        processRunner: const _NoopProcessRunner(),
+        eventBus: eventBus,
+        database: db,
+      );
+      addTearDown(() async {
+        await manager.closeAll();
+        manager.dispose();
+        await eventBus.dispose();
+        db.close();
+        workspaceService.dispose();
+        settingsService.dispose();
+        if (tempRoot.existsSync()) {
+          await tempRoot.delete(recursive: true);
+        }
+      });
+
+      final s1 = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Primary Active Session',
+        select: true,
+      );
+      final s2 = manager.createSession(
+        profile: AgentPresets.agy(),
+        workspacePath: '',
+        initialTitle: 'Sibling Research Thread',
+        select: false,
+      );
+      expect(manager.activeSessionId, s1.state.id);
+
+      String? referencedId;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: SidebarPanel(
+                isOpen: true,
+                sessionManager: manager,
+                workspaceService: workspaceService,
+                onNewSession: () {},
+                onSelectSession: (_) {},
+                onCloseSession: (_) {},
+                onReferenceSession: (id) => referencedId = id,
+                onOpenSettings: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Hover over the non-selected sibling session row.
+      final gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+      await gesture.moveTo(tester.getCenter(find.text('Sibling Research Thread')));
+      await tester.pumpAndSettle();
+
+      final refButton = find.byTooltip('Reference in active session');
+      expect(refButton, findsOneWidget);
+      await tester.tap(refButton);
+      await tester.pump();
+      expect(referencedId, s2.state.id);
+    },
+  );
+}

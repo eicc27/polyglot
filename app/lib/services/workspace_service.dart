@@ -63,23 +63,34 @@ final class WorkspaceService extends ChangeNotifier {
     this.maxRecentCount = 10,
     GitWorktreeInspector? worktreeInspector,
     DateTime Function()? clock,
+    this.enableWorktreeWatchers = true,
+    this.worktreeWatchDebounce = const Duration(milliseconds: 350),
   }) : _worktreeInspector = worktreeInspector ?? const GitWorktreeInspector(),
        _clock = clock ?? DateTime.now,
        _activeWorkspacePath = _settingsService.settings.defaultWorkspace {
     _settingsService.addListener(_syncFromSettings);
+    _syncWorktreeWatchers();
   }
 
   final SettingsService _settingsService;
   final int maxRecentCount;
   final GitWorktreeInspector _worktreeInspector;
   final DateTime Function() _clock;
+  final bool enableWorktreeWatchers;
+  final Duration worktreeWatchDebounce;
   String? _activeWorkspacePath;
   bool _explicitlyCleared = false;
+  bool _disposed = false;
   int _idCounter = 0;
 
   /// Cached live Git worktree listings keyed by [ProjectRecord.id].
   final Map<String, List<GitWorktreeEntry>> _worktreeCache =
       <String, List<GitWorktreeEntry>>{};
+
+  /// Event-driven OS filesystem watchers on `<gitCommonDir>` / `<gitCommonDir>/worktrees`.
+  final Map<String, _ProjectWorktreeWatchHandle> _worktreeWatchers =
+      <String, _ProjectWorktreeWatchHandle>{};
+  final Map<String, Timer> _worktreeRefreshTimers = <String, Timer>{};
 
   /// Currently selected workspace directory path, or `null` for folderless chat.
   String? get activeWorkspacePath => _explicitlyCleared
@@ -290,6 +301,7 @@ final class WorkspaceService extends ChangeNotifier {
     if (project == null) return const <GitWorktreeEntry>[];
 
     final discovered = await _worktreeInspector.listWorktrees(project.rootPath);
+    if (_disposed) return const <GitWorktreeEntry>[];
     _worktreeCache[project.id] = discovered;
 
     final detectedCommon = GitWorktreeInspector.resolveGitCommonDirSync(
@@ -311,7 +323,10 @@ final class WorkspaceService extends ChangeNotifier {
         );
       });
     } else {
-      notifyListeners();
+      _syncWorktreeWatchers();
+      if (!_disposed) {
+        notifyListeners();
+      }
     }
 
     return workspacesForProject(project.id);
@@ -751,8 +766,121 @@ final class WorkspaceService extends ChangeNotifier {
   }
 
   void _syncFromSettings() {
+    if (_disposed) return;
     _activeWorkspacePath ??= _settingsService.settings.defaultWorkspace;
+    _syncWorktreeWatchers();
     notifyListeners();
+  }
+
+  /// Reconciles OS-native filesystem watchers on `<gitCommonDir>` and
+  /// `<gitCommonDir>/worktrees` for every registered Git project (zero polling).
+  void _syncWorktreeWatchers() {
+    if (_disposed || !enableWorktreeWatchers || !FileSystemEntity.isWatchSupported) {
+      return;
+    }
+    final activeProjects = _settingsService.settings.projectFolders;
+    final activeIds = <String>{};
+
+    for (final project in activeProjects) {
+      activeIds.add(project.id);
+      final commonDir =
+          project.gitCommonDir ??
+          GitWorktreeInspector.resolveGitCommonDirSync(project.rootPath);
+      if (commonDir == null || commonDir.isEmpty) {
+        _disposeWatcher(project.id);
+        continue;
+      }
+      final commonDirEntity = Directory(commonDir);
+      if (!commonDirEntity.existsSync()) {
+        _disposeWatcher(project.id);
+        continue;
+      }
+      final worktreesDir = p.join(commonDir, 'worktrees');
+      final worktreesExists = Directory(worktreesDir).existsSync();
+      final existing = _worktreeWatchers[project.id];
+      if (existing != null &&
+          _samePath(existing.gitCommonDir, commonDir) &&
+          existing.watchingWorktreesDir == worktreesExists) {
+        continue;
+      }
+      _disposeWatcher(project.id);
+      _attachWatcher(
+        projectId: project.id,
+        gitCommonDir: commonDir,
+        worktreesDir: worktreesDir,
+        watchWorktreesDir: worktreesExists,
+      );
+    }
+
+    final staleIds = _worktreeWatchers.keys
+        .where((id) => !activeIds.contains(id))
+        .toList(growable: false);
+    for (final stale in staleIds) {
+      _disposeWatcher(stale);
+    }
+  }
+
+  void _attachWatcher({
+    required String projectId,
+    required String gitCommonDir,
+    required String worktreesDir,
+    required bool watchWorktreesDir,
+  }) {
+    StreamSubscription<FileSystemEvent>? commonSub;
+    StreamSubscription<FileSystemEvent>? worktreesSub;
+    try {
+      commonSub = Directory(gitCommonDir)
+          .watch(recursive: false)
+          .listen(
+            (event) {
+              final name = p.basename(event.path);
+              if (name == 'worktrees' || name == 'HEAD') {
+                if (name == 'worktrees') {
+                  _syncWorktreeWatchers();
+                }
+                _scheduleWorktreeRefresh(projectId);
+              }
+            },
+            onError: (_) {},
+            cancelOnError: false,
+          );
+      if (watchWorktreesDir) {
+        worktreesSub = Directory(worktreesDir)
+            .watch(recursive: true)
+            .listen(
+              (_) => _scheduleWorktreeRefresh(projectId),
+              onError: (_) {},
+              cancelOnError: false,
+            );
+      }
+    } catch (_) {
+      unawaited(commonSub?.cancel());
+      unawaited(worktreesSub?.cancel());
+      return;
+    }
+
+    _worktreeWatchers[projectId] = _ProjectWorktreeWatchHandle(
+      gitCommonDir: gitCommonDir,
+      watchingWorktreesDir: watchWorktreesDir,
+      commonSub: commonSub,
+      worktreesSub: worktreesSub,
+    );
+  }
+
+  void _scheduleWorktreeRefresh(String projectId) {
+    if (_disposed) return;
+    _worktreeRefreshTimers[projectId]?.cancel();
+    _worktreeRefreshTimers[projectId] = Timer(worktreeWatchDebounce, () {
+      _worktreeRefreshTimers.remove(projectId);
+      if (_disposed) return;
+      unawaited(refreshProjectWorktrees(projectId));
+    });
+  }
+
+  void _disposeWatcher(String projectId) {
+    _worktreeRefreshTimers.remove(projectId)?.cancel();
+    final handle = _worktreeWatchers.remove(projectId);
+    handle?.dispose();
   }
 
   static bool _samePath(String a, String b) {
@@ -765,7 +893,35 @@ final class WorkspaceService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _settingsService.removeListener(_syncFromSettings);
+    for (final timer in _worktreeRefreshTimers.values) {
+      timer.cancel();
+    }
+    _worktreeRefreshTimers.clear();
+    for (final handle in _worktreeWatchers.values) {
+      handle.dispose();
+    }
+    _worktreeWatchers.clear();
     super.dispose();
+  }
+}
+
+final class _ProjectWorktreeWatchHandle {
+  const _ProjectWorktreeWatchHandle({
+    required this.gitCommonDir,
+    required this.watchingWorktreesDir,
+    required this.commonSub,
+    this.worktreesSub,
+  });
+
+  final String gitCommonDir;
+  final bool watchingWorktreesDir;
+  final StreamSubscription<FileSystemEvent> commonSub;
+  final StreamSubscription<FileSystemEvent>? worktreesSub;
+
+  void dispose() {
+    unawaited(commonSub.cancel());
+    unawaited(worktreesSub?.cancel());
   }
 }

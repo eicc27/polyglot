@@ -40,6 +40,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
+    this.onQuoteSelection,
     this.selectable = true,
     this.baseTextStyle,
   });
@@ -53,6 +54,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   /// Invoked when the user clicks an inline image (`path` or `url`).
   final ValueChanged<String>? onOpenImage;
+
+  /// Optional callback invoked when the user selects text and chooses
+  /// `Quote & Comment`, or clicks `Quote` on a fenced code block.
+  final ValueChanged<String>? onQuoteSelection;
   final bool selectable;
   final TextStyle? baseTextStyle;
 
@@ -154,6 +159,12 @@ final class PolyglotMarkdownView extends StatelessWidget {
         );
 
         if (!selectable) return content;
+        if (onQuoteSelection != null) {
+          return _QuotableSelectionArea(
+            onQuoteSelection: onQuoteSelection!,
+            child: content,
+          );
+        }
         return SelectionArea(child: content);
       },
     );
@@ -310,7 +321,19 @@ final class PolyglotMarkdownView extends StatelessWidget {
         },
       );
     }
-    return MarkdownCodeCard(language: name.trim(), code: code);
+    return MarkdownCodeCard(
+      language: name.trim(),
+      code: code,
+      onQuote: onQuoteSelection != null
+          ? () {
+              final fenceLang = name.trim();
+              final snippet = fenceLang.isNotEmpty
+                  ? '```$fenceLang\n$code\n```'
+                  : '```\n$code\n```';
+              onQuoteSelection!(snippet);
+            }
+          : null,
+    );
   }
 
   Widget _buildGptMarkdown(
@@ -1580,4 +1603,54 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
       ),
     );
   }
+}
+
+/// Wraps selectable markdown content with a native context menu action
+/// (`Quote & Comment`) whenever text is selected.
+final class _QuotableSelectionArea extends StatefulWidget {
+  const _QuotableSelectionArea({
+    required this.onQuoteSelection,
+    required this.child,
+  });
+
+  final ValueChanged<String> onQuoteSelection;
+  final Widget child;
+
+  @override
+  State<_QuotableSelectionArea> createState() => _QuotableSelectionAreaState();
+}
+
+final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
+  String _selectedText = '';
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+    onSelectionChanged: (selected) {
+      _selectedText = selected?.plainText ?? '';
+    },
+    contextMenuBuilder: (context, selectableRegionState) {
+      final items = List<ContextMenuButtonItem>.of(
+        selectableRegionState.contextMenuButtonItems,
+      );
+      final quoted = _selectedText.trim();
+      if (quoted.isNotEmpty) {
+        items.insert(
+          0,
+          ContextMenuButtonItem(
+            label: 'Quote & Comment',
+            onPressed: () {
+              selectableRegionState.hideToolbar();
+              selectableRegionState.clearSelection();
+              widget.onQuoteSelection(quoted);
+            },
+          ),
+        );
+      }
+      return AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: selectableRegionState.contextMenuAnchors,
+        buttonItems: items,
+      );
+    },
+    child: widget.child,
+  );
 }

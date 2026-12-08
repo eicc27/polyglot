@@ -91,6 +91,12 @@ final class PromptAttachmentSummary {
     required this.displayName,
     this.path,
     this.sizeLabel,
+    this.sourceSessionId,
+    this.sourceEntryId,
+    this.turnIndex,
+    this.quotedText,
+    this.projectName,
+    this.workspacePath,
   });
 
   factory PromptAttachmentSummary.fromAttachment(ComposerAttachment att) =>
@@ -99,30 +105,58 @@ final class PromptAttachmentSummary {
         displayName: att.displayName,
         path: att.path,
         sizeLabel: att.formattedSize,
+        sourceSessionId: att.sourceSessionId,
+        sourceEntryId: att.sourceEntryId,
+        turnIndex: att.turnIndex,
+        quotedText: att.quotedText,
+        projectName: att.projectName,
+        workspacePath: att.workspacePath,
       );
 
-  factory PromptAttachmentSummary.fromJson(Map<String, Object?> json) =>
-      PromptAttachmentSummary(
-        kind: switch (json['kind']) {
-          'folder' => ComposerAttachmentKind.folder,
-          'image' => ComposerAttachmentKind.image,
-          _ => ComposerAttachmentKind.file,
-        },
-        displayName: (json['displayName'] as String?) ?? 'attachment',
-        path: json['path'] as String?,
-        sizeLabel: json['sizeLabel'] as String?,
-      );
+  factory PromptAttachmentSummary.fromJson(Map<String, Object?> json) {
+    final rawTurn = json['turnIndex'];
+    return PromptAttachmentSummary(
+      kind: switch (json['kind']) {
+        'folder' => ComposerAttachmentKind.folder,
+        'image' => ComposerAttachmentKind.image,
+        'session' => ComposerAttachmentKind.session,
+        'quote' => ComposerAttachmentKind.quote,
+        _ => ComposerAttachmentKind.file,
+      },
+      displayName: (json['displayName'] as String?) ?? 'attachment',
+      path: json['path'] as String?,
+      sizeLabel: json['sizeLabel'] as String?,
+      sourceSessionId: json['sourceSessionId'] as String?,
+      sourceEntryId: json['sourceEntryId'] as String?,
+      turnIndex: rawTurn is num ? rawTurn.toInt() : null,
+      quotedText: json['quotedText'] as String?,
+      projectName: json['projectName'] as String?,
+      workspacePath: json['workspacePath'] as String?,
+    );
+  }
 
   final ComposerAttachmentKind kind;
   final String displayName;
   final String? path;
   final String? sizeLabel;
+  final String? sourceSessionId;
+  final String? sourceEntryId;
+  final int? turnIndex;
+  final String? quotedText;
+  final String? projectName;
+  final String? workspacePath;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'kind': kind.name,
     'displayName': displayName,
     'path': ?path,
     'sizeLabel': ?sizeLabel,
+    'sourceSessionId': ?sourceSessionId,
+    'sourceEntryId': ?sourceEntryId,
+    'turnIndex': ?turnIndex,
+    'quotedText': ?quotedText,
+    'projectName': ?projectName,
+    'workspacePath': ?workspacePath,
   };
 }
 
