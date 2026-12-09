@@ -83,5 +83,28 @@ jobs:
           restore-keys: |
             pods-${{ runner.os }}-
       - run: flutter pub get
+      - name: Resolve webview_cef cache path
+        id: cef-cache
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          CEF_DIR="$("$PY" -c '
+          import json, os, sys
+          target = sys.argv[1]
+          data = json.load(open(".flutter-plugins-dependencies", encoding="utf-8"))
+          for p in data.get("plugins", {}).get(target, []):
+              if p.get("name") == "webview_cef":
+                  sub = os.path.join("macos", "third", "cef") if target == "macos" else os.path.join("third", "cef")
+                  print(os.path.normpath(os.path.join(p["path"], sub)))
+                  break
+          ' "${{ matrix.target }}")"
+          echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
+      - name: Cache CEF 149 runtime & wrapper
+        if: steps.cef-cache.outputs.path != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.cef-cache.outputs.path }}
+          key: cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-
       - run: flutter analyze
       - run: flutter build ${{ matrix.target }} --debug
