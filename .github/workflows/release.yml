@@ -123,9 +123,9 @@ jobs:
           path: |
             app/macos/Pods
             ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
+          key: pods-${{ runner.os }}-release-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
           restore-keys: |
-            pods-${{ runner.os }}-
+            pods-${{ runner.os }}-release-
       - name: Get Flutter dependencies & resolve CEF cache path
         id: cef-cache-mac
         working-directory: app
@@ -154,7 +154,12 @@ jobs:
         shell: bash
         env:
           CEF_WRAPPER_BUILD_TYPE: Release
-        run: flutter build macos --release
+        run: |
+          # Force Flutter to run `pod install` so webview_cef's prepare_command
+          # always verifies or builds the Release libcef_dll_wrapper even when
+          # app/macos/Pods is restored from cache while third/cef is cold.
+          rm -f macos/Pods/Manifest.lock
+          flutter build macos --release
       - name: Ad-hoc sign & create DMG
         shell: bash
         env:
