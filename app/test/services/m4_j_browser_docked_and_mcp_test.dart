@@ -2003,5 +2003,150 @@ void main() {
         expect(pageMethods, isNot(contains('Page.bringToFront')));
       },
     );
+
+    test(
+      'ManagedCdpBrowserEngine preserves attempted http(s) URL when Chrome renders chrome-error://chromewebdata/',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_errpage_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        const attemptedUrl =
+            'https://rmqnext.console.aliyun.com/cn-shanghai/instances/rmq-test/dashboard';
+        final pages = <Map<String, Object?>>[
+          {
+            'id': 'tab-1',
+            'type': 'page',
+            'title': 'rmqnext.console.aliyun.com',
+            'url': attemptedUrl,
+            'webSocketDebuggerUrl':
+                'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-1',
+          },
+        ];
+        WebSocket? browserSocket;
+        WebSocket? pageSocket;
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Chrome/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(pages));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            browserSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          if (req.uri.path.startsWith('/devtools/page/') &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            pageSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              final params =
+                  (msg['params'] as Map<String, Object?>?) ??
+                  const <String, Object?>{};
+              if (method == 'Runtime.evaluate') {
+                final expr = params['expression'] as String?;
+                final val = expr == 'location.href'
+                    ? 'chrome-error://chromewebdata/'
+                    : 'rmqnext.console.aliyun.com';
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': {
+                      'result': {'type': 'string', 'value': val},
+                    },
+                  }),
+                );
+                return;
+              }
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+        );
+        addTearDown(() async => engine.dispose());
+
+        engine.setViewportVisible(true);
+        await engine.attachManagedEndpointForTesting(
+          'http://127.0.0.1:${cdpServer.port}',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        // 1. Simulate Chrome finishing an unreachable navigation with
+        //    location.href == chrome-error://chromewebdata/
+        pageSocket!.add(
+          jsonEncode({
+            'method': 'Page.frameNavigated',
+            'params': {
+              'frame': {'url': 'chrome-error://chromewebdata/'},
+            },
+          }),
+        );
+        pageSocket!.add(
+          jsonEncode({
+            'method': 'Page.frameStoppedLoading',
+            'params': {'frameId': 'main'},
+          }),
+        );
+        // 2. Also simulate Target.targetInfoChanged reporting chrome-error://
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetInfoChanged',
+            'params': {
+              'targetInfo': {
+                'targetId': 'tab-1',
+                'type': 'page',
+                'title': 'rmqnext.console.aliyun.com',
+                'url': 'chrome-error://chromewebdata/',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(engine.currentUrl, attemptedUrl);
+        expect(engine.activeTab?.title, 'rmqnext.console.aliyun.com');
+      },
+    );
   });
 }

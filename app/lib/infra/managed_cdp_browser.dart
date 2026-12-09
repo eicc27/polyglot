@@ -1088,30 +1088,36 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       _handleIgnoredPageTarget(targetId, url: url);
       return;
     }
-    final rawTitle = (rawInfo['title'] as String?) ?? '';
-    final title = rawTitle.isEmpty ? _fallbackTitle(url) : rawTitle;
-
     final existingIdx = _tabs.indexWhere((t) => t.id == targetId);
+    final effectiveUrl =
+        (_isErrorPageUrl(url) &&
+            existingIdx >= 0 &&
+            _isHttpUrl(_tabs[existingIdx].url))
+        ? _tabs[existingIdx].url
+        : url;
+    final rawTitle = (rawInfo['title'] as String?) ?? '';
+    final title = rawTitle.isEmpty ? _fallbackTitle(effectiveUrl) : rawTitle;
+
     if (existingIdx >= 0) {
       _tabs[existingIdx] = _tabs[existingIdx].copyWith(
         title: title,
-        url: url,
+        url: effectiveUrl,
       );
     } else {
       _tabs.add(
         BrowserTabInfo(
           id: targetId,
           title: title,
-          url: url,
+          url: effectiveUrl,
           isActive: false,
         ),
       );
     }
 
     final wasHttp = _lastSeenHttpUrlByTab[targetId];
-    final navigatedToLiveHttp = _isHttpUrl(url) && wasHttp != url;
-    if (_isHttpUrl(url)) {
-      _lastSeenHttpUrlByTab[targetId] = url;
+    final navigatedToLiveHttp = _isHttpUrl(effectiveUrl) && wasHttp != effectiveUrl;
+    if (_isHttpUrl(effectiveUrl)) {
+      _lastSeenHttpUrlByTab[targetId] = effectiveUrl;
     }
 
     // Automatically switch to a newly opened tab (e.g., agent `new_page` or
@@ -1129,7 +1135,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
 
     if (navigatedToLiveHttp) {
-      onLiveNavigation?.call(url);
+      onLiveNavigation?.call(effectiveUrl);
       onPageFinished?.call();
     }
 
@@ -1538,7 +1544,11 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     if (id == null) return;
     final idx = _tabs.indexWhere((t) => t.id == id);
     if (idx < 0) return;
-    final nextUrl = url ?? _tabs[idx].url;
+    final sanitizedUrl =
+        (url != null && _isErrorPageUrl(url) && _isHttpUrl(_tabs[idx].url))
+        ? null
+        : url;
+    final nextUrl = sanitizedUrl ?? _tabs[idx].url;
     final nextTitle =
         title ??
         (_tabs[idx].title.isEmpty ? _fallbackTitle(nextUrl) : _tabs[idx].title);
@@ -2197,6 +2207,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   static bool _isHttpUrl(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
+
+  static bool _isErrorPageUrl(String url) =>
+      url.startsWith('chrome-error://') || url.startsWith('edge-error://');
 
   static bool _isIgnoredUrl(String url) =>
       url.startsWith('devtools://') ||
