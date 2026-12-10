@@ -6,6 +6,12 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
 
+# Xcode scheme pre-actions export deployment-target variables for all Apple
+# SDKs (iOS/tvOS/watchOS/visionOS/DriverKit). Clear non-macOS targets and
+# SDKROOT so cmake/clang builds libcef_dll_wrapper cleanly for macOS.
+unset IPHONEOS_DEPLOYMENT_TARGET TVOS_DEPLOYMENT_TARGET WATCHOS_DEPLOYMENT_TARGET \
+      XROS_DEPLOYMENT_TARGET DRIVERKIT_DEPLOYMENT_TARGET SDKROOT
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_DIR="$(cd "${MACOS_DIR}/.." && pwd)"
