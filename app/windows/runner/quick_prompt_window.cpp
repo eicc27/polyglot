@@ -275,24 +275,28 @@ void QuickPromptWindow::PositionOnCursorMonitor(int logical_width,
   int x = 0;
   int y = 0;
   if (has_anchor_rect_) {
+    const int work_left = static_cast<int>(mi.rcWork.left);
+    const int work_top = static_cast<int>(mi.rcWork.top);
+    const int work_right = static_cast<int>(mi.rcWork.right);
+    const int work_bottom = static_cast<int>(mi.rcWork.bottom);
     const int margin = static_cast<int>(std::lround(16.0 * scale));
     const int gap = static_cast<int>(std::lround(12.0 * scale));
-    const int min_x = mi.rcWork.left + std::min(margin, std::max(0, work_w - phys_w));
-    const int max_x = std::max(min_x, mi.rcWork.right - phys_w - margin);
-    const int left_cand = anchor_rect_.left - gap - phys_w;
-    const int right_cand = anchor_rect_.right + gap;
+    const int min_x = work_left + std::min(margin, std::max(0, work_w - phys_w));
+    const int max_x = std::max(min_x, work_right - phys_w - margin);
+    const int left_cand = static_cast<int>(anchor_rect_.left) - gap - phys_w;
+    const int right_cand = static_cast<int>(anchor_rect_.right) + gap;
     if (left_cand >= min_x) {
       x = left_cand;
-    } else if (right_cand + phys_w <= mi.rcWork.right - margin) {
+    } else if (right_cand + phys_w <= work_right - margin) {
       x = right_cand;
     } else {
       x = std::clamp(left_cand, min_x, max_x);
     }
 
-    const int min_y = mi.rcWork.top + std::min(margin, std::max(0, work_h - phys_h));
-    const int max_y = std::max(min_y, mi.rcWork.bottom - anchor_h - margin);
+    const int min_y = work_top + std::min(margin, std::max(0, work_h - phys_h));
+    const int max_y = std::max(min_y, work_bottom - anchor_h - margin);
     const int desired_y =
-        anchor_rect_.top +
+        static_cast<int>(anchor_rect_.top) +
         static_cast<int>(std::lround((anchor_rect_.bottom - anchor_rect_.top) * 0.14));
     y = std::clamp(desired_y, min_y, max_y);
   } else {
