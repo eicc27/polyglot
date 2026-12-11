@@ -29,6 +29,7 @@ final class RelayMirrorStore {
     required this.onRunShellCommand,
     required this.onResubscribe,
     required this.onChanged,
+    this.onHeaderUpdated,
   });
 
   final AgentRegistry agentRegistry;
@@ -68,6 +69,7 @@ final class RelayMirrorStore {
   onRunShellCommand;
   final void Function(String nodeId, String sessionId) onResubscribe;
   final VoidCallback onChanged;
+  final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
 
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
@@ -205,6 +207,32 @@ final class RelayMirrorStore {
     _remoteMirrors.clear();
   }
 
+  /// Keeps subscribed mirror headers (such as auto-generated session titles or
+  /// status transitions) aligned with fresh `node.inventory` broadcasts.
+  void syncHeadersFromInventory(
+    String nodeId,
+    List<HubRemoteSession> sessions,
+  ) {
+    final byId = <String, HubRemoteSession>{
+      for (final s in sessions) s.id: s,
+    };
+    for (final entry in _remoteMirrors.entries.toList()) {
+      final mirror = entry.value;
+      if (mirror.nodeId != nodeId) continue;
+      final incoming = byId[mirror.sessionId];
+      if (incoming == null) continue;
+      final prev = mirror.header;
+      if (prev != null &&
+          prev.title == incoming.title &&
+          prev.status == incoming.status &&
+          prev.workspacePath == incoming.workspacePath) {
+        continue;
+      }
+      _remoteMirrors[entry.key] = mirror.copyWith(header: incoming);
+      _syncMirrorController(entry.key);
+    }
+  }
+
   void handleSessionSnapshot(HubEnvelope env) {
     final headerRaw = env.payload['header'];
     final headerMap = headerRaw is Map
@@ -329,11 +357,37 @@ final class RelayMirrorStore {
               entries.add(parsed);
             }
           }
+        case 'title_update':
+          final nextTitle = (op['title'] as String?)?.trim();
+          if (nextTitle != null && nextTitle.isNotEmpty) {
+            header =
+                (header ??
+                        HubRemoteSession(
+                          id: sessionId,
+                          nodeId: nodeId,
+                          title: nextTitle,
+                          agentId: '',
+                          status: 'idle',
+                        ))
+                    .copyWith(
+                      title: nextTitle,
+                      entryCount: entries.length,
+                      updatedAt: DateTime.now().toUtc(),
+                    );
+          }
         case 'status_update':
           final nextStatus = op['status'] as String?;
-          if (nextStatus != null && nextStatus.isNotEmpty && header != null) {
+          final nextTitle = (op['title'] as String?)?.trim();
+          if (header != null &&
+              ((nextStatus != null && nextStatus.isNotEmpty) ||
+                  (nextTitle != null && nextTitle.isNotEmpty))) {
             header = header.copyWith(
-              status: nextStatus,
+              status: (nextStatus != null && nextStatus.isNotEmpty)
+                  ? nextStatus
+                  : null,
+              title: (nextTitle != null && nextTitle.isNotEmpty)
+                  ? nextTitle
+                  : null,
               entryCount: entries.length,
               updatedAt: DateTime.now().toUtc(),
             );
@@ -345,12 +399,18 @@ final class RelayMirrorStore {
       header = header.copyWith(entryCount: entries.length);
     }
 
+    final headerTitleChanged =
+        header != null && header.title != existing.header?.title;
+
     _remoteMirrors[key] = existing.copyWith(
       header: header,
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
     );
     _syncMirrorController(key);
+    if (headerTitleChanged) {
+      onHeaderUpdated?.call(nodeId, header);
+    }
     onChanged();
   }
 

@@ -54,6 +54,7 @@ final class HubRelayService extends ChangeNotifier {
       onRunShellCommand: runRemoteShellCommand,
       onResubscribe: subscribeRemoteSession,
       onChanged: _notifyIfAlive,
+      onHeaderUpdated: _upsertKnownRemoteSession,
     );
     _hostHandler = RelayHostHandler(
       settingsService: settingsService,
@@ -1192,6 +1193,9 @@ final class HubRelayService extends ChangeNotifier {
       );
     }
     _nodes = List<HubNodeInfo>.unmodifiable(next);
+    if (sessions != null) {
+      _mirrorStore.syncHeadersFromInventory(nodeId, sessions);
+    }
     _notifyIfAlive();
   }
 

@@ -445,6 +445,8 @@ final class HubRemoteSession {
   final DateTime? updatedAt;
 
   HubRemoteSession copyWith({
+    String? title,
+    String? workspacePath,
     String? status,
     int? entryCount,
     bool? hasPendingPermission,
@@ -456,10 +458,10 @@ final class HubRemoteSession {
   }) => HubRemoteSession(
     id: id,
     nodeId: nodeId,
-    title: title,
+    title: title ?? this.title,
     agentId: agentId,
     status: status ?? this.status,
-    workspacePath: workspacePath,
+    workspacePath: workspacePath ?? this.workspacePath,
     projectId: projectId,
     worktreeBranch: worktreeBranch,
     hasWorkspace: hasWorkspace,

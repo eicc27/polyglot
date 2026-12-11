@@ -985,6 +985,44 @@ void main() {
           isTrue,
         );
 
+        // Verify live remote title synchronization from untitled session -> first prompt auto-title.
+        final untitledRemote = await desktopB.relayService.createRemoteSession(
+          nodeId: nodeA.nodeId,
+        );
+        desktopB.relayService.subscribeRemoteSession(
+          nodeA.nodeId,
+          untitledRemote.id,
+        );
+        final untitledMirrorCtrl = desktopB.relayService.mirrorControllerFor(
+          nodeA.nodeId,
+          untitledRemote.id,
+        );
+        desktopB.relayService.sendRemotePrompt(
+          nodeId: nodeA.nodeId,
+          sessionId: untitledRemote.id,
+          prompt: 'Inspect docs/report.md summary',
+        );
+        await _waitUntil(() {
+          final m = desktopB.relayService.mirrorFor(
+            nodeA.nodeId,
+            untitledRemote.id,
+          );
+          final title = m?.header?.title ?? '';
+          return title.contains('Inspect docs/report.md');
+        });
+        expect(
+          untitledMirrorCtrl.state.title,
+          contains('Inspect docs/report.md'),
+        );
+        expect(
+          desktopB.relayService
+              .nodeById(nodeA.nodeId)!
+              .sessions
+              .firstWhere((s) => s.id == untitledRemote.id)
+              .title,
+          contains('Inspect docs/report.md'),
+        );
+
         // 4. Remote shell L1+L2, on-demand remote skills discovery, and remote file preview read/write over real Go server.
         final skillDir = Directory(
           p.join(desktopA.tmpDir.path, '.agents', 'skills', 'remote-deploy'),

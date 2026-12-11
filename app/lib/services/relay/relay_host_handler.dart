@@ -26,6 +26,7 @@ final class _LocalSessionStreamTracker {
     required this.lastEntryStreaming,
     required this.lastStatus,
     required this.lastActivityState,
+    required this.lastTitle,
   });
 
   final SessionController controller;
@@ -35,6 +36,7 @@ final class _LocalSessionStreamTracker {
   Map<String, bool> lastEntryStreaming;
   SessionStatus lastStatus;
   String lastActivityState;
+  String lastTitle;
   int seq = 0;
   String? activeApprovalId;
   DateTime? activeApprovalReceivedAt;
@@ -603,6 +605,7 @@ final class RelayHostHandler {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) return;
     controller.ensureEntriesLoaded();
+    _attachLocalTracker(controller);
 
     if (dispatchMode == 'steer' && controller.state.isBusy) {
       await controller.instantSendPrompt(
@@ -722,6 +725,7 @@ final class RelayHostHandler {
       },
       lastStatus: st.status,
       lastActivityState: st.activityState.name,
+      lastTitle: st.displayTitle,
     );
     controller.addListener(onChanged);
     _localTrackers[st.id] = tracker;
@@ -791,12 +795,22 @@ final class RelayHostHandler {
       }
     }
 
+    final nextTitle = st.displayTitle;
+    final titleChanged = nextTitle != tracker.lastTitle;
+    if (titleChanged) {
+      ops.add(<String, Object?>{
+        'op': 'title_update',
+        'title': nextTitle,
+      });
+    }
+
     if (st.status != tracker.lastStatus ||
         st.activityState.name != tracker.lastActivityState) {
       ops.add(<String, Object?>{
         'op': 'status_update',
         'status': st.status.name,
         'activityState': st.activityState.name,
+        if (titleChanged) 'title': nextTitle,
       });
     }
 
@@ -809,6 +823,11 @@ final class RelayHostHandler {
     };
     tracker.lastStatus = st.status;
     tracker.lastActivityState = st.activityState.name;
+    tracker.lastTitle = nextTitle;
+
+    if (titleChanged) {
+      _onLocalInventorySourceChanged();
+    }
 
     if (ops.isNotEmpty) {
       tracker.pendingOps.addAll(ops);
