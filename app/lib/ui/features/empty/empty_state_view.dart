@@ -420,7 +420,7 @@ final class _TargetDevicePillState extends State<_TargetDevicePill> {
                 ? widget.activeBg
                 : (_hovered
                       ? colors.bgHover.withValues(alpha: 0.65)
-                      : Colors.transparent),
+                      : colors.bgHover.withValues(alpha: 0.0)),
             borderRadius: BorderRadius.circular(7),
           ),
           child: Row(
