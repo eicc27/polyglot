@@ -282,6 +282,23 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       logBuffer: _logBuffer,
     );
     _hubRelayService.attachSessionManager();
+    _localApiServer.attachRemoteMcpBridge(
+      onForwardRemoteMcpTool: ({
+        required nodeId,
+        required toolName,
+        required args,
+        callerSessionId,
+        delegationChain = const <String>[],
+      }) => _hubRelayService.callRemoteMcpTool(
+        nodeId: nodeId,
+        toolName: toolName,
+        args: args,
+        callerSessionId: callerSessionId,
+        delegationChain: delegationChain,
+      ),
+      onListRemoteNodes: _hubRelayService.describeNodesForMcp,
+      getLocalNodeId: () => _hubRelayService.localNodeId,
+    );
     if (attachRollingLogs) {
       unawaited(_hubRelayService.startIfEnabled());
     }

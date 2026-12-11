@@ -2196,6 +2196,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
       }
     }
 
+    final remoteAccent = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0284C7);
     final tooltipMessage = switch (att.kind) {
       ComposerAttachmentKind.quote => [
         att.quotedText != null && att.quotedText!.isNotEmpty
@@ -2210,6 +2213,8 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
             ? l10n.transcriptRefSessionDeleted(att.displayName)
             : [
                 l10n.transcriptOpenRefSession(att.displayName),
+                if (att.isRemoteSession)
+                  att.sourceNodeName ?? att.sourceNodeId!,
                 if (att.projectName != null && att.projectName!.isNotEmpty)
                   att.projectName!,
               ].join(' · '),
@@ -2261,7 +2266,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                 color: isReferencedSessionDeleted
                     ? colors.borderSubtle.withValues(alpha: 0.45)
                     : (isSession
-                          ? colors.accentPrimary.withValues(alpha: 0.35)
+                          ? (att.isRemoteSession
+                                ? remoteAccent.withValues(alpha: 0.42)
+                                : colors.accentPrimary.withValues(alpha: 0.35))
                           : (isQuote
                                 ? colors.accentSecondary.withValues(alpha: 0.38)
                                 : colors.borderSubtle.withValues(alpha: 0.65))),
@@ -2281,7 +2288,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     size: 12.5,
                     color: isReferencedSessionDeleted
                         ? colors.textMuted
-                        : colors.accentPrimary,
+                        : (att.isRemoteSession
+                              ? remoteAccent
+                              : colors.accentPrimary),
                   )
                 else if (att.kind == ComposerAttachmentKind.quote)
                   Icon(
@@ -2323,6 +2332,30 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     ),
                   ),
                 ),
+                if (att.isRemoteSession) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 96),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4.5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: remoteAccent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      att.sourceNodeName ?? att.sourceNodeId!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        remoteAccent,
+                        size: 9.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
                 if (isReferencedSessionDeleted) ...[
                   const SizedBox(width: 5),
                   Text(

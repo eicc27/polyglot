@@ -9,6 +9,7 @@ import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
+import '../../infra/polyglot_local_api_server.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
 import '../app_settings.dart';
@@ -566,6 +567,67 @@ final class RelayHostHandler {
       });
     } catch (err) {
       _sendError(corr, 'file_write_failed', err.toString());
+    }
+  }
+
+  static const Set<String> _kInventoryMutatingMcpTools = <String>{
+    'polyglot_add_project',
+    'polyglot_add_folder',
+    'polyglot_update_project',
+    'polyglot_update_folder',
+    'polyglot_remove_project',
+    'polyglot_remove_folder',
+    'polyglot_create_worktree',
+    'polyglot_create_session',
+    'polyglot_update_session',
+    'polyglot_delete_session',
+    'polyglot_send_to_session',
+  };
+
+  Future<void> handleNodeMcpCall(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final toolName = (env.payload['toolName'] as String?)?.trim() ?? '';
+    if (toolName.isEmpty) {
+      _sendError(corr, 'invalid_payload', 'node.mcp.call requires toolName.');
+      return;
+    }
+    final api = localApiService;
+    if (api == null) {
+      _sendError(
+        corr,
+        'local_api_unavailable',
+        'Local Polyglot API service is unavailable on this node.',
+      );
+      return;
+    }
+    final rawArgs = env.payload['args'];
+    final args = rawArgs is Map
+        ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+    final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
+    try {
+      final resp = await PolyglotLocalApiServer.executeLocalMcpTool(
+        delegate: api,
+        toolName: toolName,
+        args: args,
+        callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
+            ? callerSessionId
+            : null,
+      );
+      if (resp == null) {
+        _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
+        return;
+      }
+      if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
+        sendNodeInventory();
+      }
+      _sendAck(corr, <String, Object?>{
+        'ok': resp.isSuccess,
+        'statusCode': resp.statusCode,
+        'body': resp.body,
+      });
+    } catch (err) {
+      _sendError(corr, 'mcp_call_failed', err.toString());
     }
   }
 

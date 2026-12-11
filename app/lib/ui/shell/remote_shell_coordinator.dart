@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../agents/agent_adapter.dart';
+import '../../agents/composer_attachment.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
@@ -68,7 +70,45 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   List<HubNodeInfo> get remoteNodes =>
       isConnected ? _relay!.remoteNodes : const <HubNodeInfo>[];
 
+  String? get localNodeId => _relay?.localNodeId;
+
   String? get localDeviceName => _relay?.localDeviceName;
+
+  /// Finds the first online remote session matching [sessionId].
+  ({String nodeId, String sessionId})? findRemoteSessionById(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return null;
+    for (final node in remoteNodes) {
+      for (final s in node.sessions) {
+        if (s.id == trimmed) {
+          return (nodeId: node.nodeId, sessionId: s.id);
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Resolves full metadata for a known remote session `(nodeId, sessionId)`.
+  ({HubNodeInfo node, HubRemoteSession session, HubRemoteProject? project})?
+  findRemoteSession(String nodeId, String sessionId) {
+    final node = _relay?.nodeById(nodeId);
+    if (node == null) return null;
+    for (final s in node.sessions) {
+      if (s.id == sessionId) {
+        HubRemoteProject? project;
+        if (s.projectId != null && s.projectId!.isNotEmpty) {
+          for (final p in node.projects) {
+            if (p.id == s.projectId) {
+              project = p;
+              break;
+            }
+          }
+        }
+        return (node: node, session: s, project: project);
+      }
+    }
+    return null;
+  }
 
   String? get activeNodeId => isConnected ? _activeSession?.nodeId : null;
 
@@ -416,6 +456,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   Future<bool> submitFromEmptyState({
     required String text,
     required String agentId,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
   }) async {
     final targetNodeId = _draftNodeId;
     final relay = _relay;
@@ -423,7 +464,13 @@ final class RemoteShellCoordinator extends ChangeNotifier {
       return false;
     }
     final remoteWs = _draftWorkspacePath;
-    final trimmed = text.trim();
+    final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+      text.trim(),
+      attachments,
+      targetNodeId: targetNodeId,
+      localNodeId: relay.localNodeId,
+      localDeviceName: relay.localDeviceName,
+    );
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
       workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,
@@ -433,11 +480,11 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     _draftNodeId = null;
     _draftWorkspacePath = null;
     selectSession(targetNodeId, created.id);
-    if (trimmed.isNotEmpty) {
+    if (wirePrompt.isNotEmpty) {
       relay.sendRemotePrompt(
         nodeId: targetNodeId,
         sessionId: created.id,
-        prompt: trimmed,
+        prompt: wirePrompt,
       );
     }
     return true;

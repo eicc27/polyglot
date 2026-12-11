@@ -6,8 +6,10 @@ import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/desktop_window.dart';
 import 'package:polyglot/infra/file_preview_loader.dart';
@@ -15,6 +17,7 @@ import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
+import 'package:polyglot/infra/polyglot_local_api_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
@@ -27,6 +30,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 import 'package:polyglot/ui/features/empty/empty_state_view.dart';
 import 'package:polyglot/ui/features/preview/file_preview_pane.dart';
 import 'package:polyglot/ui/features/preview/preview_plugin.dart';
@@ -581,7 +585,8 @@ final class _InProcessRelayHub {
           HubMessageType.shellComplete ||
           HubMessageType.nodeSkillsList ||
           HubMessageType.nodeFileRead ||
-          HubMessageType.nodeFileWrite:
+          HubMessageType.nodeFileWrite ||
+          HubMessageType.nodeMcpCall:
         final targetNodeId =
             (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
         final reqId = env['id'] as String?;
@@ -626,6 +631,50 @@ Future<void> _waitUntil(
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   throw TimeoutException('Condition not met within $timeout');
+}
+
+Future<Map<String, Object?>> _mcpRpc(
+  PolyglotLocalApiServer server, {
+  required String method,
+  Map<String, Object?> params = const <String, Object?>{},
+  int id = 1,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('${server.baseUrl}/mcp'));
+    req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+    req.headers.set(
+      HttpHeaders.authorizationHeader,
+      'Bearer ${server.authToken}',
+    );
+    req.write(
+      jsonEncode(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'method': method,
+        'params': params,
+      }),
+    );
+    final resp = await req.close();
+    final raw = await utf8.decoder.bind(resp).join();
+    expect(resp.statusCode, HttpStatus.ok, reason: 'MCP response: $raw');
+    return (jsonDecode(raw) as Map<Object?, Object?>).cast<String, Object?>();
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Map<String, Object?> _decodeMcpToolResult(Map<String, Object?> rpcResp) {
+  final result = (rpcResp['result'] as Map<Object?, Object?>)
+      .cast<String, Object?>();
+  final structured = result['structuredContent'];
+  if (structured is Map<Object?, Object?>) {
+    return structured.cast<String, Object?>();
+  }
+  final content = result['content'] as List<Object?>;
+  final first = (content.first as Map<Object?, Object?>).cast<String, Object?>();
+  return (jsonDecode(first['text']! as String) as Map<Object?, Object?>)
+      .cast<String, Object?>();
 }
 
 Future<int> _allocateFreePort() async {
@@ -1115,6 +1164,130 @@ void main() {
           text: 'void main() => print("v2-remote");\n',
         );
         expect(sampleCodeFile.readAsStringSync(), contains('v2-remote'));
+
+        // Cross-device Polyglot MCP forwarding over real polyglot-server (`node.mcp.call`)
+        final mcpServerB = PolyglotLocalApiServer(
+          delegate: desktopB.localApiService,
+        );
+        mcpServerB.attachRemoteMcpBridge(
+          onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
+          onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
+          getLocalNodeId: () => desktopB.relayService.localNodeId,
+        );
+        await mcpServerB.ensureStarted();
+        addTearDown(mcpServerB.close);
+
+        final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
+        final tools =
+            ((listResp['result'] as Map<Object?, Object?>)['tools']
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
+        final readTool = tools.firstWhere(
+          (t) => t['name'] == 'polyglot_read_session',
+        );
+        final readProps =
+            ((readTool['inputSchema'] as Map<Object?, Object?>)['properties']
+                    as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(readProps.containsKey('nodeId'), isTrue);
+
+        final nodesRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: const <String, Object?>{
+              'name': 'polyglot_list_nodes',
+              'arguments': <String, Object?>{},
+            },
+          ),
+        );
+        expect(nodesRes['connected'], isTrue);
+        final advertisedNodes = (nodesRes['nodes'] as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(
+          advertisedNodes.any((n) => n['nodeId'] == nodeA.nodeId),
+          isTrue,
+        );
+
+        final remoteReadRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': sessionA.state.id,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(remoteReadRes['ok'], isTrue);
+        expect(jsonEncode(remoteReadRes), contains('Verify real Go Hub relay'));
+
+        final remoteProjDir = p.join(desktopA.tmpDir.path, 'mcp-remote-proj');
+        final addProjRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_add_project',
+              'arguments': <String, Object?>{
+                'path': remoteProjDir,
+                'createIfMissing': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(addProjRes['ok'], isTrue);
+        expect(Directory(remoteProjDir).existsSync(), isTrue);
+
+        final createSessRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'workspacePath': remoteProjDir,
+                'title': 'MCP Remote Created',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(createSessRes['ok'], isTrue);
+        final createdRemoteSess =
+            (createSessRes['session'] as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        final createdRemoteSessId = createdRemoteSess['id']! as String;
+        expect(
+          desktopA.sessionManager.sessionById(createdRemoteSessId),
+          isNotNull,
+        );
+
+        final sendRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': sessionA.state.id,
+                'prompt': 'Cross-device MCP dispatch via Go Hub',
+                'waitForTurn': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(sendRes['ok'], isTrue);
+        expect(
+          jsonEncode(sendRes),
+          contains('Cross-device MCP dispatch via Go Hub'),
+        );
       }, _RealHttpOverrides()),
       skip: serverBin.isEmpty || !File(serverBin).existsSync()
           ? 'Set POLYGLOT_SERVER_BIN to run live E2E against compiled polyglot-server'
@@ -2139,6 +2312,381 @@ void main() {
           ),
           isTrue,
         );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
+
+  group('Cross-device Polyglot MCP & bidirectional @remote-session handoff', () {
+    test(
+      'serializes Local→Remote, Remote→Local, and Remote→Remote session references accurately',
+      () async {
+        // 1. ComposerAttachment & PromptAttachmentSummary JSON round-trip
+        final remoteAtt = ComposerAttachment.session(
+          id: 'att-remote-1',
+          sessionId: 'sess-remote-42',
+          title: 'Fix Mac Build',
+          projectName: 'polyglot',
+          workspacePath: '/Users/alice/polyglot',
+          sourceNodeId: 'node-mac-studio',
+          sourceNodeName: 'Mac Studio',
+        );
+        expect(remoteAtt.isRemoteSession, isTrue);
+        final roundTripped = ComposerAttachment.fromJson(remoteAtt.toJson());
+        expect(roundTripped.sourceNodeId, 'node-mac-studio');
+        expect(roundTripped.sourceNodeName, 'Mac Studio');
+        expect(roundTripped.isRemoteSession, isTrue);
+
+        final summary = PromptAttachmentSummary.fromAttachment(remoteAtt);
+        final summaryRoundTrip = PromptAttachmentSummary.fromJson(
+          summary.toJson(),
+        );
+        expect(summaryRoundTrip.sourceNodeId, 'node-mac-studio');
+        expect(summaryRoundTrip.sourceNodeName, 'Mac Studio');
+        expect(summaryRoundTrip.isRemoteSession, isTrue);
+
+        // 2. Local agent prompt referencing a remote session includes nodeId in XML + MCP hint
+        final adapter = AgentAdapterFactory.forProfile(AgentPresets.agy());
+        final localBlocks = await adapter.buildPromptBlocks(
+          text: 'Continue the work from this remote session',
+          attachments: [remoteAtt],
+          capabilities: const PromptCapabilities(),
+        );
+        final localText = (localBlocks.first as TextContent).text;
+        expect(localText, contains('id="sess-remote-42"'));
+        expect(localText, contains('nodeId="node-mac-studio"'));
+        expect(localText, contains('nodeName="Mac Studio"'));
+        expect(
+          localText,
+          contains('with id="sess-remote-42" and nodeId="node-mac-studio"'),
+        );
+
+        // 3. Remote prompt referencing a LOCAL session stamps localNodeId so the remote agent calls back
+        final localAtt = ComposerAttachment.session(
+          id: 'att-local-1',
+          sessionId: 'sess-local-7',
+          title: 'Local Analysis',
+          projectName: 'win-repo',
+          workspacePath: r'C:\work\win-repo',
+        );
+        final remoteToLocal = AgentAdapter.formatRemoteContextAttachments(
+          'Pick up my local investigation',
+          [localAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToLocal, contains('id="sess-local-7"'));
+        expect(remoteToLocal, contains('nodeId="node-win-desktop"'));
+        expect(remoteToLocal, contains('nodeName="Windows Desktop"'));
+        expect(
+          remoteToLocal,
+          contains('with id="sess-local-7" and nodeId="node-win-desktop"'),
+        );
+
+        // 4. Remote prompt referencing a session on the SAME remote node omits nodeId
+        final remoteToSame = AgentAdapter.formatRemoteContextAttachments(
+          'Check sibling session',
+          [remoteAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToSame, contains('id="sess-remote-42"'));
+        expect(remoteToSame, isNot(contains('nodeId=')));
+
+        // 5. Remote prompt referencing a session on a 3rd peer node preserves that 3rd nodeId
+        final thirdPeerAtt = ComposerAttachment.session(
+          id: 'att-peer-c',
+          sessionId: 'sess-gpu-9',
+          title: 'Training Run',
+          sourceNodeId: 'node-gpu-box',
+          sourceNodeName: 'GPU Box',
+        );
+        final remoteToThird = AgentAdapter.formatRemoteContextAttachments(
+          '',
+          [thirdPeerAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToThird, contains('id="sess-gpu-9"'));
+        expect(remoteToThird, contains('nodeId="node-gpu-box"'));
+        expect(remoteToThird, contains('Inspect attached context (1)'));
+      },
+    );
+
+    test(
+      'in-process C2C Polyglot MCP server lists nodes, reads remote sessions, creates remote projects/sessions, and dispatches prompts',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final hub = await _InProcessRelayHub.start();
+        final desktopA = await _DesktopHarness.create(label: 'mcp_a_');
+        final desktopB = await _DesktopHarness.create(label: 'mcp_b_');
+        final mcpServerB = PolyglotLocalApiServer(
+          delegate: desktopB.localApiService,
+        );
+        mcpServerB.attachRemoteMcpBridge(
+          onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
+          onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
+          getLocalNodeId: () => desktopB.relayService.localNodeId,
+        );
+        await mcpServerB.ensureStarted();
+        addTearDown(() async {
+          await mcpServerB.close();
+          await desktopB.dispose();
+          await desktopA.dispose();
+          await hub.close();
+        });
+
+        final sessA = desktopA.sessionManager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: desktopA.tmpDir.path,
+          initialTitle: 'Node A Investigation',
+        );
+        await sessA.sendPrompt('Inspect remote auth middleware');
+
+        await desktopA.relayService.pairWithCode(
+          serverUrl: hub.baseUrl,
+          pairingCode: 'TEST-PAIR-1234',
+          deviceName: 'Mac Studio A',
+        );
+        await desktopB.relayService.pairWithCode(
+          serverUrl: hub.baseUrl,
+          pairingCode: 'TEST-PAIR-1234',
+          deviceName: 'Windows Workstation B',
+        );
+        await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+        final nodeA = desktopB.relayService.remoteNodes.first;
+
+        // 1. tools/list advertises polyglot_list_nodes + nodeId on all 14 existing tools
+        final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
+        final tools =
+            ((listResp['result'] as Map<Object?, Object?>)['tools']
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        expect(tools.length, 15);
+        expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
+        for (final tool in tools) {
+          if (tool['name'] == 'polyglot_list_nodes') continue;
+          final props =
+              ((tool['inputSchema'] as Map<Object?, Object?>)['properties']
+                      as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(
+            props.containsKey('nodeId'),
+            isTrue,
+            reason: '${tool['name']} should expose optional nodeId',
+          );
+        }
+
+        // 2. polyglot_list_nodes discovers Mac Studio A
+        final nodesRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: const <String, Object?>{
+              'name': 'polyglot_list_nodes',
+              'arguments': <String, Object?>{},
+            },
+          ),
+        );
+        expect(nodesRes['connected'], isTrue);
+        expect(jsonEncode(nodesRes), contains('Mac Studio A'));
+
+        // 3. polyglot_read_session reads Desktop A's session transcript
+        final readRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': sessA.state.id,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(readRes['ok'], isTrue);
+        expect(jsonEncode(readRes), contains('Inspect remote auth middleware'));
+
+        // 4. polyglot_add_project + polyglot_create_session + polyglot_send_to_session on Desktop A
+        final remoteRepo = p.join(desktopA.tmpDir.path, 'delegated-repo');
+        final addRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_add_project',
+              'arguments': <String, Object?>{
+                'path': remoteRepo,
+                'createIfMissing': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(addRes['ok'], isTrue);
+        expect(Directory(remoteRepo).existsSync(), isTrue);
+
+        final createRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'workspacePath': remoteRepo,
+                'title': 'Delegated Build Task',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(createRes['ok'], isTrue);
+        final createdId =
+            ((createRes['session'] as Map<Object?, Object?>)['id'])! as String;
+
+        final dispatchRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': createdId,
+                'prompt': 'Run cargo test on remote machine',
+                'waitForTurn': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(dispatchRes['ok'], isTrue);
+        expect(
+          jsonEncode(dispatchRes),
+          contains('Run cargo test on remote machine'),
+        );
+      }, _RealHttpOverrides()),
+    );
+
+    testWidgets(
+      '@ picker displays remote sessions with device badges and submits remote sourceNodeId metadata',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final harness = await tester.runAsync(
+          () => _DesktopHarness.create(label: 'mention_remote_'),
+        );
+        addTearDown(() => tester.runAsync(() => harness!.dispose()));
+
+        final composerController = TextEditingController();
+        final composerFocusNode = FocusNode();
+        addTearDown(composerController.dispose);
+        addTearDown(composerFocusNode.dispose);
+
+        List<ComposerAttachment> submittedAttachments = const [];
+        String submittedText = '';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: EmptyStateView(
+                composerController: composerController,
+                composerFocusNode: composerFocusNode,
+                agentRegistry: harness!.agentRegistry,
+                selectedAgentId: 'agy',
+                selectedModelId: null,
+                selectedThoughtLevel: null,
+                selectedModeId: null,
+                workspacePath: '',
+                recentWorkspaces: const [],
+                availableSessions: const <SessionReferenceOption>[
+                  SessionReferenceOption(
+                    id: 'sess-local-1',
+                    title: 'Local Refactor',
+                    projectName: 'client',
+                  ),
+                  SessionReferenceOption(
+                    id: 'sess-remote-99',
+                    title: 'Mac Backend Debug',
+                    projectName: 'server',
+                    workspacePath: '/Users/alice/server',
+                    remoteNodeId: 'node-mac-1',
+                    remoteNodeName: 'Mac Studio',
+                  ),
+                ],
+                existingSessionIds: const <String>{
+                  'sess-local-1',
+                  'sess-remote-99',
+                },
+                onSelectWorkspace: (_) {},
+                onSelectModel: (_) {},
+                onSwitchProviderModel: (_, _) {},
+                onSelectThoughtLevel: (_) {},
+                onSelectMode: (_) {},
+                onSubmitPrompt: (text, attachments) {
+                  submittedText = text;
+                  submittedAttachments = attachments;
+                },
+                onOpenSettings: () {},
+                onOpenAgentsSettings: () {},
+                onAddCustomAgent: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus composer and type `@Mac` to trigger session mention popover.
+        final textField = find.byType(TextField).first;
+        await tester.tap(textField);
+        await tester.pump();
+        composerController.value = const TextEditingValue(
+          text: '@Mac',
+          selection: TextSelection.collapsed(offset: 4),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Mac Backend Debug'), findsOneWidget);
+        expect(find.text('Mac Studio'), findsOneWidget);
+
+        // Select the remote session from the `@` popover.
+        await tester.tap(find.text('Mac Backend Debug'));
+        await tester.pumpAndSettle();
+
+        // Attachment chip should display both title and remote node badge.
+        expect(find.text('Mac Backend Debug'), findsOneWidget);
+        expect(find.text('Mac Studio'), findsOneWidget);
+
+        // Type handoff instruction and submit.
+        composerController.value = const TextEditingValue(
+          text: 'Continue fixing this bug locally',
+          selection: TextSelection.collapsed(offset: 32),
+        );
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+        await tester.pumpAndSettle();
+
+        expect(submittedText, 'Continue fixing this bug locally');
+        expect(submittedAttachments, hasLength(1));
+        expect(submittedAttachments.first.sourceSessionId, 'sess-remote-99');
+        expect(submittedAttachments.first.sourceNodeId, 'node-mac-1');
+        expect(submittedAttachments.first.sourceNodeName, 'Mac Studio');
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

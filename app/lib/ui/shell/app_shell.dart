@@ -238,11 +238,16 @@ final class _AppShellState extends State<AppShell> {
 
   List<SessionReferenceOption> _buildAvailableSessionReferences({
     String? excludeSessionId,
+    String? excludeRemoteNodeId,
   }) {
     final result = <SessionReferenceOption>[];
     for (final c in widget.sessionManager.sessions) {
       final st = c.state;
-      if (excludeSessionId != null && st.id == excludeSessionId) continue;
+      if (excludeRemoteNodeId == null &&
+          excludeSessionId != null &&
+          st.id == excludeSessionId) {
+        continue;
+      }
       final owner = st.hasWorkspace
           ? widget.workspaceService.resolveProjectForWorkspace(st.workspacePath)
           : null;
@@ -260,8 +265,38 @@ final class _AppShellState extends State<AppShell> {
         ),
       );
     }
+    for (final node in _remoteCoordinator.remoteNodes) {
+      final projectById = <String, String>{
+        for (final p in node.projects) p.id: p.displayName,
+      };
+      for (final s in node.sessions) {
+        if (excludeRemoteNodeId == node.nodeId &&
+            excludeSessionId != null &&
+            s.id == excludeSessionId) {
+          continue;
+        }
+        result.add(
+          SessionReferenceOption(
+            id: s.id,
+            title: s.title,
+            projectName: s.projectId != null ? projectById[s.projectId!] : null,
+            workspacePath: s.workspacePath,
+            worktreeBranch: s.worktreeBranch,
+            agentId: s.agentId,
+            remoteNodeId: node.nodeId,
+            remoteNodeName: node.name,
+          ),
+        );
+      }
+    }
     return List<SessionReferenceOption>.unmodifiable(result);
   }
+
+  Set<String> _buildExistingSessionIds() => <String>{
+    for (final s in widget.sessionManager.sessions) s.state.id,
+    for (final node in _remoteCoordinator.remoteNodes)
+      for (final s in node.sessions) s.id,
+  };
 
   void _referenceSessionInActiveComposer(String sessionId) {
     final target = widget.sessionManager.sessionById(sessionId);
@@ -277,6 +312,25 @@ final class _AppShellState extends State<AppShell> {
         title: st.displayTitle,
         projectName: owner?.displayName,
         workspacePath: st.hasWorkspace ? st.workspacePath : null,
+      ),
+    );
+  }
+
+  void _referenceRemoteSessionInActiveComposer(
+    String nodeId,
+    String sessionId,
+  ) {
+    final hit = _remoteCoordinator.findRemoteSession(nodeId, sessionId);
+    if (hit == null) return;
+    _composerAttachmentInbox.enqueue(
+      ComposerAttachment.session(
+        id: 'sessref-${DateTime.now().microsecondsSinceEpoch}-${++_sessionRefCounter}',
+        sessionId: hit.session.id,
+        title: hit.session.title,
+        projectName: hit.project?.displayName,
+        workspacePath: hit.session.workspacePath,
+        sourceNodeId: hit.node.nodeId,
+        sourceNodeName: hit.node.name,
       ),
     );
   }
@@ -2319,6 +2373,7 @@ final class _AppShellState extends State<AppShell> {
     if (await _remoteCoordinator.submitFromEmptyState(
       text: text,
       agentId: _effectiveDraftAgentId,
+      attachments: attachments,
     )) {
       return;
     }
@@ -2800,11 +2855,7 @@ final class _AppShellState extends State<AppShell> {
                                   hubSkills: _skillsRegistry.skills,
                                   availableSessions:
                                       _buildAvailableSessionReferences(),
-                                  existingSessionIds: {
-                                    for (final s
-                                        in widget.sessionManager.sessions)
-                                      s.state.id,
-                                  },
+                                  existingSessionIds: _buildExistingSessionIds(),
                                   attachmentInbox: _composerAttachmentInbox,
                                   shellAssistant: widget.shellAssistant,
                                   inputHistory: widget.inputHistory,
@@ -2932,16 +2983,28 @@ final class _AppShellState extends State<AppShell> {
                                       _buildAvailableSessionReferences(
                                         excludeSessionId:
                                             effectiveSession.state.id,
+                                        excludeRemoteNodeId:
+                                            effectiveSession.isRemoteMirror
+                                            ? _remoteCoordinator.activeNodeId
+                                            : null,
                                       ),
-                                  existingSessionIds: {
-                                    for (final s
-                                        in widget.sessionManager.sessions)
-                                      s.state.id,
-                                  },
+                                  existingSessionIds: _buildExistingSessionIds(),
                                   attachmentInbox: _composerAttachmentInbox,
                                   onOpenSession: (id) {
-                                    _clearActiveRemoteSession();
-                                    widget.sessionManager.selectSession(id);
+                                    if (widget.sessionManager.sessionById(id) !=
+                                        null) {
+                                      _clearActiveRemoteSession();
+                                      widget.sessionManager.selectSession(id);
+                                      return;
+                                    }
+                                    final remoteHit = _remoteCoordinator
+                                        .findRemoteSessionById(id);
+                                    if (remoteHit != null) {
+                                      _selectRemoteSession(
+                                        remoteHit.nodeId,
+                                        remoteHit.sessionId,
+                                      );
+                                    }
                                   },
                                   hostDeviceName: _remoteCoordinator
                                       .hostDeviceNameFor(effectiveSession),
@@ -2991,6 +3054,8 @@ final class _AppShellState extends State<AppShell> {
                           onAddProjectFolder: () =>
                               unawaited(_openAddProjectFolderDialog()),
                           onReferenceSession: _referenceSessionInActiveComposer,
+                          onReferenceRemoteSession:
+                              _referenceRemoteSessionInActiveComposer,
                           onNewSessionInFolder: (folderPath) => unawaited(
                             _startNewSessionInFolder(
                               folderPath,

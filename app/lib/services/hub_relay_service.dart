@@ -11,6 +11,7 @@ import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
+import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
@@ -55,6 +56,8 @@ final class HubRelayService extends ChangeNotifier {
       onResubscribe: subscribeRemoteSession,
       onChanged: _notifyIfAlive,
       onHeaderUpdated: _upsertKnownRemoteSession,
+      getLocalNodeId: () => localNodeId,
+      getLocalDeviceName: () => localDeviceName,
     );
     _hostHandler = RelayHostHandler(
       settingsService: settingsService,
@@ -950,6 +953,122 @@ final class HubRelayService extends ChangeNotifier {
     _remoteFileCache.remove(_fileCacheKey(nodeId, path, workspacePath));
   }
 
+  /// Builds a concise, agent-friendly snapshot of all online peer nodes and
+  /// their projects/sessions for the `polyglot_list_nodes` MCP tool.
+  Map<String, Object?> describeNodesForMcp() => <String, Object?>{
+    'ok': true,
+    'connected': isConnected,
+    'localNodeId': localNodeId,
+    'localDeviceName': localDeviceName,
+    'nodes': <Map<String, Object?>>[
+      for (final node in remoteNodes)
+        <String, Object?>{
+          'nodeId': node.nodeId,
+          'name': node.name,
+          'platform': node.platform,
+          'online': node.online,
+          'activeSessionCount': node.activeSessionCount,
+          'runningSessionCount': node.runningSessionCount,
+          'pendingApprovalCount': node.pendingApprovalCount,
+          'projects': <Map<String, Object?>>[
+            for (final proj in node.projects)
+              <String, Object?>{
+                'id': proj.id,
+                'name': proj.displayName,
+                'rootPath': proj.rootPath,
+                'isGitRepo': proj.isGitRepo,
+                'workspaces': <Map<String, Object?>>[
+                  for (final ws in proj.workspaces)
+                    <String, Object?>{
+                      'path': ws.path,
+                      'kind': ws.kind,
+                      'displayLabel': ws.displayLabel,
+                      if (ws.branch != null) 'branch': ws.branch,
+                    },
+                ],
+              },
+          ],
+          'sessions': <Map<String, Object?>>[
+            for (final s in node.sessions)
+              <String, Object?>{
+                'id': s.id,
+                'title': s.title,
+                'status': s.status,
+                'agentId': s.agentId,
+                if (s.projectId != null) 'projectId': s.projectId,
+                if (s.workspacePath.isNotEmpty)
+                  'workspacePath': s.workspacePath,
+                'entryCount': s.entryCount,
+              },
+          ],
+        },
+    ],
+  };
+
+  /// Proxies any `polyglot_*` MCP tool invocation to a remote peer [nodeId]
+  /// over the Hub (`node.mcp.call`), returning the remote [LocalApiResponse].
+  Future<LocalApiResponse> callRemoteMcpTool({
+    required String nodeId,
+    required String toolName,
+    Map<String, Object?> args = const <String, Object?>{},
+    String? callerSessionId,
+    List<String> delegationChain = const <String>[],
+  }) async {
+    if (!isConnected) {
+      return LocalApiResponse.error(
+        HttpStatus.serviceUnavailable,
+        'Not connected to Relay Hub.',
+      );
+    }
+    final nextChain = <String>[
+      ...delegationChain,
+      if (localNodeId.isNotEmpty && !delegationChain.contains(localNodeId))
+        localNodeId,
+    ];
+    final waitForTurn =
+        toolName == 'polyglot_send_to_session' && args['waitForTurn'] == true;
+    final requestedTimeoutSec = args['timeoutSec'] is num
+        ? (args['timeoutSec']! as num).toInt()
+        : 120;
+    final timeout = waitForTurn
+        ? Duration(seconds: (requestedTimeoutSec + 15).clamp(20, 620))
+        : const Duration(seconds: 30);
+
+    final env = HubEnvelope(
+      type: HubMessageType.nodeMcpCall,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'toolName': toolName,
+        'args': args,
+        if (localNodeId.isNotEmpty) 'callerNodeId': localNodeId,
+        if (callerSessionId != null && callerSessionId.isNotEmpty)
+          'callerSessionId': callerSessionId,
+        if (nextChain.isNotEmpty) 'delegationChain': nextChain,
+      },
+    );
+    try {
+      final ack = await _sendCorrelatedRpc(
+        env,
+        timeout: timeout,
+        timeoutMessage: 'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
+      );
+      final statusCode = ack['statusCode'] is num
+          ? (ack['statusCode']! as num).toInt()
+          : (ack['ok'] == false ? HttpStatus.internalServerError : HttpStatus.ok);
+      final rawBody = ack['body'];
+      final body = rawBody is Map
+          ? rawBody.map((k, v) => MapEntry(k.toString(), v))
+          : Map<String, Object?>.of(ack);
+      return LocalApiResponse(statusCode: statusCode, body: body);
+    } on HubRelayException catch (err) {
+      final status = err.code == 'node_offline'
+          ? HttpStatus.serviceUnavailable
+          : HttpStatus.badGateway;
+      return LocalApiResponse.error(status, err.message);
+    }
+  }
+
   /// Sends a cross-device `orchestration.send_to_session` request to [targetNodeId]
   /// and awaits its `orchestration.send_to_session.result`.
   Future<Map<String, Object?>> dispatchToRemoteSession({
@@ -1051,6 +1170,8 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleNodeFileRead(env));
       case HubMessageType.nodeFileWrite:
         unawaited(_hostHandler.handleNodeFileWrite(env));
+      case HubMessageType.nodeMcpCall:
+        unawaited(_hostHandler.handleNodeMcpCall(env));
       case HubMessageType.sessionSubscribe:
         _hostHandler.handleSessionSubscribe(env);
       case HubMessageType.sessionUnsubscribe:

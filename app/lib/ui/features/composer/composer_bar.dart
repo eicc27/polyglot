@@ -420,7 +420,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 _attachments.any(
                   (existing) =>
                       existing.kind == ComposerAttachmentKind.session &&
-                      existing.sourceSessionId == att.sourceSessionId,
+                      existing.sourceSessionId == att.sourceSessionId &&
+                      existing.sourceNodeId == att.sourceNodeId,
                 ));
         if (!dup) {
           _attachments.add(att);
@@ -1164,7 +1165,15 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (all.isEmpty) return const <SessionReferenceOption>[];
     final trimmed = query.trim().toLowerCase();
     if (trimmed.isEmpty) {
-      return all.take(5).toList(growable: false);
+      final locals = all.where((s) => !s.isRemote).toList(growable: false);
+      final remotes = all.where((s) => s.isRemote).toList(growable: false);
+      if (locals.isNotEmpty && remotes.isNotEmpty) {
+        return <SessionReferenceOption>[
+          ...locals.take(4),
+          ...remotes.take(3),
+        ];
+      }
+      return all.take(6).toList(growable: false);
     }
     final tokens = trimmed
         .split(RegExp(r'\s+'))
@@ -1173,11 +1182,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     return all
         .where((s) {
           final hay =
-              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.id}'
+              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.remoteNodeName ?? ''} ${s.remoteNodeId ?? ''} ${s.id}'
                   .toLowerCase();
           return tokens.every(hay.contains);
         })
-        .take(6)
+        .take(8)
         .toList(growable: false);
   }
 
@@ -1280,7 +1289,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     final alreadyAttached = _attachments.any(
       (a) =>
           a.kind == ComposerAttachmentKind.session &&
-          a.sourceSessionId == session.id,
+          a.sourceSessionId == session.id &&
+          a.sourceNodeId == session.remoteNodeId,
     );
     if (!alreadyAttached) {
       _attachments.add(
@@ -1290,6 +1300,8 @@ final class _ComposerBarState extends State<ComposerBar> {
           title: session.title,
           projectName: session.projectName,
           workspacePath: session.workspacePath,
+          sourceNodeId: session.remoteNodeId,
+          sourceNodeName: session.remoteNodeName,
         ),
       );
     }

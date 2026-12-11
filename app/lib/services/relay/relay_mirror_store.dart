@@ -30,6 +30,8 @@ final class RelayMirrorStore {
     required this.onResubscribe,
     required this.onChanged,
     this.onHeaderUpdated,
+    this.getLocalNodeId,
+    this.getLocalDeviceName,
   });
 
   final AgentRegistry agentRegistry;
@@ -70,6 +72,8 @@ final class RelayMirrorStore {
   final void Function(String nodeId, String sessionId) onResubscribe;
   final VoidCallback onChanged;
   final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
+  final String? Function()? getLocalNodeId;
+  final String? Function()? getLocalDeviceName;
 
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
@@ -172,6 +176,8 @@ final class RelayMirrorStore {
             onResubscribe(nodeId, sessionId);
           }
         },
+        getLocalNodeId: getLocalNodeId,
+        getLocalDeviceName: getLocalDeviceName,
       ),
     );
     _mirrorControllers[key] = controller;

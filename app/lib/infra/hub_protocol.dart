@@ -22,6 +22,7 @@ abstract final class HubMessageType {
   static const String nodeSkillsList = 'node.skills.list';
   static const String nodeFileRead = 'node.file.read';
   static const String nodeFileWrite = 'node.file.write';
+  static const String nodeMcpCall = 'node.mcp.call';
 
   static const String sessionCreate = 'session.create';
   static const String sessionConfigSet = 'session.config.set';
