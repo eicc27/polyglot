@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/desktop_window.dart';
+import 'package:polyglot/infra/file_preview_loader.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
@@ -27,6 +30,7 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/empty/empty_state_view.dart';
 import 'package:polyglot/ui/features/preview/file_preview_pane.dart';
 import 'package:polyglot/ui/features/preview/preview_plugin.dart';
+import 'package:polyglot/ui/features/review/review_tab.dart';
 import 'package:polyglot/ui/features/settings/relay_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
@@ -1912,6 +1916,191 @@ void main() {
           return true;
         });
         expect(mirrorShellOk, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
+
+  group('Cross-OS remote path resolution (Windows ↔ macOS/Linux)', () {
+    test('preserves POSIX and Windows paths bidirectionally regardless of host OS', () {
+      // Windows controlling macOS/Linux POSIX workspace: must never introduce backslashes.
+      expect(
+        DesktopWindow.resolveLocalPath(
+          'docs/report.md',
+          workspacePath: '/Users/alice/mac-repo',
+        ),
+        '/Users/alice/mac-repo/docs/report.md',
+      );
+      expect(
+        DesktopWindow.resolveLocalPath(
+          '../assets/shot.png',
+          workspacePath: '/Users/alice/mac-repo/docs',
+        ),
+        '/Users/alice/mac-repo/assets/shot.png',
+      );
+      final posixUri = FileLinkTarget.parse(
+        'file:///Users/alice/mac-repo/lib/main.dart#L12-L20',
+      );
+      expect(posixUri, isNotNull);
+      expect(posixUri!.path, '/Users/alice/mac-repo/lib/main.dart');
+      expect(posixUri.startLine, 12);
+      expect(posixUri.endLine, 20);
+
+      final posixDesc = FilePreviewDescriptor.fromPath(
+        '/Users/alice/mac-repo/docs/report.md',
+      );
+      expect(posixDesc.path, '/Users/alice/mac-repo/docs/report.md');
+      expect(posixDesc.displayName, 'report.md');
+      expect(posixDesc.extension, 'md');
+
+      // macOS/Linux controlling Windows drive workspace: preserves Windows separators & drive letter.
+      expect(
+        DesktopWindow.resolveLocalPath(
+          'docs/report.md',
+          workspacePath: r'C:\Users\chen\win-repo',
+        ),
+        r'C:\Users\chen\win-repo\docs\report.md',
+      );
+      final winUri = FileLinkTarget.parse(
+        'file:///C:/Users/chen/win-repo/lib/main.dart#L5',
+      );
+      expect(winUri, isNotNull);
+      expect(winUri!.path, r'C:\Users\chen\win-repo\lib\main.dart');
+      expect(winUri.startLine, 5);
+
+      final winDesc = FilePreviewDescriptor.fromPath(
+        r'C:\Users\chen\win-repo\docs\report.md',
+      );
+      expect(winDesc.path, r'C:\Users\chen\win-repo\docs\report.md');
+      expect(winDesc.displayName, 'report.md');
+      expect(winDesc.extension, 'md');
+
+      expect(DesktopWindow.crossOsBasename('/Users/alice/mac-repo/'), 'mac-repo');
+      expect(DesktopWindow.crossOsBasename(r'C:\Users\chen\win-repo\'), 'win-repo');
+    });
+
+    testWidgets(
+      'ReviewTab and MarkdownPreviewPlugin keep remote POSIX paths intact on Windows',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final requestedPaths = <({String nodeId, String path, String? ws})>[];
+        final pngBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        );
+
+        Future<FilePreviewPayload> fakeRemoteReader(
+          String nodeId,
+          String path, {
+          String? workspacePath,
+          String? mimeTypeOverride,
+          String? diffOldTextOverride,
+          bool forceRefresh = false,
+        }) async {
+          requestedPaths.add((nodeId: nodeId, path: path, ws: workspacePath));
+          if (path.endsWith('.md')) {
+            return FilePreviewPayload(
+              descriptor: FilePreviewDescriptor.fromPath(
+                '/Users/alice/mac-repo/docs/report.md',
+              ),
+              text: '# Mac Report\n\n![Shot](../assets/shot.png)\n',
+              lineCount: 3,
+            );
+          }
+          if (path.endsWith('.png')) {
+            return FilePreviewPayload(
+              descriptor: FilePreviewDescriptor.fromPath(
+                '/Users/alice/mac-repo/assets/shot.png',
+                mimeTypeOverride: 'image/png',
+                headerBytes: pngBytes,
+              ),
+              bytes: pngBytes,
+            );
+          }
+          return FilePreviewPayload(
+            descriptor: FilePreviewDescriptor.fromPath(
+              '/Users/alice/mac-repo/lib/main.dart',
+            ),
+            text: 'void main() => print("mac");\n',
+            diffBaselineText: diffOldTextOverride,
+            lineCount: 1,
+          );
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: ReviewTab(
+                diffs: const [
+                  SessionDiffEntry(
+                    id: 'diff-mac-1',
+                    toolCallId: 'tc-mac-1',
+                    path: 'lib/main.dart',
+                    displayPath: 'lib/main.dart',
+                    oldText: 'void main() {}\n',
+                    newText: 'void main() => print("mac");\n',
+                    status: ToolCallStatus.completed,
+                    addedLines: 1,
+                    removedLines: 1,
+                  ),
+                ],
+                workspacePath: '/Users/alice/mac-repo',
+                remoteNodeId: 'mac-studio-1',
+                remoteNodeName: 'Mac Studio',
+                remoteFileReader: fakeRemoteReader,
+                previewRequest: const FilePreviewRequest(
+                  path: 'docs/report.md',
+                  workspacePath: '/Users/alice/mac-repo',
+                  remoteNodeId: 'mac-studio-1',
+                  remoteNodeName: 'Mac Studio',
+                ),
+                previewRequestRevision: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Verify remote Markdown + embedded relative image never received backslashes.
+        expect(requestedPaths, isNotEmpty);
+        for (final req in requestedPaths) {
+          expect(req.path.contains('\\'), isFalse, reason: 'Unexpected backslash in ${req.path}');
+          if (req.ws != null) {
+            expect(req.ws!.contains('\\'), isFalse, reason: 'Unexpected backslash in ws ${req.ws}');
+          }
+        }
+        expect(
+          requestedPaths.any(
+            (r) => r.path == '../assets/shot.png' && r.ws == '/Users/alice/mac-repo/docs',
+          ),
+          isTrue,
+        );
+
+        // Switch to the remote diff tab (`lib/main.dart`) and ensure it also avoids Windows path mangling.
+        await tester.tap(find.text('main.dart'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          requestedPaths.any(
+            (r) => r.path == 'lib/main.dart' && r.ws == '/Users/alice/mac-repo',
+          ),
+          isTrue,
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

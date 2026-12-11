@@ -130,19 +130,15 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
     );
   }
 
-  static bool _isRemoteWindowsPath(String raw) =>
-      RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(raw) || raw.startsWith(r'\\');
-
   static String _remoteDirname(String raw) {
-    final ctx = _isRemoteWindowsPath(raw) ? p.windows : p.posix;
+    final ctx = DesktopWindow.pathContextFor(raw);
     return ctx.dirname(raw);
   }
 
   static String _remoteJoin(String baseDir, String target) {
     final trimmed = target.trim();
     if (trimmed.isEmpty) return baseDir;
-    final isWin = _isRemoteWindowsPath(baseDir) || _isRemoteWindowsPath(trimmed);
-    final ctx = isWin ? p.windows : p.posix;
+    final ctx = DesktopWindow.pathContextFor(trimmed, workspacePath: baseDir);
     if (ctx.isAbsolute(trimmed)) return ctx.normalize(trimmed);
     return ctx.normalize(ctx.join(baseDir, trimmed));
   }

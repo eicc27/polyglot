@@ -72,9 +72,10 @@ final class FilePreviewDescriptor {
     int? byteSize,
     Uint8List? headerBytes,
   }) {
-    final normalized = p.normalize(filePath);
-    final name = p.basename(normalized);
-    final ext = p.extension(name).replaceFirst('.', '').toLowerCase();
+    final pathCtx = DesktopWindow.pathContextFor(filePath);
+    final normalized = pathCtx.normalize(filePath);
+    final name = pathCtx.basename(normalized);
+    final ext = pathCtx.extension(name).replaceFirst('.', '').toLowerCase();
     final sniffed = headerBytes != null ? _sniffMime(headerBytes) : null;
     final fromExt = _mimeFromExtension(ext);
     final looksBin = headerBytes != null && _looksBinary(headerBytes);

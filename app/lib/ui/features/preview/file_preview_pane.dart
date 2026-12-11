@@ -1163,12 +1163,20 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       final host = Uri.tryParse(trimmed)?.host;
       return (host != null && host.isNotEmpty) ? host : null;
     }
-    final dir = p.dirname(filePath);
+    final pathCtx = DesktopWindow.pathContextFor(
+      trimmed,
+      workspacePath: workspacePath,
+    );
+    final dir = pathCtx.dirname(trimmed);
     if (workspacePath != null && workspacePath.isNotEmpty) {
-      final rel = p.relative(dir, from: workspacePath);
-      if (!rel.startsWith('..')) {
-        final posix = rel.replaceAll('\\', '/');
-        return posix == '.' ? './' : '$posix/';
+      try {
+        final rel = pathCtx.relative(dir, from: workspacePath);
+        if (!rel.startsWith('..') && !pathCtx.isAbsolute(rel)) {
+          final posix = rel.replaceAll('\\', '/');
+          return posix == '.' ? './' : '$posix/';
+        }
+      } catch (_) {
+        // Fall back to full directory path for cross-root/cross-drive paths.
       }
     }
     return '${dir.replaceAll('\\', '/')}/';

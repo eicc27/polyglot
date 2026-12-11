@@ -14,6 +14,7 @@ import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
+import '../../../infra/desktop_window.dart';
 import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
@@ -4265,9 +4266,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.onSelectWorkspace != null ||
         widget.onSelectRemoteTarget != null;
     final label = hasFolder
-        ? (p.basename(p.normalize(ws)).isNotEmpty
-              ? p.basename(p.normalize(ws))
-              : ws)
+        ? DesktopWindow.crossOsBasename(ws)
         : l10n.composerNoFolder;
 
     return _GhostInlineTrigger(
@@ -5615,8 +5614,11 @@ final class _SearchableWorkspaceMenuBodyState
 
   static bool _samePath(String a, String? b) {
     if (b == null || b.isEmpty) return false;
-    final na = p.normalize(a);
-    final nb = p.normalize(b);
-    return Platform.isWindows ? na.toLowerCase() == nb.toLowerCase() : na == nb;
+    final ctx = DesktopWindow.pathContextFor(a, workspacePath: b);
+    final na = ctx.normalize(a);
+    final nb = ctx.normalize(b);
+    return DesktopWindow.isWindowsStylePath(na)
+        ? na.toLowerCase() == nb.toLowerCase()
+        : na == nb;
   }
 }

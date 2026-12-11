@@ -3367,9 +3367,7 @@ final class _AppShellState extends State<AppShell> {
       final header = mirror?.header;
       final wsPath = header?.workspacePath ?? '';
       final wsLabel = wsPath.isNotEmpty
-          ? (p.basename(p.normalize(wsPath)).isNotEmpty
-                ? p.basename(p.normalize(wsPath))
-                : wsPath)
+          ? DesktopWindow.crossOsBasename(wsPath)
           : null;
       final isBusy =
           mirror?.status == 'running' || mirror?.status == 'connecting';
