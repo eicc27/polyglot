@@ -131,8 +131,29 @@ typedef JsonRpcRequestHandler = Future<Map<String, Object?>> Function(
   JsonRpcIncomingRequest request,
 );
 
+/// Transport contract for a bidirectional NDJSON JSON-RPC 2.0 peer
+/// (implemented by both pure-Dart [JsonRpcPeer] and Rust-backed [AcpdFfiJsonRpcPeer]).
+abstract interface class AcpJsonRpcPeer {
+  Stream<JsonRpcNotification> get notifications;
+  Stream<AcpWireLogEntry> get wireLogs;
+  Stream<AcpTransportException> get protocolErrors;
+  Future<void> get done;
+  bool get isClosed;
+
+  void registerRequestHandler(String method, JsonRpcRequestHandler handler);
+
+  Future<Map<String, Object?>> sendRequest(
+    String method, [
+    Map<String, Object?>? params,
+  ]);
+
+  void sendNotification(String method, [Map<String, Object?>? params]);
+
+  Future<void> close();
+}
+
 /// Bidirectional NDJSON JSON-RPC 2.0 peer over raw byte or line streams.
-final class JsonRpcPeer {
+final class JsonRpcPeer implements AcpJsonRpcPeer {
   /// Creates a peer reading UTF-8 NDJSON lines from [incomingBytes] and writing
   /// UTF-8 NDJSON lines to [outgoingSink].
   factory JsonRpcPeer.fromByteStreams({
@@ -195,26 +216,33 @@ final class JsonRpcPeer {
   bool _closed = false;
 
   /// Stream of incoming JSON-RPC notifications from the remote peer.
+  @override
   Stream<JsonRpcNotification> get notifications => _notifications.stream;
 
   /// Stream of raw incoming and outgoing NDJSON lines for diagnostics/Log tab.
+  @override
   Stream<AcpWireLogEntry> get wireLogs => _wireLogs.stream;
 
   /// Stream of non-fatal parse/framing errors from malformed lines.
+  @override
   Stream<AcpTransportException> get protocolErrors => _protocolErrors.stream;
 
   /// Completes when the underlying incoming stream ends or [close] is called.
+  @override
   Future<void> get done => _doneCompleter.future;
 
   /// Whether this peer has been closed.
+  @override
   bool get isClosed => _closed;
 
   /// Registers a handler for incoming agent requests with [method].
+  @override
   void registerRequestHandler(String method, JsonRpcRequestHandler handler) {
     _requestHandlers[method] = handler;
   }
 
   /// Sends a JSON-RPC request and awaits its `result` map.
+  @override
   Future<Map<String, Object?>> sendRequest(
     String method, [
     Map<String, Object?>? params,
@@ -240,6 +268,7 @@ final class JsonRpcPeer {
   }
 
   /// Sends a fire-and-forget JSON-RPC notification.
+  @override
   void sendNotification(String method, [Map<String, Object?>? params]) {
     if (_closed) {
       throw const AcpTransportException(
@@ -536,6 +565,7 @@ final class JsonRpcPeer {
   }
 
   /// Closes the peer, fails any in-flight requests, and closes streams.
+  @override
   Future<void> close() async {
     if (_closed) {
       await _closeControllers();

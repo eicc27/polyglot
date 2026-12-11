@@ -34,7 +34,8 @@ final class AcpClient {
     onElicitationRequest: onElicitationRequest,
   );
 
-  /// Creates an [AcpClient] over an existing [JsonRpcPeer].
+  /// Creates an [AcpClient] over an existing [AcpJsonRpcPeer]
+  /// (either pure-Dart [JsonRpcPeer] or Rust-backed [AcpdFfiJsonRpcPeer]).
   AcpClient({
     required this._peer,
     this._onPermissionRequest,
@@ -65,7 +66,7 @@ final class AcpClient {
     );
   }
 
-  final JsonRpcPeer _peer;
+  final AcpJsonRpcPeer _peer;
   PermissionRequestHandler? _onPermissionRequest;
   ElicitationRequestHandler? _onElicitationRequest;
   // Forwarded synchronously from [JsonRpcPeer.notifications] (which itself

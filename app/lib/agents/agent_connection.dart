@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../infra/log_buffer.dart';
 import '../infra/process_runner.dart';
+import '../services/acpd_ffi_service.dart';
 import 'agent_profile.dart';
 
 /// Lifecycle state of an [AgentConnection].
@@ -50,6 +51,7 @@ final class AgentConnection extends ChangeNotifier {
     required this.profile,
     required this.resolvedExecutable,
     required this._process,
+    required this._ffiConnection,
     required this.client,
     required this.initializeResult,
     required this._logBuffer,
@@ -57,8 +59,9 @@ final class AgentConnection extends ChangeNotifier {
     required this._wireSub,
     required this._protoErrSub,
   }) : _status = AgentConnectionStatus.connected {
+    final exitFuture = _ffiConnection?.exitCode ?? _process!.exitCode;
     unawaited(
-      _process.exitCode.then((code) {
+      exitFuture.then((code) {
         _exitCode = code;
         if (_disposed) return;
         _logBuffer?.add(
@@ -88,6 +91,13 @@ final class AgentConnection extends ChangeNotifier {
   }
 
   /// Launches [profile], performs ACP `initialize`, and returns a connected handle.
+  ///
+  /// When [acpdRuntime] is supplied (or [useRustFfi] is `true` on real
+  /// [IoProcessRunner] launches and `acpd_ffi` is loaded), the agent subprocess
+  /// and NDJSON JSON-RPC 2.0 transport run inside Rust `polyglot-acpd` FFI
+  /// (Win32 Job Objects / Unix process groups + bounded Tokio streaming).
+  /// Falls back cleanly to [processRunner] when running with injected test mocks
+  /// or when the native `acpd_ffi` library is unavailable.
   static Future<AgentConnection> connect({
     required AgentProfile profile,
     required ProcessRunner processRunner,
@@ -97,6 +107,8 @@ final class AgentConnection extends ChangeNotifier {
     PermissionRequestHandler? onPermissionRequest,
     ElicitationRequestHandler? onElicitationRequest,
     ValueChanged<String>? onStderrLine,
+    AcpdFfiRuntime? acpdRuntime,
+    bool useRustFfi = true,
     ClientInfo clientInfo = const ClientInfo(
       name: 'polyglot',
       version: '0.1.0',
@@ -108,6 +120,27 @@ final class AgentConnection extends ChangeNotifier {
     final command = (override != null && override.isNotEmpty)
         ? override
         : profile.command;
+
+    final effectiveFfiRuntime =
+        acpdRuntime ??
+        (useRustFfi && processRunner is IoProcessRunner
+            ? AcpdFfiService.trySharedRuntime()
+            : null);
+
+    if (effectiveFfiRuntime != null && !effectiveFfiRuntime.isDisposed) {
+      return _connectViaRustFfi(
+        runtime: effectiveFfiRuntime,
+        profile: profile,
+        command: command,
+        workingDirectory: workingDirectory,
+        logBuffer: logBuffer,
+        onPermissionRequest: onPermissionRequest,
+        onElicitationRequest: onElicitationRequest,
+        onStderrLine: onStderrLine,
+        clientInfo: clientInfo,
+        initializeTimeout: initializeTimeout,
+      );
+    }
 
     final resolved = await processRunner.findExecutable(
       command,
@@ -176,17 +209,7 @@ final class AgentConnection extends ChangeNotifier {
     });
 
     try {
-      // Advertise terminal output streaming generally, and declare the AIR
-      // metadata capability (`_meta.jetbrains.air`) on Codex so `codex-acp`
-      // emits live `session_info_update._meta.jetbrains.air.goal` snapshots
-      // (`active`, `complete`, `paused`, `blocked`, `limited`) and message
-      // phases (`commentary` / `final_answer`) during autonomous `/goal` runs.
-      final clientMeta = <String, Object?>{
-        'terminal_output': true,
-        'terminal_output_delta': true,
-        if (profile.providerKind == AgentProviderKind.codex)
-          'jetbrains': const <String, Object?>{'air': <String, Object?>{}},
-      };
+      final clientMeta = _buildClientInitMeta(profile);
       final initResult = await client
           .initialize(
             clientInfo: clientInfo,
@@ -211,6 +234,7 @@ final class AgentConnection extends ChangeNotifier {
         profile: profile,
         resolvedExecutable: resolved,
         process: process,
+        ffiConnection: null,
         client: client,
         initializeResult: initResult,
         logBuffer: logBuffer,
@@ -225,6 +249,144 @@ final class AgentConnection extends ChangeNotifier {
       await protoErrSub.cancel();
       await client.close();
       process.kill();
+      final classified = classifyError(
+        error,
+        profile,
+        stderrTail: startupStderr.join('\n'),
+      );
+      logBuffer?.add(
+        LogSource.app,
+        'Connect failed: $classified',
+        tag: profile.id,
+      );
+      throw AgentConnectionException(classified);
+    }
+  }
+
+  static Map<String, Object?> _buildClientInitMeta(AgentProfile profile) =>
+      <String, Object?>{
+        'terminal_output': true,
+        'terminal_output_delta': true,
+        if (profile.providerKind == AgentProviderKind.codex)
+          'jetbrains': const <String, Object?>{'air': <String, Object?>{}},
+      };
+
+  static Future<AgentConnection> _connectViaRustFfi({
+    required AcpdFfiRuntime runtime,
+    required AgentProfile profile,
+    required String command,
+    required String? workingDirectory,
+    required LogBuffer? logBuffer,
+    required PermissionRequestHandler? onPermissionRequest,
+    required ElicitationRequestHandler? onElicitationRequest,
+    required ValueChanged<String>? onStderrLine,
+    required ClientInfo clientInfo,
+    required Duration initializeTimeout,
+  }) async {
+    final mergedEnv = <String, String>{
+      ...DesktopShellEnvironment.effectiveEnvironment,
+      ...profile.env,
+    };
+    final AcpdFfiConnection ffiConn;
+    try {
+      ffiConn = runtime.spawnConnection(
+        command: command,
+        args: profile.args,
+        workingDirectory: workingDirectory,
+        environment: mergedEnv,
+        fallbackSearchPaths: profile.fallbackSearchPaths,
+      );
+    } on AcpdFfiException catch (error) {
+      if (error.notFound) {
+        throw AgentConnectionException(
+          AgentError(
+            message: '${profile.name} executable "$command" was not found.',
+            fixHint:
+                'Install ${profile.name} or configure the agent executable path in Settings.',
+            cause: error,
+          ),
+        );
+      }
+      throw AgentConnectionException(classifyError(error, profile));
+    }
+
+    logBuffer?.add(
+      LogSource.app,
+      'Starting ${profile.name} via Rust acpd-ffi (pid=${ffiConn.pid}): '
+      '${ffiConn.resolvedExecutable} ${profile.args.join(' ')}',
+      tag: profile.id,
+    );
+
+    final client = AcpClient(
+      peer: ffiConn.peer,
+      onPermissionRequest: onPermissionRequest,
+      onElicitationRequest: onElicitationRequest,
+    );
+
+    final startupStderr = <String>[];
+    var initializing = true;
+    final stderrSub = ffiConn.stderrLines.listen((line) {
+      if (initializing && startupStderr.length < 10) {
+        startupStderr.add(line);
+      }
+      logBuffer?.add(LogSource.stderr, line, tag: profile.id);
+      onStderrLine?.call(line);
+    });
+    final wireSub = client.wireLogs.listen((entry) {
+      logBuffer?.add(
+        entry.direction == AcpWireDirection.incoming
+            ? LogSource.acpIn
+            : LogSource.acpOut,
+        entry.rawLine,
+        tag: profile.id,
+        timestamp: entry.timestamp,
+      );
+    });
+    final protoErrSub = client.protocolErrors.listen((err) {
+      logBuffer?.add(LogSource.app, err.message, tag: profile.id);
+    });
+
+    try {
+      final clientMeta = _buildClientInitMeta(profile);
+      final initResult = await client
+          .initialize(
+            clientInfo: clientInfo,
+            clientCapabilities: ClientCapabilities(
+              elicitation: const ElicitationCapabilities(form: true, url: true),
+              meta: clientMeta,
+            ),
+          )
+          .timeout(initializeTimeout);
+
+      initializing = false;
+      logBuffer?.add(
+        LogSource.app,
+        'Connected to ${initResult.agentInfo?.name ?? profile.name} '
+                '${initResult.agentInfo?.version ?? ''} '
+                '(ACP v${initResult.protocolVersion}, Rust acpd-ffi).'
+            .trim(),
+        tag: profile.id,
+      );
+
+      return AgentConnection._(
+        profile: profile,
+        resolvedExecutable: ffiConn.resolvedExecutable,
+        process: null,
+        ffiConnection: ffiConn,
+        client: client,
+        initializeResult: initResult,
+        logBuffer: logBuffer,
+        stderrSub: stderrSub,
+        wireSub: wireSub,
+        protoErrSub: protoErrSub,
+      );
+    } catch (error) {
+      initializing = false;
+      await stderrSub.cancel();
+      await wireSub.cancel();
+      await protoErrSub.cancel();
+      await client.close();
+      await ffiConn.close();
       final classified = classifyError(
         error,
         profile,
@@ -293,10 +455,14 @@ final class AgentConnection extends ChangeNotifier {
 
   final AgentProfile profile;
   final String resolvedExecutable;
-  final ManagedProcess _process;
+  final ManagedProcess? _process;
+  final AcpdFfiConnection? _ffiConnection;
   final AcpClient client;
   final InitializeResult initializeResult;
   final LogBuffer? _logBuffer;
+
+  /// Whether this connection is backed by the native Rust `polyglot-acpd` FFI engine.
+  bool get isRustFfiBacked => _ffiConnection != null;
 
   final StreamSubscription<String> _stderrSub;
   final StreamSubscription<AcpWireLogEntry> _wireSub;
@@ -337,10 +503,14 @@ final class AgentConnection extends ChangeNotifier {
     if (!_unexpectedExitController.isClosed) {
       await _unexpectedExitController.close();
     }
-    try {
-      await _process.exitCode.timeout(const Duration(seconds: 2));
-    } on TimeoutException {
-      _process.kill();
+    if (_ffiConnection != null) {
+      await _ffiConnection.close();
+    } else if (_process != null) {
+      try {
+        await _process.exitCode.timeout(const Duration(seconds: 2));
+      } on TimeoutException {
+        _process.kill();
+      }
     }
     notifyListeners();
   }
