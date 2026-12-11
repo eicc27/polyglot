@@ -13,6 +13,7 @@ import '../../infra/hub_sync.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
+import '../acpd_engine_bridge.dart';
 import '../app_settings.dart';
 import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
@@ -70,8 +71,12 @@ final class RelayHostHandler {
     this.localApiService,
     this.shellAssistant,
     this.skillsRegistry,
+    this.acpdEngineBridge,
   }) {
     workspaceService.addListener(_onLocalInventorySourceChanged);
+    if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
+      _rustEventSub = acpdEngineBridge!.rawEvents.listen(_handleRustEngineEvent);
+    }
   }
 
   static const int hardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
@@ -84,6 +89,7 @@ final class RelayHostHandler {
   final PolyglotLocalApiService? localApiService;
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
+  final AcpdEngineBridge? acpdEngineBridge;
   final String appVersion;
   final bool Function() isConnected;
   final bool Function() isRegisteredAsNode;
@@ -99,7 +105,88 @@ final class RelayHostHandler {
   final Map<String, ({String sessionId, SessionController controller})>
   _localApprovalsById =
       <String, ({String sessionId, SessionController controller})>{};
+  final Set<String> _rustRelayedSessions = <String>{};
+  final Map<String, String> _rustPendingApprovals = <String, String>{};
+  final Set<String> _forwardedCorrelationIds = <String>{};
+  StreamSubscription<Map<String, Object?>>? _rustEventSub;
   int _approvalCounter = 0;
+
+  void _forwardRemoteToRust(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    if (corr.isNotEmpty) {
+      _forwardedCorrelationIds.add(corr);
+    }
+    acpdEngineBridge!.forwardHubEnvelope(env);
+  }
+
+  void _handleRustEngineEvent(Map<String, Object?> rawEnv) {
+    if (_disposed || !isConnected()) return;
+    final typeStr = rawEnv['type'] as String? ?? '';
+    final corrId = rawEnv['correlationId'] as String?;
+    final rawPayload = rawEnv['payload'];
+    final payload = rawPayload is Map
+        ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+
+    final sessionId =
+        (payload['sessionId'] as String?) ??
+        (payload['header'] is Map
+            ? (payload['header']! as Map)['id'] as String?
+            : null) ??
+        '';
+    final approvalId = (payload['approvalId'] as String?) ?? '';
+
+    var shouldForward = false;
+    if (typeStr == HubMessageType.sessionSnapshot ||
+        typeStr == HubMessageType.sessionDelta) {
+      shouldForward =
+          sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
+    } else if (typeStr == HubMessageType.approvalRequested) {
+      if (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId)) {
+        if (approvalId.isNotEmpty) {
+          _rustPendingApprovals[approvalId] = sessionId;
+        }
+        shouldForward = true;
+      }
+    } else if (typeStr == HubMessageType.approvalResolved) {
+      final trackedSid = _rustPendingApprovals.remove(approvalId);
+      shouldForward =
+          trackedSid != null ||
+          (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId));
+    } else if (typeStr == HubMessageType.ack ||
+        typeStr == HubMessageType.error) {
+      if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
+        shouldForward = true;
+      }
+    }
+
+    if (!shouldForward) return;
+    final localNodeId = getLocalNodeId();
+    final rewrittenPayload = Map<String, Object?>.of(payload);
+    if (localNodeId.isNotEmpty) {
+      if (rewrittenPayload.containsKey('nodeId') ||
+          typeStr == HubMessageType.sessionDelta ||
+          typeStr == HubMessageType.approvalRequested ||
+          typeStr == HubMessageType.approvalResolved) {
+        rewrittenPayload['nodeId'] = localNodeId;
+      }
+      final rawHeader = rewrittenPayload['header'];
+      if (rawHeader is Map) {
+        final headerMap = rawHeader.map((k, v) => MapEntry(k.toString(), v));
+        headerMap['nodeId'] = localNodeId;
+        rewrittenPayload['header'] = headerMap;
+      }
+    }
+    sendEnvelope(
+      HubEnvelope(
+        type: typeStr,
+        id: rawEnv['id'] as String?,
+        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+        correlationId: corrId,
+        payload: rewrittenPayload,
+      ),
+    );
+  }
 
   void attachSessionManager() {
     if (_sessionManagerAttached || _disposed) return;
@@ -291,6 +378,16 @@ final class RelayHostHandler {
       _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
       return;
     }
+    if (controller.isRustEngineBacked && acpdEngineBridge != null) {
+      try {
+        await controller.ensureRustEngineHydrated();
+        _forwardRemoteToRust(env);
+        sendNodeInventory();
+      } catch (err) {
+        _sendError(corr, 'config_update_failed', err.toString());
+      }
+      return;
+    }
 
     try {
       switch (configId) {
@@ -327,6 +424,16 @@ final class RelayHostHandler {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
       _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      return;
+    }
+    if (controller.isRustEngineBacked && acpdEngineBridge != null) {
+      try {
+        await controller.ensureRustEngineHydrated();
+        _forwardRemoteToRust(env);
+        sendNodeInventory();
+      } catch (err) {
+        _sendError(corr, 'config_update_failed', err.toString());
+      }
       return;
     }
 
@@ -635,7 +742,7 @@ final class RelayHostHandler {
     }
   }
 
-  void handleSessionSubscribe(HubEnvelope env) {
+  Future<void> handleSessionSubscribe(HubEnvelope env) async {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
@@ -643,6 +750,13 @@ final class RelayHostHandler {
 
     // Ensure SQLite-persisted entries are hydrated before snapshotting.
     controller.ensureEntriesLoaded();
+
+    if (controller.isRustEngineBacked && acpdEngineBridge != null) {
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
+      _forwardRemoteToRust(env);
+      return;
+    }
 
     final tracker = _attachLocalTracker(controller);
     final corr = env.correlationId ?? env.id;
@@ -703,6 +817,9 @@ final class RelayHostHandler {
   void handleSessionUnsubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
+    if (_rustRelayedSessions.remove(sessionId) && acpdEngineBridge != null) {
+      acpdEngineBridge!.forwardHubEnvelope(env);
+    }
     _detachLocalTracker(sessionId);
   }
 
@@ -720,6 +837,13 @@ final class RelayHostHandler {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) return;
     controller.ensureEntriesLoaded();
+
+    if (controller.isRustEngineBacked && acpdEngineBridge != null) {
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
+      _forwardRemoteToRust(env);
+      return;
+    }
     final tracker = _attachLocalTracker(controller);
 
     if (!tracker.promptDedup.checkAndRecord(clientMessageId)) {
@@ -760,6 +884,12 @@ final class RelayHostHandler {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
+    if (controller != null &&
+        controller.isRustEngineBacked &&
+        acpdEngineBridge != null) {
+      _forwardRemoteToRust(env);
+      return;
+    }
     controller?.cancelTurn();
   }
 
@@ -767,6 +897,11 @@ final class RelayHostHandler {
     final approvalId = (env.payload['approvalId'] as String?)?.trim() ?? '';
     final rawOutcome = env.payload['outcome'];
     if (approvalId.isEmpty || rawOutcome is! Map) return;
+    if (_rustPendingApprovals.containsKey(approvalId) &&
+        acpdEngineBridge != null) {
+      _forwardRemoteToRust(env);
+      return;
+    }
     final outcome = HubApprovalOutcome.fromJson(
       rawOutcome.map((k, v) => MapEntry(k.toString(), v)),
     );
@@ -885,6 +1020,9 @@ final class RelayHostHandler {
     }
     _localTrackers.clear();
     _localApprovalsById.clear();
+    _rustRelayedSessions.clear();
+    _rustPendingApprovals.clear();
+    _forwardedCorrelationIds.clear();
   }
 
   void _diffAndQueueLocalSession(_LocalSessionStreamTracker tracker) {
@@ -1380,6 +1518,8 @@ final class RelayHostHandler {
 
   void dispose() {
     _disposed = true;
+    unawaited(_rustEventSub?.cancel());
+    _rustEventSub = null;
     clearTrackers();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
     if (_sessionManagerAttached) {

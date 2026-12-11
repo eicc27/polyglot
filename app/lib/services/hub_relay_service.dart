@@ -14,6 +14,7 @@ import '../infra/hub_sync.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
+import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
 import 'relay/relay_host_handler.dart';
@@ -41,6 +42,7 @@ final class HubRelayService extends ChangeNotifier {
     this.shellAssistant,
     this.skillsRegistry,
     this.logBuffer,
+    this.acpdEngineBridge,
     HubRelayClient? client,
     String? appVersionOverride,
   }) : _client = client ?? const HubRelayClient(),
@@ -68,6 +70,7 @@ final class HubRelayService extends ChangeNotifier {
       localApiService: localApiService,
       shellAssistant: shellAssistant,
       skillsRegistry: skillsRegistry,
+      acpdEngineBridge: acpdEngineBridge,
       appVersion: _appVersion,
       isConnected: () => isConnected,
       isRegisteredAsNode: () => _isRegisteredAsNode,
@@ -85,6 +88,7 @@ final class HubRelayService extends ChangeNotifier {
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
   final LogBuffer? logBuffer;
+  final AcpdEngineBridge? acpdEngineBridge;
   final HubRelayClient _client;
   final String _appVersion;
 
@@ -1196,7 +1200,7 @@ final class HubRelayService extends ChangeNotifier {
       case HubMessageType.nodeMcpCall:
         unawaited(_hostHandler.handleNodeMcpCall(env));
       case HubMessageType.sessionSubscribe:
-        _hostHandler.handleSessionSubscribe(env);
+        unawaited(_hostHandler.handleSessionSubscribe(env));
       case HubMessageType.sessionUnsubscribe:
         _hostHandler.handleSessionUnsubscribe(env);
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:

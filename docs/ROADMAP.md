@@ -14,7 +14,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 | CI / builds | GitHub Actions on Windows + macOS (`ci.yml` for PRs/pushes; `release.yml` produces Windows `.zip` and ad-hoc-signed macOS `.dmg` artifacts on `v*` tags). |
 | Tracking | This file (checkboxes) + architecture ADRs under `docs/adr/`. |
 | UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See [UI_SPEC.md](UI_SPEC.md). |
-| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; pure-Dart `packages/acp`; WAL SQLite (`polyglot.db`). |
+| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; embedded stateless-disk Rust `polyglot-acpd` via FFI (`packages/acp`); Desktop WAL SQLite (`polyglot.db`). |
 | Remote control | M1 spike completed (`agy acp` does not live-sync remote-control). M6: Polyglot-native remote PWA for all agents. |
 | Plugins | Start at M5. Internal agent-state event bus is already built and wired. |
 
@@ -111,11 +111,11 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 - [ ] Later: scripted/sandboxed plugins
 
 ## M6: Remote & Self-Hosted Server (v1.x — see [ADR 0005](adr/0005-polyglot-server-and-rust-acpd.md) & [plans/polyglot-server-and-acpd-plan.md](plans/polyglot-server-and-acpd-plan.md))
-Split across two dedicated repositories (`eicc27/polyglot-server` in Go + `eicc27/polyglot-acpd` in Rust & static specs) with one ACP Source of Truth:
-- [ ] **M6.1 (C2C — Client ↔ Server ↔ Client):** `polyglot-server` (Go) outbound-WSS Hub & Relay + `hub-protocol-v1` static spec so Polyglot desktop clients talk to each other across devices (mirror sessions, stream deltas, arbitrate approvals, send prompts, cross-device `send_to_session`)
-- [ ] **M6.2 (C2S — Client ↔ Server):** `polyglot-acpd` (Rust) static ACP specs/presets + headless WS/UDS daemon plugged into `polyglot-server` for 24/7 self-hosted server sessions & offline sync
-- [ ] **M6.3 (Embedded Web Client):** Phone-friendly Web/PWA companion embedded directly inside `polyglot-server` (`//go:embed`) over `hub-protocol-v1`
-- [ ] **M6.4 (Phone App & Rust FFI Unification):** Native Flutter mobile app (iOS/Android) with Push notifications (approvals & finished turns) + zero-IPC-hop Desktop FFI migration onto `polyglot-acpd`
+Split across two dedicated repositories (`polyglot-acp/polyglot-server` in Go + `polyglot-acp/polyglot-acpd` in Rust & static specs) with one stateless-disk ACP Source of Truth and Control-Plane storage ownership:
+- [x] **M6.1 (C2C — Client ↔ Server ↔ Client):** `polyglot-server` (Go) outbound-WSS Hub & Relay + `hub-protocol-v1` static spec so Polyglot desktop clients talk to each other across devices (mirror sessions, stream deltas, arbitrate approvals, send prompts, remote shell/skills/file-preview/MCP RPCs, cross-device `send_to_session`)
+- [ ] **M6.2 (C2S & Sync Protocol):** Stateless-disk `polyglot-acpd` (Rust) static specs/presets + `AF_UNIX` UDS/WS daemon plugged into `polyglot-server`, application-layer Sync Protocol (`fromSeq` + `clientMessageId`), and pluggable Go `Store` interface (SQLite / PostgreSQL)
+- [ ] **M6.3 (Desktop Rust FFI Unification & Embedded Web Client):** Seamless cutover of Desktop Flutter local sessions onto embedded Rust `acpd-ffi` over Hub Protocol v1 (retiring Dart ACP/reducer/relay-diff duplicates while preserving `polyglot.db`) + phone-friendly Web/PWA companion embedded inside `polyglot-server` (`//go:embed`)
+- [ ] **M6.4 (Phone App & Push Gateway):** Native Flutter mobile app (iOS/Android) with Push notifications (approvals & finished turns) over `hub-protocol-v1` + `hub_sync.dart`
 
 ## Out of scope
 Hosting models, being a full code editor, multi-tenant public cloud SaaS, public app-store distribution.

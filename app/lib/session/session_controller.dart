@@ -21,9 +21,11 @@ import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_output_decoder.dart';
 import '../infra/process_runner.dart';
+import '../services/acpd_engine_bridge.dart';
 import '../services/shell_assistant_service.dart';
 import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
+import 'hub_session_mapper.dart';
 import 'session_reducer.dart';
 import 'slash_command_catalog.dart';
 import 'transcript_models.dart';
@@ -114,6 +116,7 @@ final class SessionController extends ChangeNotifier {
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
+    this._acpdEngine,
     ProcessRunner? processRunner,
     AgentCapabilityProfile? cachedCapabilities,
     String? initialTitle,
@@ -138,7 +141,11 @@ final class SessionController extends ChangeNotifier {
          activeTierLabel: cachedCapabilities?.tierLabel,
          createdAt: (clock ?? DateTime.now)(),
          updatedAt: (clock ?? DateTime.now)(),
-       );
+       ) {
+    if (isRustEngineBacked) {
+      _acpdEngine!.registerSessionListener(_state.id, _handleRustEngineEvent);
+    }
+  }
 
   /// Restores a persisted session in cold state without launching any process.
   SessionController.restored({
@@ -162,6 +169,7 @@ final class SessionController extends ChangeNotifier {
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
+    this._acpdEngine,
     ProcessRunner? processRunner,
     DateTime Function()? clock,
   }) : _remoteDelegate = null,
@@ -179,6 +187,9 @@ final class SessionController extends ChangeNotifier {
        _entryCounter = snapshot.entriesLoaded
            ? snapshot.entries.length
            : snapshot.persistedEntryCount {
+    if (isRustEngineBacked) {
+      _acpdEngine!.registerSessionListener(_state.id, _handleRustEngineEvent);
+    }
     if (_state.entriesLoaded &&
         (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty)) {
       unawaited(refreshTouchedFileStatuses());
@@ -194,7 +205,8 @@ final class SessionController extends ChangeNotifier {
     required this._eventBus,
     required this._remoteDelegate,
     DateTime Function()? clock,
-  }) : _preferredModelId = snapshot.currentModelId,
+  }) : _acpdEngine = null,
+       _preferredModelId = snapshot.currentModelId,
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
        _preferredModeId = snapshot.currentModeId,
        autoCancelPermissions = false,
@@ -229,6 +241,15 @@ final class SessionController extends ChangeNotifier {
   /// Whether this controller mirrors a session hosted on a remote Relay Node.
   bool get isRemoteMirror => _remoteDelegate != null;
 
+  /// Whether this controller executes its ACP lifecycle, reducer, 3-tier resume,
+  /// and 16 ms coalesced Hub Protocol v1 stream inside embedded Rust `acpd-ffi`
+  /// Surface 2 (`acpd_engine_*`).
+  bool get isRustEngineBacked =>
+      _acpdEngine != null && _acpdEngine.isAvailable && _remoteDelegate == null;
+
+  /// Latest Hub Protocol v1 sequence number observed from Rust `AcpdEngine`.
+  int get lastRustSeq => _lastRustSeq;
+
   /// Updates the mirrored remote snapshot in place (never writes local SQLite).
   void applyRemoteState(SessionSnapshot snapshot, {AgentProfile? profile}) {
     if (_disposed || _remoteDelegate == null) return;
@@ -241,6 +262,10 @@ final class SessionController extends ChangeNotifier {
 
   AgentProfile _profile;
   final RemoteSessionDelegate? _remoteDelegate;
+  final AcpdEngineBridge? _acpdEngine;
+  bool _rustSessionRegistered = false;
+  Future<void>? _rustSessionInitFuture;
+  int _lastRustSeq = 0;
   String? _executableOverride;
   String? _preferredModelId;
   String? _preferredThoughtLevel;
@@ -346,6 +371,10 @@ final class SessionController extends ChangeNotifier {
   /// Whether the active connected provider advertises native mid-turn steering
   /// without needing cancel-and-send.
   bool get supportsNativeSteer {
+    if (isRustEngineBacked) {
+      return _profile.providerKind == AgentProviderKind.antigravity ||
+          _profile.providerKind == AgentProviderKind.codex;
+    }
     final conn = _connection;
     if (conn == null || !conn.isConnected) return false;
     return AgentAdapterFactory.forProfile(
@@ -571,6 +600,239 @@ final class SessionController extends ChangeNotifier {
     });
   }
 
+  /// Ensures this session is registered/hydrated in embedded Rust `AcpdEngine`.
+  ///
+  /// Safe to call concurrently; idempotent once created or hydrated. Cold-restored
+  /// SQLite sessions hydrate via `session.hydrate` carrying `providerAffinities`,
+  /// `entries`, `plan`, `configOptions`, `availableCommands`, and Desktop MCP
+  /// URLs without any database logic inside Rust.
+  Future<void> ensureRustEngineHydrated({bool forceReconnect = false}) async {
+    if (!isRustEngineBacked || _disposed) return;
+    ensureEntriesLoaded();
+    if (forceReconnect && _rustSessionRegistered) {
+      _acpdEngine!.disconnectSession(_state.id);
+    }
+    if (_rustSessionRegistered) return;
+    final inFlight = _rustSessionInitFuture;
+    if (inFlight != null) {
+      await inFlight;
+      return;
+    }
+    final completer = Completer<void>();
+    _rustSessionInitFuture = completer.future;
+    try {
+      await _acpdEngine!.ensureProviderProfile(
+        _profile,
+        executableOverride: _executableOverride,
+      );
+      final runtime = await _collectRustRuntimeOverrides();
+      if (_disposed) return;
+      final shouldHydrate =
+          _state.isColdRestored ||
+          _state.entries.isNotEmpty ||
+          _state.providerSessions.isNotEmpty ||
+          _state.plan.isNotEmpty;
+      if (shouldHydrate) {
+        final handoff = _pendingHandoffContext;
+        _pendingHandoffContext = null;
+        await _acpdEngine.hydrateSession(
+          _state,
+          initialSeq: _lastRustSeq,
+          handoffSummary: handoff,
+          mcpServers: runtime.mcpServers,
+          systemPrompt: runtime.systemPrompt,
+          envOverrides: runtime.envOverrides,
+        );
+      } else {
+        await _acpdEngine.createSession(
+          sessionId: _state.id,
+          agentId: _profile.id,
+          workspacePath: _resolveEffectiveCwd(),
+          title: _state.title,
+          mcpServers: runtime.mcpServers,
+          systemPrompt: runtime.systemPrompt,
+          envOverrides: runtime.envOverrides,
+          bypassPermissions: _state.bypassPermissions,
+          configOptions: _state.configOptions,
+          availableCommands: _state.availableCommands,
+        );
+      }
+      _rustSessionRegistered = true;
+      _attachedMcpSignature = runtime.signature;
+      if (!completer.isCompleted) completer.complete();
+    } catch (error, stackTrace) {
+      if (!completer.isCompleted) completer.completeError(error, stackTrace);
+      rethrow;
+    } finally {
+      if (identical(_rustSessionInitFuture, completer.future)) {
+        _rustSessionInitFuture = null;
+      }
+    }
+  }
+
+  Future<
+    ({
+      List<Map<String, Object?>> mcpServers,
+      Object? systemPrompt,
+      Map<String, String> envOverrides,
+      String signature,
+    })
+  >
+  _collectRustRuntimeOverrides() async {
+    final mcpBundle = await _collectSessionMcpServers(
+      const AgentCapabilities(
+        mcpCapabilities: McpCapabilities(http: true),
+        sessionCapabilities: SessionCapabilities(systemPrompt: true),
+      ),
+    );
+    final envOverrides = <String, String>{};
+    final proxy = DesktopShellEnvironment.activeProxyOverrideUrl?.trim();
+    if (proxy != null && proxy.isNotEmpty) {
+      envOverrides['HTTP_PROXY'] = proxy;
+      envOverrides['HTTPS_PROXY'] = proxy;
+      envOverrides['ALL_PROXY'] = proxy;
+      envOverrides['http_proxy'] = proxy;
+      envOverrides['https_proxy'] = proxy;
+      envOverrides['all_proxy'] = proxy;
+    }
+    return (
+      mcpServers: mcpBundle.servers,
+      systemPrompt: mcpBundle.systemPrompt,
+      envOverrides: envOverrides,
+      signature: mcpBundle.signature,
+    );
+  }
+
+  void _handleRustEngineEvent(Map<String, Object?> env) {
+    if (_disposed) return;
+    final type = env['type'] as String? ?? '';
+    final rawPayload = env['payload'];
+    final payload = rawPayload is Map
+        ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+
+    final seqRaw = payload['seq'];
+    if (seqRaw is num && seqRaw.toInt() > _lastRustSeq) {
+      _lastRustSeq = seqRaw.toInt();
+    }
+
+    switch (type) {
+      case 'session.snapshot':
+        final res = HubSessionMapper.applySnapshot(
+          _state,
+          payload,
+          profile: _profile,
+        );
+        _applyRustApplyResult(res);
+      case 'session.delta':
+        final rawOps = payload['ops'];
+        if (rawOps is! List) return;
+        final res = HubSessionMapper.applyDeltaOps(
+          _state,
+          rawOps,
+          profile: _profile,
+          now: _clock(),
+        );
+        _applyRustApplyResult(res);
+        var turnSettled = false;
+        for (final rawOp in rawOps) {
+          if (rawOp is Map && rawOp['op'] == 'status_update') {
+            final st = rawOp['status'] as String?;
+            if (st == 'idle' || st == 'error') {
+              turnSettled = true;
+            }
+          }
+        }
+        if (turnSettled) {
+          _promptRpcInFlight = false;
+          _activeTurnStartedAt = null;
+          _activeDelegationChain = const <String>[];
+          _completeActiveTurnSettled();
+        }
+      case 'approval.requested':
+        final res = HubSessionMapper.applyApprovalRequested(_state, payload);
+        _applyRustApplyResult(res);
+        final aid = payload['approvalId'] as String?;
+        final perm = _state.pendingPermission;
+        if (perm != null) {
+          if (autoCancelPermissions) {
+            if (aid != null && aid.isNotEmpty) {
+              unawaited(
+                _acpdEngine!.decideApproval(
+                  approvalId: aid,
+                  sessionId: _state.id,
+                  outcome: const <String, Object?>{
+                    'kind': 'permission_cancelled',
+                  },
+                ),
+              );
+            }
+          } else if (_state.bypassPermissions ||
+              _shouldAutoApproveForMode(_preferredModeId, perm.request)) {
+            final allow = _pickBypassAllowOption(perm.request.options);
+            if (allow != null && aid != null && aid.isNotEmpty) {
+              unawaited(
+                _acpdEngine!.decideApproval(
+                  approvalId: aid,
+                  sessionId: _state.id,
+                  outcome: <String, Object?>{
+                    'kind': 'permission_selected',
+                    'optionId': allow.optionId,
+                  },
+                ),
+              );
+            }
+          } else {
+            onPermissionRequested?.call(perm.request);
+          }
+        } else if (_state.pendingQuestion != null && autoCancelPermissions) {
+          if (aid != null && aid.isNotEmpty) {
+            unawaited(
+              _acpdEngine!.decideApproval(
+                approvalId: aid,
+                sessionId: _state.id,
+                outcome: const <String, Object?>{'kind': 'elicitation_cancel'},
+              ),
+            );
+          }
+        }
+      case 'approval.resolved':
+        final res = HubSessionMapper.applyApprovalResolved(_state);
+        _applyRustApplyResult(res);
+    }
+  }
+
+  void _applyRustApplyResult(HubSessionApplyResult res) {
+    if (_disposed) return;
+    _updateState(res.state, persist: false);
+    if (res.activityTransition != null) {
+      _eventBus.publish(
+        AgentStateEvent(
+          sessionId: _state.id,
+          agentId: _profile.id,
+          state: res.activityTransition!,
+          timestamp: _clock(),
+          detail: res.errorDetail,
+        ),
+      );
+    }
+    if (res.configOptionsUpdated || res.commandsUpdated) {
+      onLiveCapabilities?.call(
+        agentId: _profile.id,
+        configOptions: res.configOptionsUpdated ? _state.configOptions : null,
+        commands: res.commandsUpdated ? _state.availableCommands : null,
+      );
+    }
+    if (res.shouldPersistNow) {
+      _persistNow();
+    } else if (res.shouldSchedulePersist) {
+      _schedulePersist();
+    }
+    if (res.touchedFilesMayHaveChanged) {
+      unawaited(refreshTouchedFileStatuses());
+    }
+  }
+
   /// Launches the agent (if not yet connected) and attaches via 3-tier resume:
   /// 1. Native `session/resume` (if cold-restored & supported)
   /// 2. Native `session/load` (if cold-restored & supported, deduplicating replay)
@@ -580,6 +842,22 @@ final class SessionController extends ChangeNotifier {
     final remote = _remoteDelegate;
     if (remote != null) {
       remote.onReconnect?.call();
+      return;
+    }
+    if (isRustEngineBacked) {
+      try {
+        await ensureRustEngineHydrated(forceReconnect: manualRetry);
+        if (_state.error != null) {
+          _updateState(_state.copyWith(clearError: true), persist: false);
+        }
+      } catch (error) {
+        final classified = AgentConnection.classifyError(error, _profile);
+        _applyReduceResult(
+          SessionReducer.fail(_state, error: classified, now: _clock()),
+          errorDetail: classified.message,
+        );
+        rethrow;
+      }
       return;
     }
     ensureEntriesLoaded();
@@ -1394,6 +1672,21 @@ final class SessionController extends ChangeNotifier {
 
     ensureEntriesLoaded();
 
+    if (isRustEngineBacked) {
+      await _sendPromptViaRustEngine(
+        trimmed,
+        attachments: attachments,
+        systemPrefix: systemPrefix,
+        skillsRegistry: effectiveSkills,
+        dispatchMode: isSteered ? 'steer' : 'normal',
+        sourceSessionId: sourceSessionId,
+        sourceSessionTitle: sourceSessionTitle,
+        delegationChain: delegationChain,
+        senderDeviceName: senderDeviceName,
+      );
+      return;
+    }
+
     if (!_state.isConnected ||
         _connection == null ||
         !_connection!.isConnected) {
@@ -1749,6 +2042,304 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> _sendPromptViaRustEngine(
+    String trimmed, {
+    List<ComposerAttachment> attachments = const [],
+    String? systemPrefix,
+    SkillsRegistry? skillsRegistry,
+    String dispatchMode = 'normal',
+    String? workflowModeName,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    List<String> delegationChain = const [],
+    String? senderDeviceName,
+  }) async {
+    if (_disposed || !isRustEngineBacked) return;
+    await ensureRustEngineHydrated();
+    if (_disposed) return;
+
+    var displayText = trimmed.isNotEmpty
+        ? trimmed
+        : 'Inspect attached context (${attachments.length})';
+    var wireText = trimmed;
+    var effectiveSystemPrefix = systemPrefix;
+    String? invokedSkillLabel;
+    String? compatNotice;
+    var restoreCollabPlanAfterTurn = false;
+    String? restoreModeAfterTurn;
+
+    final parsedSlash = SlashCommandCatalog.parseLeadingSlash(trimmed);
+    if (parsedSlash != null && dispatchMode != 'enqueue') {
+      final cmdName = parsedSlash.command.toLowerCase();
+      final args = parsedSlash.args;
+
+      if (cmdName == 'plan') {
+        final hasCollabPlan = _state.collaborationModeConfigOption != null;
+        final modeOpt = _state.modeConfigOption;
+        String? planModeValue;
+        String? nonPlanFallbackMode;
+        if (modeOpt != null) {
+          for (final choice in modeOpt.options) {
+            final lower = choice.value.toLowerCase();
+            if (planModeValue == null && lower.contains('plan')) {
+              planModeValue = choice.value;
+            }
+            if (lower == 'default') {
+              nonPlanFallbackMode = choice.value;
+            }
+          }
+          nonPlanFallbackMode ??= modeOpt.options
+              .where((c) => !c.value.toLowerCase().contains('plan'))
+              .firstOrNull
+              ?.value;
+        }
+        if (args.isEmpty) {
+          if (hasCollabPlan) {
+            await setCollaborationPlanMode(!_state.isCollaborationPlanEnabled);
+            return;
+          }
+          if (planModeValue != null) {
+            final currentMode = (_state.currentModeId ?? '').toLowerCase();
+            final isCurrentlyPlan =
+                currentMode == planModeValue.toLowerCase() ||
+                currentMode.contains('plan');
+            if (isCurrentlyPlan) {
+              if (nonPlanFallbackMode != null) {
+                await selectMode(nonPlanFallbackMode);
+              }
+            } else {
+              await selectMode(planModeValue);
+            }
+            return;
+          }
+          return;
+        }
+        if (hasCollabPlan) {
+          if (!_state.isCollaborationPlanEnabled) {
+            await setCollaborationPlanMode(true);
+            restoreCollabPlanAfterTurn = true;
+          }
+          wireText = args;
+        } else if (planModeValue != null) {
+          final previousModeId = _state.currentModeId;
+          final wasInPlan =
+              previousModeId != null &&
+              (previousModeId.toLowerCase() == planModeValue.toLowerCase() ||
+                  previousModeId.toLowerCase().contains('plan'));
+          if (!wasInPlan) {
+            await selectMode(planModeValue);
+            restoreModeAfterTurn =
+                (previousModeId != null && previousModeId.isNotEmpty)
+                ? previousModeId
+                : nonPlanFallbackMode;
+          }
+          final nativelyAdvertisesPlan = _state.availableCommands.any(
+            (c) => c.name.toLowerCase() == 'plan',
+          );
+          wireText = nativelyAdvertisesPlan ? '/plan $args' : args;
+        } else {
+          effectiveSystemPrefix = [
+            if (effectiveSystemPrefix != null &&
+                effectiveSystemPrefix.trim().isNotEmpty)
+              effectiveSystemPrefix.trim(),
+            'Plan mode: draft a clear step-by-step plan and ask for confirmation before modifying files.',
+          ].join('\n\n');
+          wireText = args;
+        }
+      } else if (cmdName != 'goal') {
+        final skill = skillsRegistry?.bySlug(parsedSlash.command);
+        if (skill != null) {
+          final plan = SkillCompatibilityBridge.buildInvocation(
+            skill: skill,
+            userArgs: args,
+            providerKind: _profile.providerKind,
+            advertisedCommands: _state.availableCommands,
+          );
+          wireText = plan.wirePrompt;
+          displayText = plan.displayPrompt;
+          invokedSkillLabel = skill.slug;
+          compatNotice = plan.compatNotice;
+        } else {
+          final nativeCmd = SkillCompatibilityBridge.findNativeCommandName(
+            parsedSlash.command,
+            _state.availableCommands,
+          );
+          if (nativeCmd != null &&
+              nativeCmd.toLowerCase() != parsedSlash.command.toLowerCase()) {
+            wireText = args.isEmpty ? '/$nativeCmd' : '/$nativeCmd $args';
+          }
+        }
+      }
+    }
+
+    final attSummaries = attachments
+        .map(PromptAttachmentSummary.fromAttachment)
+        .toList(growable: false);
+    final normalizedDelegationChain = List<String>.unmodifiable(
+      delegationChain.map((s) => s.trim()).where((s) => s.isNotEmpty),
+    );
+    final trimmedSourceId = sourceSessionId?.trim();
+    final effectiveSourceId =
+        (trimmedSourceId != null && trimmedSourceId.isNotEmpty)
+        ? trimmedSourceId
+        : null;
+    final trimmedSourceTitle = sourceSessionTitle?.trim();
+    final effectiveSourceTitle =
+        (trimmedSourceTitle != null && trimmedSourceTitle.isNotEmpty)
+        ? trimmedSourceTitle
+        : null;
+    final effectiveDelegationDepth = normalizedDelegationChain.isNotEmpty
+        ? normalizedDelegationChain.length
+        : (effectiveSourceId != null || effectiveSourceTitle != null
+              ? 1
+              : null);
+
+    final pendingShells = dispatchMode == 'enqueue'
+        ? const <LocalShellEntry>[]
+        : List<LocalShellEntry>.of(_pendingShellContextEntries);
+    if (pendingShells.isNotEmpty) {
+      _pendingShellContextEntries.clear();
+      final deliveredIds = pendingShells.map((e) => e.id).toSet();
+      _state = _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(
+          _state.entries.map(
+            (e) => e is LocalShellEntry && deliveredIds.contains(e.id)
+                ? e.copyWith(contextDelivered: true)
+                : e,
+          ),
+        ),
+      );
+      notifyListeners();
+      _persistNow();
+      for (final sh in pendingShells) {
+        unawaited(
+          _acpdEngine!.appendHostEntry(
+            sessionId: _state.id,
+            entry: sh.copyWith(contextDelivered: true),
+            upsert: true,
+          ),
+        );
+      }
+    }
+
+    final promptBody = StringBuffer();
+    if (effectiveSourceId != null || effectiveSourceTitle != null) {
+      final attrParts = <String>[
+        if (effectiveSourceId != null)
+          'from_session_id="${effectiveSourceId.replaceAll('"', "'")}"',
+        if (effectiveSourceTitle != null)
+          'from_session_title="${effectiveSourceTitle.replaceAll('"', "'")}"',
+        if (effectiveDelegationDepth != null)
+          'depth="$effectiveDelegationDepth"',
+      ].join(' ');
+      promptBody.writeln(
+        '<polyglot_cross_session_message $attrParts>\n'
+        'This message was dispatched from another Polyglot session. '
+        'You can inspect the originating session with `polyglot_read_session` if needed.\n'
+        '</polyglot_cross_session_message>',
+      );
+      promptBody.writeln();
+    }
+    if (effectiveSystemPrefix != null &&
+        effectiveSystemPrefix.trim().isNotEmpty) {
+      promptBody.writeln(effectiveSystemPrefix.trim());
+      promptBody.writeln();
+    }
+    if (pendingShells.isNotEmpty) {
+      promptBody.writeln('<polyglot_local_shell_context>');
+      for (final sh in pendingShells) {
+        promptBody.writeln(sh.formatForAgentContext());
+      }
+      promptBody.writeln('</polyglot_local_shell_context>');
+      promptBody.writeln();
+    }
+    promptBody.write(wireText);
+
+    final adapter = AgentAdapterFactory.forProfile(_profile);
+    final blocks = await adapter.buildPromptBlocks(
+      text: promptBody.toString().trim(),
+      attachments: attachments,
+      capabilities: const PromptCapabilities(
+        image: true,
+        audio: true,
+        embeddedContext: true,
+      ),
+    );
+    final runtime = await _collectRustRuntimeOverrides();
+    if (_disposed) return;
+
+    final shouldAwaitTurn = dispatchMode == 'normal';
+    Completer<void>? turnCompleter;
+    if (shouldAwaitTurn) {
+      turnCompleter = Completer<void>();
+      _activeTurnSettled = turnCompleter;
+      _promptRpcInFlight = true;
+      _activeTurnStartedAt = _clock();
+      _activeDelegationChain = normalizedDelegationChain;
+    }
+
+    try {
+      final ack = await _acpdEngine!.sendPrompt(
+        sessionId: _state.id,
+        prompt: displayText,
+        blocks: blocks,
+        attachments: attSummaries,
+        invokedSkillLabel: invokedSkillLabel,
+        compatNotice: compatNotice,
+        workflowModeName: workflowModeName,
+        dispatchMode: dispatchMode,
+        senderDeviceName: senderDeviceName?.trim().isNotEmpty == true
+            ? senderDeviceName!.trim()
+            : null,
+        mcpServers: runtime.mcpServers,
+        systemPrompt: runtime.systemPrompt,
+        envOverrides: runtime.envOverrides,
+        bypassPermissions: _state.bypassPermissions,
+      );
+      final detail = ack['detail'] as String?;
+      if (shouldAwaitTurn && turnCompleter != null) {
+        if (detail == 'accepted') {
+          await turnCompleter.future;
+        } else {
+          _promptRpcInFlight = false;
+          _activeTurnStartedAt = null;
+          _activeDelegationChain = const <String>[];
+          if (identical(_activeTurnSettled, turnCompleter)) {
+            _completeActiveTurnSettled();
+          }
+        }
+      }
+    } catch (error) {
+      if (pendingShells.isNotEmpty) {
+        _pendingShellContextEntries.insertAll(0, pendingShells);
+      }
+      if (turnCompleter != null) {
+        _promptRpcInFlight = false;
+        _activeTurnStartedAt = null;
+        _activeDelegationChain = const <String>[];
+        if (identical(_activeTurnSettled, turnCompleter)) {
+          _completeActiveTurnSettled();
+        }
+      }
+      if (!_disposed) {
+        final classified = AgentConnection.classifyError(error, _profile);
+        _applyReduceResult(
+          SessionReducer.fail(_state, error: classified, now: _clock()),
+          errorDetail: classified.message,
+        );
+        _persistNow();
+      }
+    } finally {
+      if (!_disposed && shouldAwaitTurn) {
+        if (restoreCollabPlanAfterTurn) {
+          await setCollaborationPlanMode(false);
+        } else if (restoreModeAfterTurn != null) {
+          await selectMode(restoreModeAfterTurn);
+        }
+      }
+    }
+  }
+
   /// Appends a prompt into this session's non-blocking FIFO queue while the
   /// agent is busy. If the session is already idle and unblocked, auto-drains
   /// cleanly instead of stranding the prompt.
@@ -1771,6 +2362,40 @@ final class SessionController extends ChangeNotifier {
         unawaited(remote.onSendPrompt(trimmed, dispatchMode: 'queue'));
       }
       return null;
+    }
+
+    if (isRustEngineBacked) {
+      final item = QueuedPromptItem(
+        id: _nextQueueId(),
+        text: trimmed,
+        attachments: List<ComposerAttachment>.unmodifiable(attachments),
+        workflowModeName: workflowModeName?.trim().isNotEmpty == true
+            ? workflowModeName!.trim()
+            : null,
+        createdAt: _clock(),
+        sourceSessionId: sourceSessionId?.trim().isNotEmpty == true
+            ? sourceSessionId!.trim()
+            : null,
+        sourceSessionTitle: sourceSessionTitle?.trim().isNotEmpty == true
+            ? sourceSessionTitle!.trim()
+            : null,
+        delegationChain: List<String>.unmodifiable(
+          delegationChain.map((s) => s.trim()).where((s) => s.isNotEmpty),
+        ),
+      );
+      unawaited(
+        _sendPromptViaRustEngine(
+          trimmed,
+          attachments: attachments,
+          skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+          dispatchMode: 'enqueue',
+          workflowModeName: item.workflowModeName,
+          sourceSessionId: item.sourceSessionId,
+          sourceSessionTitle: item.sourceSessionTitle,
+          delegationChain: item.delegationChain,
+        ),
+      );
+      return item;
     }
 
     final item = QueuedPromptItem(
@@ -1816,6 +2441,18 @@ final class SessionController extends ChangeNotifier {
     bool clearWorkflowMode = false,
   }) {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.controlQueue(
+          sessionId: _state.id,
+          action: 'update',
+          itemId: id,
+          text: text.trim(),
+          workflowModeName: clearWorkflowMode ? '' : workflowModeName,
+        ),
+      );
+      return;
+    }
     final next = SessionReducer.updateQueuedPrompt(
       _state,
       id: id,
@@ -1832,6 +2469,16 @@ final class SessionController extends ChangeNotifier {
   /// Removes a single queued prompt by [id].
   void removeQueuedPrompt(String id) {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.controlQueue(
+          sessionId: _state.id,
+          action: 'remove',
+          itemId: id,
+        ),
+      );
+      return;
+    }
     final next = SessionReducer.removeQueuedPrompt(_state, id);
     if (!identical(next, _state)) {
       _updateState(next, persist: shouldPersistQueue?.call() ?? false);
@@ -1841,6 +2488,17 @@ final class SessionController extends ChangeNotifier {
   /// Reorders a queued prompt from [oldIndex] to [newIndex].
   void reorderQueuedPrompt(int oldIndex, int newIndex) {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.controlQueue(
+          sessionId: _state.id,
+          action: 'reorder',
+          oldIndex: oldIndex,
+          newIndex: newIndex,
+        ),
+      );
+      return;
+    }
     final next = SessionReducer.reorderQueuedPrompt(
       _state,
       oldIndex: oldIndex,
@@ -1854,6 +2512,12 @@ final class SessionController extends ChangeNotifier {
   /// Clears all queued prompts for this session.
   void clearQueuedPrompts() {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.controlQueue(sessionId: _state.id, action: 'clear'),
+      );
+      return;
+    }
     final next = SessionReducer.clearQueuedPrompts(_state);
     if (!identical(next, _state)) {
       _updateState(next, persist: shouldPersistQueue?.call() ?? false);
@@ -1863,6 +2527,16 @@ final class SessionController extends ChangeNotifier {
   /// Manually pauses auto-draining of queued prompts.
   void pauseQueue([PromptQueuePauseReason reason = PromptQueuePauseReason.manual]) {
     if (_disposed || _state.queuedPrompts.isEmpty) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.controlQueue(
+          sessionId: _state.id,
+          action: 'pause',
+          pauseReason: reason.name,
+        ),
+      );
+      return;
+    }
     final next = SessionReducer.pauseQueue(_state, reason);
     if (!identical(next, _state)) {
       _updateState(next, persist: false);
@@ -1873,6 +2547,10 @@ final class SessionController extends ChangeNotifier {
   /// session is idle and free of pending approvals/questions.
   Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) async {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      await _acpdEngine!.controlQueue(sessionId: _state.id, action: 'resume');
+      return;
+    }
     final next = SessionReducer.resumeQueue(_state);
     if (!identical(next, _state)) {
       _updateState(next, persist: false);
@@ -1894,6 +2572,14 @@ final class SessionController extends ChangeNotifier {
     SkillsRegistry? skillsRegistry,
   }) async {
     if (_disposed) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      await _acpdEngine!.controlQueue(
+        sessionId: _state.id,
+        action: 'promote',
+        itemId: id,
+      );
+      return;
+    }
     QueuedPromptItem? target;
     for (final q in _state.queuedPrompts) {
       if (q.id == id) {
@@ -1967,6 +2653,15 @@ final class SessionController extends ChangeNotifier {
     );
     notifyListeners();
     _persistNow();
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.appendHostEntry(
+          sessionId: _state.id,
+          entry: runningEntry,
+          upsert: true,
+        ),
+      );
+    }
 
     final String executable;
     final List<String> args;
@@ -2165,6 +2860,15 @@ final class SessionController extends ChangeNotifier {
     }
     notifyListeners();
     _persistNow();
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.appendHostEntry(
+          sessionId: _state.id,
+          entry: completedEntry,
+          upsert: true,
+        ),
+      );
+    }
     return completedEntry;
   }
 
@@ -2197,6 +2901,17 @@ final class SessionController extends ChangeNotifier {
         trimmed,
         attachments: attachments,
         skillsRegistry: effectiveSkills,
+        senderDeviceName: senderDeviceName,
+      );
+      return;
+    }
+
+    if (isRustEngineBacked) {
+      await _sendPromptViaRustEngine(
+        trimmed,
+        attachments: attachments,
+        skillsRegistry: effectiveSkills,
+        dispatchMode: 'steer',
         senderDeviceName: senderDeviceName,
       );
       return;
@@ -2352,6 +3067,21 @@ final class SessionController extends ChangeNotifier {
   }) async {
     if (_disposed) return;
     final norm = action.trim().toLowerCase();
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return;
+      try {
+        await _acpdEngine!.controlGoal(
+          sessionId: _state.id,
+          action: norm,
+          objective: objective,
+          tokenBudget: tokenBudget,
+        );
+        return;
+      } catch (_) {
+        // Fall through to slash fallback if provider lacks native AIR goal RPC.
+      }
+    }
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
 
@@ -2483,6 +3213,60 @@ final class SessionController extends ChangeNotifier {
       if (targetModelId != null && targetModelId.isNotEmpty) {
         await selectModel(targetModelId);
       }
+      return;
+    }
+
+    if (isRustEngineBacked) {
+      _profile = targetProfile;
+      _executableOverride = executableOverride;
+      _preferredModelId = targetModelId;
+      final desiredThought = targetThoughtLevel ?? _preferredThoughtLevel;
+      final desiredMode = _state.bypassPermissions
+          ? SessionSnapshot.bypassPermissionsModeId
+          : (targetModeId ?? _preferredModeId);
+      _preferredThoughtLevel = desiredThought;
+      _preferredModeId = desiredMode;
+
+      await ensureRustEngineHydrated();
+      if (_disposed) return;
+      await _acpdEngine!.ensureProviderProfile(
+        targetProfile,
+        executableOverride: executableOverride,
+      );
+      final runtime = await _collectRustRuntimeOverrides();
+      if (_disposed) return;
+
+      final baseOptions = cachedCapabilities != null
+          ? cachedCapabilities.configOptionsForModel(targetModelId)
+          : const <ConfigOption>[];
+      final resolvedModelLabel = baseOptions.isNotEmpty
+          ? AgentAdapter.findOptionForSlot(
+              baseOptions,
+              AgentConfigSlot.model,
+            )?.currentLabel
+          : null;
+      await _acpdEngine.switchProvider(
+        sessionId: _state.id,
+        targetAgentId: targetProfile.id,
+        targetAgentName: targetProfile.name,
+        targetModelLabel: resolvedModelLabel,
+        mcpServers: runtime.mcpServers,
+        systemPrompt: runtime.systemPrompt,
+        envOverrides: runtime.envOverrides,
+      );
+      if (_disposed) return;
+      _updateState(
+        _state.copyWith(
+          agentProfileId: targetProfile.id,
+          clearAcpSessionId: true,
+          isColdRestored: false,
+          configOptions: baseOptions.isNotEmpty
+              ? List<ConfigOption>.unmodifiable(baseOptions)
+              : _state.configOptions,
+          availableCommands: cachedCapabilities?.commands ?? const [],
+          activeTierLabel: cachedCapabilities?.tierLabel,
+        ),
+      );
       return;
     }
 
@@ -2760,6 +3544,10 @@ final class SessionController extends ChangeNotifier {
       remote.onCancelTurn();
       return;
     }
+    if (isRustEngineBacked) {
+      _acpdEngine!.cancelTurn(_state.id);
+      return;
+    }
     _activeTurnStartedAt = null;
     final wasAutonomousRunning =
         !_promptRpcInFlight &&
@@ -2810,6 +3598,29 @@ final class SessionController extends ChangeNotifier {
     final remote = _remoteDelegate;
     if (remote != null) {
       return remote.onSetConfigOption(configId: configId, value: value);
+    }
+    if (isRustEngineBacked) {
+      _applyLocalConfigChoice(
+        configId,
+        value,
+        cachedCapabilities: cachedCapabilities,
+      );
+      if (_rustSessionRegistered) {
+        try {
+          await _acpdEngine!.setConfigOption(
+            sessionId: _state.id,
+            configId: configId,
+            value: value,
+          );
+          return true;
+        } catch (error) {
+          debugPrint(
+            'SessionController(Rust).setConfigOption($configId=$value) failed: $error',
+          );
+          return false;
+        }
+      }
+      return true;
     }
     // Allow updating cached local selection immediately even when cold/disconnected
     // so the next connect() applies the user's chosen option automatically.
@@ -3186,6 +3997,14 @@ final class SessionController extends ChangeNotifier {
           respondToPermission(PermissionSelected(allow.optionId));
         }
       }
+      if (isRustEngineBacked && _rustSessionRegistered) {
+        await _acpdEngine!.setConfigOption(
+          sessionId: _state.id,
+          configId: 'mode',
+          value: SessionSnapshot.bypassPermissionsModeId,
+        );
+        return;
+      }
       final agentMode = _mostPermissiveAgentModeId();
       if (agentMode != null) {
         await _syncModeToAgent(agentMode, isMidTurn: isMidTurn);
@@ -3206,6 +4025,11 @@ final class SessionController extends ChangeNotifier {
       if (allow != null) {
         respondToPermission(PermissionSelected(allow.optionId));
       }
+    }
+
+    if (isRustEngineBacked) {
+      await setConfigOption(_state.modeConfigOption?.id ?? 'mode', modeId);
+      return;
     }
 
     await _syncModeToAgent(modeId, isMidTurn: isMidTurn);
@@ -3317,6 +4141,9 @@ final class SessionController extends ChangeNotifier {
     if (_state.pinned == pinned || _disposed) return;
     _updateState(_state.copyWith(pinned: pinned), persist: false);
     database?.setSessionPinned(_state.id, pinned);
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(_acpdEngine!.updateSession(sessionId: _state.id, pinned: pinned));
+    }
   }
 
   /// Renames this session's display title in memory & SQLite.
@@ -3337,6 +4164,9 @@ final class SessionController extends ChangeNotifier {
       trimmed,
       updatedAtMs: now.millisecondsSinceEpoch,
     );
+    if (isRustEngineBacked && _rustSessionRegistered && trimmed.isNotEmpty) {
+      unawaited(_acpdEngine!.updateSession(sessionId: _state.id, title: trimmed));
+    }
   }
 
   /// Associates this session with [workspacePath] (empty string clears folder).
@@ -3354,6 +4184,14 @@ final class SessionController extends ChangeNotifier {
       normalized,
       updatedAtMs: now.millisecondsSinceEpoch,
     );
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      unawaited(
+        _acpdEngine!.updateSession(
+          sessionId: _state.id,
+          workspacePath: normalized,
+        ),
+      );
+    }
   }
 
   Future<void> _applyPreferredDefaults() async {
@@ -3401,6 +4239,29 @@ final class SessionController extends ChangeNotifier {
     final remote = _remoteDelegate;
     if (remote != null) {
       remote.onRespondToPermission(outcome);
+      return;
+    }
+    if (isRustEngineBacked) {
+      final aid = _acpdEngine!.activeApprovalIdFor(_state.id);
+      _applyReduceResult(SessionReducer.clearPendingPermission(_state));
+      if (aid != null && aid.isNotEmpty) {
+        final wireOutcome = switch (outcome) {
+          PermissionSelected(:final optionId) => <String, Object?>{
+            'kind': 'permission_selected',
+            'optionId': optionId,
+          },
+          PermissionCancelled() => const <String, Object?>{
+            'kind': 'permission_cancelled',
+          },
+        };
+        unawaited(
+          _acpdEngine.decideApproval(
+            approvalId: aid,
+            sessionId: _state.id,
+            outcome: wireOutcome,
+          ),
+        );
+      }
       return;
     }
     final completer = _permissionCompleter;
@@ -3454,9 +4315,24 @@ final class SessionController extends ChangeNotifier {
           await sendPrompt(formatted);
         }
       case QuestionReplyMode.elicitationForm:
+        final content = pending.buildElicitationContent(answers);
+        if (isRustEngineBacked) {
+          final aid = _acpdEngine!.activeApprovalIdFor(_state.id);
+          _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+          if (aid != null && aid.isNotEmpty) {
+            await _acpdEngine.decideApproval(
+              approvalId: aid,
+              sessionId: _state.id,
+              outcome: <String, Object?>{
+                'kind': 'elicitation_accept',
+                'content': content,
+              },
+            );
+          }
+          return;
+        }
         final completer = _elicitationCompleter;
         _elicitationCompleter = null;
-        final content = pending.buildElicitationContent(answers);
         _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
         if (completer != null && !completer.isCompleted) {
           completer.complete(ElicitationResponse.accept(content));
@@ -3465,6 +4341,18 @@ final class SessionController extends ChangeNotifier {
         final url = pending.url;
         if (url != null && url.trim().isNotEmpty) {
           await PlatformBrowser.openUrl(url);
+        }
+        if (isRustEngineBacked) {
+          final aid = _acpdEngine!.activeApprovalIdFor(_state.id);
+          _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+          if (aid != null && aid.isNotEmpty) {
+            await _acpdEngine.decideApproval(
+              approvalId: aid,
+              sessionId: _state.id,
+              outcome: const <String, Object?>{'kind': 'elicitation_accept'},
+            );
+          }
+          return;
         }
         final completer = _elicitationCompleter;
         _elicitationCompleter = null;
@@ -3479,6 +4367,24 @@ final class SessionController extends ChangeNotifier {
   /// active [SessionSnapshot.pendingQuestion].
   void dismissPendingQuestion({bool decline = false}) {
     final pending = _state.pendingQuestion;
+    if (isRustEngineBacked &&
+        pending != null &&
+        pending.mode != QuestionReplyMode.followUpPrompt) {
+      final aid = _acpdEngine!.activeApprovalIdFor(_state.id);
+      _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
+      if (aid != null && aid.isNotEmpty) {
+        unawaited(
+          _acpdEngine.decideApproval(
+            approvalId: aid,
+            sessionId: _state.id,
+            outcome: <String, Object?>{
+              'kind': decline ? 'elicitation_decline' : 'elicitation_cancel',
+            },
+          ),
+        );
+      }
+      return;
+    }
     final completer = _elicitationCompleter;
     _elicitationCompleter = null;
     if (pending != null) {
@@ -3581,6 +4487,13 @@ final class SessionController extends ChangeNotifier {
     _completeActiveTurnSettled();
     _cancelAutonomousTurnTimer();
     planMcpServer?.unregisterSession(_state.id);
+    if (_acpdEngine != null) {
+      _acpdEngine.unregisterSessionListener(_state.id);
+      if (_rustSessionRegistered) {
+        _rustSessionRegistered = false;
+        _acpdEngine.disconnectSession(_state.id);
+      }
+    }
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
       _permissionCompleter!.complete(const PermissionCancelled());
       _permissionCompleter = null;
@@ -3629,9 +4542,11 @@ final class SessionManager extends ChangeNotifier {
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
+    this.acpdEngineBridge,
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
+       _hasCustomConnectionFactory = connectionFactory != null,
        _connectionFactory =
            connectionFactory ??
            (({
@@ -3663,8 +4578,16 @@ final class SessionManager extends ChangeNotifier {
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final ShellAssistantService? shellAssistant;
+  final AcpdEngineBridge? acpdEngineBridge;
+  final bool _hasCustomConnectionFactory;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
+
+  bool get _useRustEngine =>
+      !_hasCustomConnectionFactory &&
+      processRunner is IoProcessRunner &&
+      acpdEngineBridge != null &&
+      acpdEngineBridge!.isAvailable;
 
   final List<SessionController> _sessions = <SessionController>[];
   String? _activeSessionId;
@@ -3733,6 +4656,7 @@ final class SessionManager extends ChangeNotifier {
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
         shellAssistant: shellAssistant,
+        acpdEngine: _useRustEngine ? acpdEngineBridge : null,
         processRunner: processRunner,
         clock: _clock,
       );
@@ -3787,6 +4711,7 @@ final class SessionManager extends ChangeNotifier {
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
       shellAssistant: shellAssistant,
+      acpdEngine: _useRustEngine ? acpdEngineBridge : null,
       processRunner: processRunner,
       clock: _clock,
     );
@@ -4025,6 +4950,9 @@ final class SessionManager extends ChangeNotifier {
     }
     if (deleteFromHistory) {
       database?.deleteSession(sessionId);
+      if (_useRustEngine) {
+        acpdEngineBridge?.deleteSession(sessionId);
+      }
     }
     notifyListeners();
     await removed.close();

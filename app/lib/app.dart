@@ -18,6 +18,7 @@ import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
 import 'l10n/l10n.dart';
+import 'services/acpd_engine_bridge.dart';
 import 'services/acpd_ffi_service.dart';
 import 'services/app_settings.dart';
 import 'services/built_in_browser_service.dart';
@@ -67,6 +68,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final WorkspaceService _workspaceService;
   late final LogBuffer _logBuffer;
   late final AcpdFfiService _acpdFfiService;
+  late final AcpdEngineBridge _acpdEngineBridge;
   late final ProcessRunner _processRunner;
   late final AgentRegistry _agentRegistry;
   late final AgentStateEventBus _eventBus;
@@ -174,6 +176,10 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       logBuffer: _logBuffer,
       environment: DesktopShellEnvironment.loadedShellEnv,
     );
+    _acpdEngineBridge = AcpdEngineBridge(
+      ffiService: _acpdFfiService,
+      agentRegistry: _agentRegistry,
+    );
     _eventBus = AgentStateEventBus();
     _planMcpServer = PolyglotPlanMcpServer();
     _browserService = BuiltInBrowserService(
@@ -256,6 +262,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       logBuffer: _logBuffer,
       database: _database,
       agentRegistry: _agentRegistry,
+      acpdEngineBridge: _acpdEngineBridge,
       planMcpServer: _planMcpServer,
       browserMcpServer: _browserMcpServer,
       shouldAttachBrowserMcp: () =>
@@ -289,6 +296,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       shellAssistant: _shellAssistantService,
       skillsRegistry: _skillsRegistry,
       logBuffer: _logBuffer,
+      acpdEngineBridge: _acpdEngineBridge,
     );
     _hubRelayService.attachSessionManager();
     _localApiServer.attachRemoteMcpBridge(
@@ -318,6 +326,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       _appLifecycleListener = AppLifecycleListener(
         onExitRequested: () async {
           await _petRuntimeService.stop();
+          _acpdEngineBridge.dispose();
           _acpdFfiService.dispose();
           return ui.AppExitResponse.exit;
         },
@@ -433,6 +442,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _computerUseService.dispose();
     unawaited(_eventBus.dispose());
     _agentRegistry.dispose();
+    _acpdEngineBridge.dispose();
     _acpdFfiService.dispose();
     _workspaceService.dispose();
     _logBuffer.dispose();
