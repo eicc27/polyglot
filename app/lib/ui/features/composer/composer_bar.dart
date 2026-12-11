@@ -1893,6 +1893,17 @@ final class _ComposerBarState extends State<ComposerBar> {
       return KeyEventResult.handled;
     }
 
+    // Exit Hero remote target mode cleanly on Backspace or Esc when input is empty.
+    if (widget.heroMode &&
+        _activeRemoteNode != null &&
+        widget.onSelectRemoteTarget != null &&
+        widget.controller.text.isEmpty &&
+        (event.logicalKey == LogicalKeyboardKey.backspace ||
+            event.logicalKey == LogicalKeyboardKey.escape)) {
+      widget.onSelectRemoteTarget!(null);
+      return KeyEventResult.handled;
+    }
+
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
