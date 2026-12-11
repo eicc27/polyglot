@@ -17,6 +17,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
+import '../../shell/remote_nodes_dialog.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
 
@@ -268,17 +269,26 @@ final class EmptyStateView extends StatelessWidget {
                                       : modeOpt?.currentValue,
                                   availableModes: availableModes,
                                   onSelectMode: onSelectMode,
-                                  availableCommands:
-                                      cached?.commands ??
-                                      const <AvailableCommand>[],
-                                  hubSkills: hubSkills,
+                                  availableCommands: isRemoteMode
+                                      ? const <AvailableCommand>[]
+                                      : (cached?.commands ??
+                                            const <AvailableCommand>[]),
+                                  hubSkills: isRemoteMode
+                                      ? const <PolyglotSkill>[]
+                                      : hubSkills,
                                   availableSessions: availableSessions,
                                   existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
-                                  onRunShellCommand: onRunShellCommand,
-                                  shellAssistant: shellAssistant,
+                                  onRunShellCommand: isRemoteMode
+                                      ? null
+                                      : onRunShellCommand,
+                                  shellAssistant: isRemoteMode
+                                      ? null
+                                      : shellAssistant,
                                   inputHistory: inputHistory,
-                                  onUniversalCommand: onUniversalCommand,
+                                  onUniversalCommand: isRemoteMode
+                                      ? null
+                                      : onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,
                                   onStop: () {},
@@ -308,6 +318,10 @@ final class EmptyStateView extends StatelessWidget {
 
 /// Quiet, zero-bloat target device switcher displayed above the Hero Composer
 /// only when at least one remote Relay Node is online.
+///
+/// Displays at most [kMaxInlineRemoteNodes] remote pills directly (always
+/// keeping the currently selected remote node visible) and collapses any
+/// overflow into a `+N more` pill opening the searchable [RemoteNodesDialog].
 final class _HeroTargetDeviceStrip extends StatelessWidget {
   const _HeroTargetDeviceStrip({
     required this.remoteNodes,
@@ -315,6 +329,8 @@ final class _HeroTargetDeviceStrip extends StatelessWidget {
     required this.uplinkAccent,
     required this.onSelectNode,
   });
+
+  static const int kMaxInlineRemoteNodes = 3;
 
   final List<HubNodeInfo> remoteNodes;
   final String? selectedRemoteNodeId;
@@ -326,6 +342,15 @@ final class _HeroTargetDeviceStrip extends StatelessWidget {
     final colors = context.colors;
     final l10n = context.l10n;
     final isDark = context.isDark;
+    final sorted = sortRemoteNodesForDisplay(
+      remoteNodes,
+      selectedNodeId: selectedRemoteNodeId,
+    );
+    final visibleNodes = sorted
+        .take(kMaxInlineRemoteNodes)
+        .toList(growable: false);
+    final hiddenCount = sorted.length - visibleNodes.length;
+
     return Tooltip(
       message: l10n.composerTargetDeviceTooltip,
       waitDuration: const Duration(milliseconds: 500),
@@ -353,7 +378,7 @@ final class _HeroTargetDeviceStrip extends StatelessWidget {
                 activeBg: colors.bgElevated,
                 onTap: () => onSelectNode(null),
               ),
-              for (final node in remoteNodes) ...[
+              for (final node in visibleNodes) ...[
                 const SizedBox(width: 2),
                 _TargetDevicePill(
                   label: node.name,
@@ -367,6 +392,30 @@ final class _HeroTargetDeviceStrip extends StatelessWidget {
                   onTap: () => onSelectNode(node.nodeId),
                 ),
               ],
+              if (hiddenCount > 0) ...[
+                const SizedBox(width: 2),
+                _TargetDevicePill(
+                  key: const ValueKey<String>('hero-more-devices-pill'),
+                  label: l10n.composerMoreDevicesPill(hiddenCount),
+                  icon: Icons.keyboard_arrow_down_rounded,
+                  selected: false,
+                  accent: uplinkAccent,
+                  activeBg: uplinkAccent.withValues(
+                    alpha: isDark ? 0.16 : 0.11,
+                  ),
+                  onTap: () async {
+                    final picked = await RemoteNodesDialog.show(
+                      context,
+                      remoteNodes: sorted,
+                      selectedNodeId: selectedRemoteNodeId,
+                      includeLocalDevice: true,
+                    );
+                    if (picked != null) {
+                      onSelectNode(picked.nodeId);
+                    }
+                  },
+                ),
+              ],
             ],
           ),
         ),
@@ -377,6 +426,7 @@ final class _HeroTargetDeviceStrip extends StatelessWidget {
 
 final class _TargetDevicePill extends StatefulWidget {
   const _TargetDevicePill({
+    super.key,
     required this.label,
     required this.icon,
     required this.selected,

@@ -1909,7 +1909,7 @@ final class SessionController extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 60),
   }) async {
     final command = rawCommand.trim();
-    if (command.isEmpty || _disposed) return null;
+    if (command.isEmpty || _disposed || isRemoteMirror) return null;
 
     ensureEntriesLoaded();
     final startedAt = _clock();

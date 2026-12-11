@@ -4293,24 +4293,23 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String composerRemoteUplinkPill(String nodeName) {
-    return 'DEEP SPACE · $nodeName';
+    return '$nodeName';
   }
 
   @override
-  String composerRemoteUplinkSubtitle(String nodeName) {
-    return 'Remote uplink — creating session on $nodeName';
-  }
+  String get composerRemoteUplinkSubtitle => 'Creating remote session';
 
   @override
   String get composerExitRemoteTooltip => 'Return to this device';
 
   @override
   String composerHintRemoteHero(String nodeName) {
-    return 'Transmit a prompt to $nodeName to start a remote session…';
+    return 'Send a prompt to $nodeName to start a remote session…';
   }
 
   @override
-  String get composerSearchWorkspaceHint => 'Search projects or folders…';
+  String get composerSearchWorkspaceHint =>
+      'Search devices, projects, or folders…';
 
   @override
   String get composerRemoteProjectsHeading => 'REMOTE PROJECTS';
@@ -4321,4 +4320,56 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get composerRemoteNoProjects =>
       'No shared projects on this device yet';
+
+  @override
+  String composerMoreDevicesPill(int count) {
+    return '+$count more';
+  }
+
+  @override
+  String composerAllDevicesButton(int count) {
+    return 'All devices ($count)';
+  }
+
+  @override
+  String get composerMatchingDevicesHeading => 'DEVICES';
+
+  @override
+  String get remoteNodesDialogTitle => 'Remote Devices';
+
+  @override
+  String remoteNodesDialogSubtitle(int onlineCount, int totalCount) {
+    return '$onlineCount online · $totalCount total';
+  }
+
+  @override
+  String remoteNodesDialogMatching(int matchCount, int totalCount) {
+    return '$matchCount of $totalCount devices';
+  }
+
+  @override
+  String get remoteNodesSearchHint => 'Search devices, platforms, or projects…';
+
+  @override
+  String get remoteNodesNoMatches => 'No matching remote devices';
+
+  @override
+  String remoteNodesProjectsCount(int count) {
+    return '$count projects';
+  }
+
+  @override
+  String remoteNodesSessionsCount(int count) {
+    return '$count sessions';
+  }
+
+  @override
+  String sidebarAllRemoteNodesCount(int count) {
+    return 'View all $count devices…';
+  }
+
+  @override
+  String sidebarMoreRemoteProjectsCount(int count) {
+    return '+$count more remote projects…';
+  }
 }

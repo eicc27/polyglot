@@ -22,6 +22,7 @@ import '../design/primitives.dart';
 import '../design/provider_icon.dart';
 import '../features/transcript/transcript_search_bar.dart';
 import 'project_worktrees_dialog.dart';
+import 'remote_nodes_dialog.dart';
 
 /// Collapsible left Sessions sidebar with calm tonal hierarchy:
 /// - Compact cross-session FTS5 search filter with highlighted snippets
@@ -229,49 +230,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   ),
                                 );
                               }
-                              final remoteNodes =
-                                widget.hubRelayService?.remoteNodes ??
-                                const <HubNodeInfo>[];
-                            final remoteProjectEntries =
-                                <({
-                                  HubNodeInfo node,
-                                  HubRemoteProject project,
-                                  List<HubRemoteSession> sessions,
-                                })>[];
-                            final generalRemoteSessions =
-                                <({
-                                  HubNodeInfo node,
-                                  HubRemoteSession session,
-                                })>[];
-                            for (final node in remoteNodes) {
-                              final projectIds = node.projects
-                                  .map((p) => p.id)
-                                  .toSet();
-                              final byProj = <String, List<HubRemoteSession>>{
-                                for (final p in node.projects)
-                                  p.id: <HubRemoteSession>[],
-                              };
-                              for (final s in node.sessions) {
-                                final pid = s.projectId;
-                                if (pid != null && projectIds.contains(pid)) {
-                                  byProj[pid]!.add(s);
-                                } else {
-                                  generalRemoteSessions.add((
-                                    node: node,
-                                    session: s,
-                                  ));
-                                }
-                              }
-                              for (final p in node.projects) {
-                                remoteProjectEntries.add((
-                                  node: node,
-                                  project: p,
-                                  sessions: byProj[p.id]!,
-                                ));
-                              }
-                            }
-
-                            return ListView(
+                                return ListView(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 2,
@@ -364,9 +323,14 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                               }
                             }
 
-                            final remoteNodes =
+                            final rawRemoteNodes =
                                 widget.hubRelayService?.remoteNodes ??
                                 const <HubNodeInfo>[];
+                            final remoteNodes = sortRemoteNodesForDisplay(
+                              rawRemoteNodes,
+                              selectedNodeId:
+                                  widget.selectedRemoteSession?.nodeId,
+                            );
                             final remoteProjectEntries =
                                 <({
                                   HubNodeInfo node,
@@ -405,6 +369,48 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                 ));
                               }
                             }
+                            remoteProjectEntries.sort((a, b) {
+                              final aActive =
+                                  widget.selectedRemoteSession?.nodeId ==
+                                      a.node.nodeId &&
+                                  a.sessions.any(
+                                    (s) =>
+                                        s.id ==
+                                        widget.selectedRemoteSession?.sessionId,
+                                  );
+                              final bActive =
+                                  widget.selectedRemoteSession?.nodeId ==
+                                      b.node.nodeId &&
+                                  b.sessions.any(
+                                    (s) =>
+                                        s.id ==
+                                        widget.selectedRemoteSession?.sessionId,
+                                  );
+                              if (aActive != bActive) return aActive ? -1 : 1;
+                              if (a.sessions.length != b.sessions.length) {
+                                return b.sessions.length.compareTo(
+                                  a.sessions.length,
+                                );
+                              }
+                              return a.project.displayName
+                                  .toLowerCase()
+                                  .compareTo(
+                                    b.project.displayName.toLowerCase(),
+                                  );
+                            });
+                            const kMaxInlineRemoteProjects = 6;
+                            const kMaxInlineRemoteNodes = 5;
+                            final visibleRemoteProjects = remoteProjectEntries
+                                .take(kMaxInlineRemoteProjects)
+                                .toList(growable: false);
+                            final hiddenRemoteProjectsCount =
+                                remoteProjectEntries.length -
+                                visibleRemoteProjects.length;
+                            final visibleRemoteNodes = remoteNodes
+                                .take(kMaxInlineRemoteNodes)
+                                .toList(growable: false);
+                            final hasMoreRemoteNodes =
+                                remoteNodes.length > kMaxInlineRemoteNodes;
 
                             return ListView(
                               padding: const EdgeInsets.symmetric(
@@ -557,7 +563,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                             ),
                                           ),
                                     ],
-                                    for (final rp in remoteProjectEntries) ...[
+                                    for (final rp in visibleRemoteProjects) ...[
                                       _buildRemoteProjectRow(
                                         colors,
                                         l10n,
@@ -581,6 +587,60 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                             ),
                                           ),
                                     ],
+                                    if (hiddenRemoteProjectsCount > 0)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Material(
+                                          color: Colors.transparent,
+                                          child: InkWell(
+                                            key: const ValueKey<String>(
+                                              'sidebar-more-remote-projects',
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              7,
+                                            ),
+                                            onTap: () => unawaited(
+                                              _openRemoteNodesPicker(
+                                                remoteNodes,
+                                              ),
+                                            ),
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                    vertical: 5,
+                                                  ),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    PolyglotIcons.search,
+                                                    size: 12,
+                                                    color: colors.textMuted,
+                                                  ),
+                                                  const SizedBox(width: 7),
+                                                  Expanded(
+                                                    child: Text(
+                                                      l10n.sidebarMoreRemoteProjectsCount(
+                                                        hiddenRemoteProjectsCount,
+                                                      ),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style:
+                                                          PolyglotTypography.uiLabel(
+                                                            colors.textMuted,
+                                                            size: 11,
+                                                            weight:
+                                                                FontWeight.w500,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ],
                                 if (today.isNotEmpty ||
@@ -606,8 +666,22 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                 if (remoteNodes.isNotEmpty) ...[
                                   _SidebarSectionHeader(
                                     label: context.l10n.sidebarRemoteNodes,
+                                    trailing: hasMoreRemoteNodes
+                                        ? _SidebarHeaderIconButton(
+                                            icon: PolyglotIcons.search,
+                                            tooltip: l10n
+                                                .sidebarAllRemoteNodesCount(
+                                                  remoteNodes.length,
+                                                ),
+                                            onTap: () => unawaited(
+                                              _openRemoteNodesPicker(
+                                                remoteNodes,
+                                              ),
+                                            ),
+                                          )
+                                        : null,
                                   ),
-                                  for (final node in remoteNodes)
+                                  for (final node in visibleRemoteNodes)
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 2),
                                       child: Row(
@@ -703,6 +777,57 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                         ],
                                       ),
                                     ),
+                                  if (hasMoreRemoteNodes)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 2),
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        child: InkWell(
+                                          key: const ValueKey<String>(
+                                            'sidebar-all-remote-nodes',
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            7,
+                                          ),
+                                          onTap: () => unawaited(
+                                            _openRemoteNodesPicker(remoteNodes),
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 5,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  PolyglotIcons.search,
+                                                  size: 12,
+                                                  color: colors.textMuted,
+                                                ),
+                                                const SizedBox(width: 7),
+                                                Expanded(
+                                                  child: Text(
+                                                    l10n.sidebarAllRemoteNodesCount(
+                                                      remoteNodes.length,
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style:
+                                                        PolyglotTypography.uiLabel(
+                                                          colors.textSecondary,
+                                                          size: 11,
+                                                          weight:
+                                                              FontWeight.w500,
+                                                        ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                 ],
                                 if (sessions.isEmpty &&
                                     projects.isEmpty &&
@@ -749,6 +874,28 @@ final class _SidebarPanelState extends State<SidebarPanel> {
         ),
       ),
     );
+  }
+
+  Future<void> _openRemoteNodesPicker(List<HubNodeInfo> remoteNodes) async {
+    final l10n = context.l10n;
+    final picked = await RemoteNodesDialog.show(
+      context,
+      remoteNodes: remoteNodes,
+      selectedNodeId: widget.selectedRemoteSession?.nodeId,
+      onRefreshNodes: widget.hubRelayService?.refreshNodes,
+      actionIcon: widget.onNewRemoteSession != null ? Icons.add_rounded : null,
+      actionTooltipBuilder: widget.onNewRemoteSession != null
+          ? (node) => l10n.relayNewRemoteSessionTooltip(node.name)
+          : null,
+    );
+    if (!mounted || picked == null) return;
+    final nodeId = picked.nodeId;
+    if (nodeId == null) return;
+    if (widget.onNewRemoteSession != null) {
+      await widget.onNewRemoteSession!(nodeId);
+    } else {
+      widget.onOpenRelaySettings?.call();
+    }
   }
 
   Future<void> _openWorktreesPicker(

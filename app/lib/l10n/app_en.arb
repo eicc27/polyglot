@@ -2722,7 +2722,7 @@
   },
   "composerLocalDevice": "This device",
   "composerTargetDeviceTooltip": "Choose target device (this device or a remote node)",
-  "composerRemoteUplinkPill": "DEEP SPACE · {nodeName}",
+  "composerRemoteUplinkPill": "{nodeName}",
   "@composerRemoteUplinkPill": {
     "placeholders": {
       "nodeName": {
@@ -2730,16 +2730,9 @@
       }
     }
   },
-  "composerRemoteUplinkSubtitle": "Remote uplink — creating session on {nodeName}",
-  "@composerRemoteUplinkSubtitle": {
-    "placeholders": {
-      "nodeName": {
-        "type": "String"
-      }
-    }
-  },
+  "composerRemoteUplinkSubtitle": "Creating remote session",
   "composerExitRemoteTooltip": "Return to this device",
-  "composerHintRemoteHero": "Transmit a prompt to {nodeName} to start a remote session…",
+  "composerHintRemoteHero": "Send a prompt to {nodeName} to start a remote session…",
   "@composerHintRemoteHero": {
     "placeholders": {
       "nodeName": {
@@ -2747,8 +2740,82 @@
       }
     }
   },
-  "composerSearchWorkspaceHint": "Search projects or folders…",
+  "composerSearchWorkspaceHint": "Search devices, projects, or folders…",
   "composerRemoteProjectsHeading": "REMOTE PROJECTS",
   "composerNoMatchingWorkspaces": "No matching projects or folders",
-  "composerRemoteNoProjects": "No shared projects on this device yet"
+  "composerRemoteNoProjects": "No shared projects on this device yet",
+  "composerMoreDevicesPill": "+{count} more",
+  "@composerMoreDevicesPill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerAllDevicesButton": "All devices ({count})",
+  "@composerAllDevicesButton": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerMatchingDevicesHeading": "DEVICES",
+  "remoteNodesDialogTitle": "Remote Devices",
+  "remoteNodesDialogSubtitle": "{onlineCount} online · {totalCount} total",
+  "@remoteNodesDialogSubtitle": {
+    "placeholders": {
+      "onlineCount": {
+        "type": "int"
+      },
+      "totalCount": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteNodesDialogMatching": "{matchCount} of {totalCount} devices",
+  "@remoteNodesDialogMatching": {
+    "placeholders": {
+      "matchCount": {
+        "type": "int"
+      },
+      "totalCount": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteNodesSearchHint": "Search devices, platforms, or projects…",
+  "remoteNodesNoMatches": "No matching remote devices",
+  "remoteNodesProjectsCount": "{count} projects",
+  "@remoteNodesProjectsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "remoteNodesSessionsCount": "{count} sessions",
+  "@remoteNodesSessionsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarAllRemoteNodesCount": "View all {count} devices…",
+  "@sidebarAllRemoteNodesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarMoreRemoteProjectsCount": "+{count} more remote projects…",
+  "@sidebarMoreRemoteProjectsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

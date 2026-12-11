@@ -2358,6 +2358,7 @@ final class _AppShellState extends State<AppShell> {
     String command, {
     required bool sharedWithAgent,
   }) async {
+    if (_draftRemoteNodeId != null) return;
     final ws = widget.workspaceService.activeWorkspacePath ?? '';
     final adapter =
         widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??

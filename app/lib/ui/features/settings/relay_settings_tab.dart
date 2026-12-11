@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +8,9 @@ import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/hub_relay_service.dart';
+import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
+import '../../shell/remote_nodes_dialog.dart';
 import 'settings_primitives.dart';
 
 /// Settings tab for pairing with a self-hosted `polyglot-server` Relay Hub
@@ -40,12 +43,18 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
   late final TextEditingController _serverUrlController;
   late final TextEditingController _pairingCodeController;
   late final TextEditingController _deviceNameController;
+  late final TextEditingController _nodeSearchController;
   late Listenable _mergedListenable;
 
   bool _busy = false;
   String? _notice;
   SettingsTone _noticeTone = SettingsTone.accent;
   HubPairingCodeResponse? _mintedCode;
+  String _nodeSearchQuery = '';
+
+  static const int _kShowNodeSearchThreshold = 3;
+  static const int _kMaxInlineNodes = 5;
+  static const double _kNodeRowHeight = 52;
 
   @override
   void initState() {
@@ -60,6 +69,7 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
     _deviceNameController = TextEditingController(
       text: settings.hubRelayDeviceName,
     );
+    _nodeSearchController = TextEditingController();
     _rebuildMergedListenable();
   }
 
@@ -84,6 +94,7 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
     _serverUrlController.dispose();
     _pairingCodeController.dispose();
     _deviceNameController.dispose();
+    _nodeSearchController.dispose();
     super.dispose();
   }
 
@@ -436,41 +447,165 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
             ),
             if (relay.isConnected) ...[
               const SizedBox(height: 14),
-              SettingsSectionCard(
-                eyebrow: l10n.relayNodesEyebrow,
-                title: l10n.relayNodesTitle,
-                description: l10n.relayNodesDesc,
-                trailing: SettingsButton(
-                  label: l10n.relayRefreshNodesButton,
-                  icon: Icons.refresh_rounded,
-                  onTap: () => unawaited(relay.refreshNodes()),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (remoteNodes.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Text(
-                          l10n.relayNoRemoteNodes,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textMuted,
-                            size: 12,
+              Builder(
+                builder: (context) {
+                  final sortedNodes = sortRemoteNodesForDisplay(remoteNodes);
+                  final onlineCount = sortedNodes.where((n) => n.online).length;
+                  final tokens = _nodeSearchQuery
+                      .trim()
+                      .toLowerCase()
+                      .split(RegExp(r'\s+'))
+                      .where((t) => t.isNotEmpty)
+                      .toList(growable: false);
+                  final filteredNodes = tokens.isEmpty
+                      ? sortedNodes
+                      : sortedNodes
+                            .where((n) => matchesRemoteNodeTokens(n, tokens))
+                            .toList(growable: false);
+                  final showSearch =
+                      sortedNodes.length > _kShowNodeSearchThreshold;
+                  final useVirtualizedList =
+                      filteredNodes.length > _kMaxInlineNodes;
+
+                  return SettingsSectionCard(
+                    eyebrow: l10n.relayNodesEyebrow,
+                    title: l10n.relayNodesTitle,
+                    description: sortedNodes.isEmpty
+                        ? l10n.relayNodesDesc
+                        : (tokens.isEmpty
+                              ? l10n.remoteNodesDialogSubtitle(
+                                  onlineCount,
+                                  sortedNodes.length,
+                                )
+                              : l10n.remoteNodesDialogMatching(
+                                  filteredNodes.length,
+                                  sortedNodes.length,
+                                )),
+                    trailing: SettingsButton(
+                      label: l10n.relayRefreshNodesButton,
+                      icon: Icons.refresh_rounded,
+                      onTap: () => unawaited(relay.refreshNodes()),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (showSearch) ...[
+                          Container(
+                            height: 34,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            decoration: BoxDecoration(
+                              color: colors.bgCanvas,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: colors.borderSubtle.withValues(
+                                  alpha: 0.9,
+                                ),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  PolyglotIcons.search,
+                                  size: 13.5,
+                                  color: colors.textMuted,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                      'relay-settings-node-search',
+                                    ),
+                                    controller: _nodeSearchController,
+                                    onChanged: (v) =>
+                                        setState(() => _nodeSearchQuery = v),
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textPrimary,
+                                      size: 12,
+                                      weight: FontWeight.w400,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      border: InputBorder.none,
+                                      contentPadding: EdgeInsets.zero,
+                                      hintText: l10n.remoteNodesSearchHint,
+                                      hintStyle: PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 12,
+                                        weight: FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                if (_nodeSearchQuery.isNotEmpty)
+                                  MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        _nodeSearchController.clear();
+                                        setState(() => _nodeSearchQuery = '');
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(left: 4),
+                                        child: Icon(
+                                          PolyglotIcons.close,
+                                          size: 13,
+                                          color: colors.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
-                      )
-                    else
-                      for (var i = 0; i < remoteNodes.length; i++) ...[
-                        if (i > 0) const SettingsCardDivider(),
-                        _buildRemoteNodeRow(
-                          context,
-                          colors,
-                          l10n,
-                          remoteNodes[i],
-                        ),
+                          const SizedBox(height: 10),
+                        ],
+                        if (filteredNodes.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Text(
+                              sortedNodes.isEmpty
+                                  ? l10n.relayNoRemoteNodes
+                                  : l10n.remoteNodesNoMatches,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textMuted,
+                                size: 12,
+                              ),
+                            ),
+                          )
+                        else if (useVirtualizedList)
+                          SizedBox(
+                            height: math.min(
+                              320.0,
+                              filteredNodes.length * _kNodeRowHeight,
+                            ),
+                            child: ListView.separated(
+                              padding: EdgeInsets.zero,
+                              itemCount: filteredNodes.length,
+                              separatorBuilder: (_, _) =>
+                                  const SettingsCardDivider(),
+                              itemBuilder: (context, i) => _buildRemoteNodeRow(
+                                context,
+                                colors,
+                                l10n,
+                                filteredNodes[i],
+                              ),
+                            ),
+                          )
+                        else
+                          for (var i = 0; i < filteredNodes.length; i++) ...[
+                            if (i > 0) const SettingsCardDivider(),
+                            _buildRemoteNodeRow(
+                              context,
+                              colors,
+                              l10n,
+                              filteredNodes[i],
+                            ),
+                          ],
                       ],
-                  ],
-                ),
+                    ),
+                  );
+                },
               ),
             ],
           ],

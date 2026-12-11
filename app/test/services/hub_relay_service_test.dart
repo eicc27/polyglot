@@ -25,6 +25,7 @@ import 'package:polyglot/ui/features/empty/empty_state_view.dart';
 import 'package:polyglot/ui/features/settings/relay_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
+import 'package:polyglot/ui/shell/remote_nodes_dialog.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 /// Restores real `dart:io` loopback sockets when `testWidgets` is present in
@@ -1280,6 +1281,152 @@ void main() {
           find.byKey(const ValueKey<String>('composer-remote-uplink-pill')),
           findsNothing,
         );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      '100 remote devices collapse cleanly across Hero strip, RemoteNodesDialog search, and disable local ! shell in remote mode',
+      (tester) async {
+        final harness = await tester.runAsync(
+          () => _DesktopHarness.create(label: 'scale100_'),
+        );
+        addTearDown(() => tester.runAsync(() => harness!.dispose()));
+
+        final manyNodes = List<HubNodeInfo>.generate(
+          100,
+          (i) {
+            final numStr = (i + 1).toString().padLeft(3, '0');
+            return HubNodeInfo(
+              nodeId: 'dev_node_$numStr',
+              deviceId: 'dev_node_$numStr',
+              name: i == 72 ? 'gpu-node-073' : 'fleet-box-$numStr',
+              kind: 'desktop',
+              platform: i.isEven ? 'linux' : 'macos',
+              arch: 'arm64',
+              online: i < 95,
+              projects: [
+                HubRemoteProject(
+                  id: 'proj_$numStr',
+                  rootPath: '/srv/work/repo-$numStr',
+                  displayName: 'repo-$numStr',
+                ),
+              ],
+            );
+          },
+          growable: false,
+        );
+
+        final composerController = TextEditingController();
+        final composerFocusNode = FocusNode();
+        addTearDown(composerController.dispose);
+        addTearDown(composerFocusNode.dispose);
+
+        String? selectedNode;
+        var localShellInvocations = 0;
+
+        tester.view.physicalSize = const Size(1280, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: StatefulBuilder(
+              builder: (context, setLocalState) => Scaffold(
+                body: EmptyStateView(
+                  composerController: composerController,
+                  composerFocusNode: composerFocusNode,
+                  agentRegistry: harness!.agentRegistry,
+                  selectedAgentId: 'agy',
+                  selectedModelId: null,
+                  selectedThoughtLevel: null,
+                  selectedModeId: null,
+                  workspacePath: '',
+                  recentWorkspaces: const [],
+                  remoteNodes: manyNodes,
+                  selectedRemoteNodeId: selectedNode,
+                  onSelectRemoteTarget: (id, {workspacePath}) =>
+                      setLocalState(() => selectedNode = id),
+                  onSelectWorkspace: (_) {},
+                  onSelectModel: (_) {},
+                  onSwitchProviderModel: (_, _) {},
+                  onSelectThoughtLevel: (_) {},
+                  onSelectMode: (_) {},
+                  onSubmitPrompt: (_, _) {},
+                  onRunShellCommand: (cmd, {required sharedWithAgent}) {
+                    localShellInvocations += 1;
+                  },
+                  onOpenSettings: () {},
+                  onOpenAgentsSettings: () {},
+                  onAddCustomAgent: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Hero strip collapses 100 devices to top 3 + "+97 台" overflow pill.
+        expect(
+          find.byKey(const ValueKey<String>('hero-more-devices-pill')),
+          findsOneWidget,
+        );
+        expect(find.text('+97 台'), findsOneWidget);
+        expect(find.text('gpu-node-073'), findsNothing);
+
+        // Open searchable RemoteNodesDialog, search for device #73, and select.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('hero-more-devices-pill')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('remote-nodes-dialog')),
+          findsOneWidget,
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('remote-nodes-dialog-search')),
+          '073',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('gpu-node-073'), findsOneWidget);
+
+        await tester.tap(find.text('gpu-node-073'));
+        await tester.pumpAndSettle();
+
+        expect(selectedNode, 'dev_node_073');
+        // Pill shows node name cleanly without any "深空" copy.
+        expect(
+          find.byKey(const ValueKey<String>('composer-remote-uplink-pill')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('深空'), findsNothing);
+        expect(find.text('gpu-node-073'), findsAtLeastNWidgets(1));
+
+        // Typing `!pwd` in remote Hero mode must NOT trigger local shell mode.
+        composerController.text = '!pwd';
+        await tester.pumpAndSettle();
+        expect(localShellInvocations, 0);
+
+        // Sorting places selected node first, online before offline.
+        final sorted = sortRemoteNodesForDisplay(
+          manyNodes,
+          selectedNodeId: 'dev_node_073',
+        );
+        expect(sorted.first.nodeId, 'dev_node_073');
+        expect(sorted.last.online, isFalse);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

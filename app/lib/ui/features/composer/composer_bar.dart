@@ -29,6 +29,7 @@ import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../../shell/remote_nodes_dialog.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../transcript/markdown_view.dart';
 import 'composer_focus_dialog.dart';
@@ -3556,7 +3557,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            l10n.composerRemoteUplinkSubtitle(node.name),
+                            l10n.composerRemoteUplinkSubtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(
@@ -4929,9 +4930,14 @@ final class _SearchableWorkspaceMenuBody extends StatefulWidget {
 
 final class _SearchableWorkspaceMenuBodyState
     extends State<_SearchableWorkspaceMenuBody> {
+  static const int _kMaxInlineDeviceChips = 3;
+  static const int _kMaxQuickSearchDevices = 6;
+  static const double _kDeviceRowHeight = 42;
+
   final TextEditingController _searchController = TextEditingController();
   String? _activeNodeId;
   String _query = '';
+  bool _browsingDevices = false;
 
   @override
   void initState() {
@@ -4954,10 +4960,27 @@ final class _SearchableWorkspaceMenuBodyState
     return null;
   }
 
+  List<String> _queryTokens() => _query
+      .trim()
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty)
+      .toList(growable: false);
+
   bool _matchesQuery(String name, String path) {
-    final q = _query.trim().toLowerCase();
-    if (q.isEmpty) return true;
-    return name.toLowerCase().contains(q) || path.toLowerCase().contains(q);
+    final tokens = _queryTokens();
+    if (tokens.isEmpty) return true;
+    final haystack = '$name $path'.toLowerCase();
+    return tokens.every(haystack.contains);
+  }
+
+  void _switchToDevice(String? nodeId) {
+    _searchController.clear();
+    setState(() {
+      _activeNodeId = nodeId;
+      _browsingDevices = false;
+      _query = '';
+    });
   }
 
   @override
@@ -4968,6 +4991,10 @@ final class _SearchableWorkspaceMenuBodyState
     final uplinkAccent = isDark
         ? const Color(0xFF38BDF8)
         : const Color(0xFF0284C7);
+    final sortedNodes = sortRemoteNodesForDisplay(
+      widget.remoteNodes,
+      selectedNodeId: _activeNodeId,
+    );
     final activeNode = _activeRemoteNode;
     final isRemoteTab = activeNode != null;
     final isSameDeviceAsSelected = _activeNodeId == widget.initialNodeId;
@@ -4976,18 +5003,29 @@ final class _SearchableWorkspaceMenuBodyState
         (widget.currentWorkspacePath == null ||
             widget.currentWorkspacePath!.trim().isEmpty);
 
+    final tokens = _queryTokens();
+    final hasQuery = tokens.isNotEmpty;
+    final matchingNodes = widget.canSwitchDevice && sortedNodes.isNotEmpty
+        ? (hasQuery
+              ? sortedNodes
+                    .where((n) => matchesRemoteNodeTokens(n, tokens))
+                    .toList(growable: false)
+              : sortedNodes)
+        : const <HubNodeInfo>[];
     final filteredLocal = widget.recentWorkspaces
         .where((ws) => _matchesQuery(ws.displayName, ws.path))
         .toList(growable: false);
-    final filteredRemoteProjects = (activeNode?.projects ?? const <HubRemoteProject>[])
-        .where((proj) => _matchesQuery(proj.displayName, proj.rootPath))
-        .toList(growable: false);
+    final filteredRemoteProjects =
+        (activeNode?.projects ?? const <HubRemoteProject>[])
+            .where((proj) => _matchesQuery(proj.displayName, proj.rootPath))
+            .toList(growable: false);
+    final useCompactDeviceBar = sortedNodes.length > _kMaxInlineDeviceChips;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Live search input
+        // Live search input (searches devices, projects, and folders)
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
           child: Container(
@@ -5006,6 +5044,7 @@ final class _SearchableWorkspaceMenuBodyState
                 const SizedBox(width: 6),
                 Expanded(
                   child: TextField(
+                    key: const ValueKey<String>('workspace-menu-search'),
                     controller: _searchController,
                     autofocus: true,
                     onChanged: (v) => setState(() => _query = v),
@@ -5017,7 +5056,9 @@ final class _SearchableWorkspaceMenuBodyState
                       isDense: true,
                       border: InputBorder.none,
                       contentPadding: EdgeInsets.zero,
-                      hintText: l10n.composerSearchWorkspaceHint,
+                      hintText: _browsingDevices
+                          ? l10n.remoteNodesSearchHint
+                          : l10n.composerSearchWorkspaceHint,
                       hintStyle: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 12,
@@ -5047,35 +5088,81 @@ final class _SearchableWorkspaceMenuBodyState
           ),
         ),
         // Device selector strip when remote nodes are online
-        if (widget.canSwitchDevice && widget.remoteNodes.isNotEmpty) ...[
+        if (widget.canSwitchDevice && sortedNodes.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _buildDeviceTabChip(
-                    colors: colors,
-                    label: l10n.composerLocalDevice,
-                    icon: Icons.laptop_mac_rounded,
-                    selected: _activeNodeId == null,
-                    accent: colors.accentPrimary,
-                    onTap: () => setState(() => _activeNodeId = null),
-                  ),
-                  for (final node in widget.remoteNodes) ...[
-                    const SizedBox(width: 5),
-                    _buildDeviceTabChip(
-                      colors: colors,
-                      label: node.name,
-                      icon: Icons.satellite_alt_rounded,
-                      selected: _activeNodeId == node.nodeId,
-                      accent: uplinkAccent,
-                      onTap: () => setState(() => _activeNodeId = node.nodeId),
+            child: useCompactDeviceBar
+                ? Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      _buildDeviceTabChip(
+                        colors: colors,
+                        label: l10n.composerLocalDevice,
+                        icon: Icons.laptop_mac_rounded,
+                        selected: !_browsingDevices && _activeNodeId == null,
+                        accent: colors.accentPrimary,
+                        onTap: () => setState(() {
+                          _activeNodeId = null;
+                          _browsingDevices = false;
+                        }),
+                      ),
+                      if (activeNode != null)
+                        _buildDeviceTabChip(
+                          colors: colors,
+                          label: activeNode.name,
+                          icon: Icons.satellite_alt_rounded,
+                          selected: !_browsingDevices,
+                          accent: uplinkAccent,
+                          onTap: () =>
+                              setState(() => _browsingDevices = false),
+                        ),
+                      _buildDeviceTabChip(
+                        key: const ValueKey<String>(
+                          'workspace-menu-all-devices',
+                        ),
+                        colors: colors,
+                        label: l10n.composerAllDevicesButton(
+                          sortedNodes.length,
+                        ),
+                        icon: _browsingDevices
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        selected: _browsingDevices,
+                        accent: uplinkAccent,
+                        onTap: () => setState(
+                          () => _browsingDevices = !_browsingDevices,
+                        ),
+                      ),
+                    ],
+                  )
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildDeviceTabChip(
+                          colors: colors,
+                          label: l10n.composerLocalDevice,
+                          icon: Icons.laptop_mac_rounded,
+                          selected: _activeNodeId == null,
+                          accent: colors.accentPrimary,
+                          onTap: () => setState(() => _activeNodeId = null),
+                        ),
+                        for (final node in sortedNodes) ...[
+                          const SizedBox(width: 5),
+                          _buildDeviceTabChip(
+                            colors: colors,
+                            label: node.name,
+                            icon: Icons.satellite_alt_rounded,
+                            selected: _activeNodeId == node.nodeId,
+                            accent: uplinkAccent,
+                            onTap: () =>
+                                setState(() => _activeNodeId = node.nodeId),
+                          ),
+                        ],
+                      ],
                     ),
-                  ],
-                ],
-              ),
-            ),
+                  ),
           ),
           Divider(
             height: 1,
@@ -5084,172 +5171,328 @@ final class _SearchableWorkspaceMenuBodyState
           ),
           const SizedBox(height: 4),
         ],
-        // Folderless option
-        if (_query.trim().isEmpty) ...[
-          _AnchoredMenuItem(
-            selected: isFolderless,
-            onTap: () => widget.onSelect((
-              nodeId: _activeNodeId,
-              path: '',
-              browse: false,
-            )),
-            child: Row(
-              children: [
-                Icon(
-                  PolyglotIcons.folderOff,
-                  size: 14,
-                  color: isFolderless
-                      ? (isRemoteTab ? uplinkAccent : colors.accentPrimary)
-                      : colors.textMuted,
+        // Virtualized inline device picker when browsing 100+ devices
+        if (_browsingDevices && widget.canSwitchDevice) ...[
+          if (matchingNodes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              child: Text(
+                l10n.remoteNodesNoMatches,
+                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+              ),
+            )
+          else
+            SizedBox(
+              height: math.min(
+                240.0,
+                matchingNodes.length * _kDeviceRowHeight,
+              ),
+              child: ListView.builder(
+                padding: EdgeInsets.zero,
+                itemExtent: _kDeviceRowHeight,
+                itemCount: matchingNodes.length,
+                itemBuilder: (context, index) => _buildDeviceSearchRow(
+                  colors: colors,
+                  l10n: l10n,
+                  node: matchingNodes[index],
+                  selected: matchingNodes[index].nodeId == _activeNodeId,
+                  accent: uplinkAccent,
+                  onTap: () => _switchToDevice(matchingNodes[index].nodeId),
                 ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        l10n.composerNoFolder,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 12.5,
-                          weight: isFolderless
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
+              ),
+            ),
+        ] else ...[
+          // Unified search: matching devices surface right above folders
+          if (hasQuery && matchingNodes.isNotEmpty) ...[
+            _MenuSectionHeader(
+              label: l10n.composerMatchingDevicesHeading,
+              trailing: '${matchingNodes.length}',
+            ),
+            for (final node in matchingNodes.take(_kMaxQuickSearchDevices))
+              _buildDeviceSearchRow(
+                colors: colors,
+                l10n: l10n,
+                node: node,
+                selected: node.nodeId == _activeNodeId,
+                accent: uplinkAccent,
+                onTap: () => _switchToDevice(node.nodeId),
+              ),
+            if (matchingNodes.length > _kMaxQuickSearchDevices)
+              _AnchoredMenuItem(
+                onTap: () => setState(() => _browsingDevices = true),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.satellite_alt_rounded,
+                      size: 13,
+                      color: uplinkAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      l10n.composerAllDevicesButton(matchingNodes.length),
+                      style: PolyglotTypography.uiLabel(
+                        uplinkAccent,
+                        size: 11.5,
+                        weight: FontWeight.w600,
                       ),
-                      Text(
-                        l10n.composerNoFolderSubtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textMuted,
-                          size: 10.5,
-                          weight: FontWeight.w400,
-                        ),
-                      ),
-                    ],
+                    ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
+              ),
+            ),
+          ],
+          // Folderless option
+          if (!hasQuery) ...[
+            _AnchoredMenuItem(
+              selected: isFolderless,
+              onTap: () => widget.onSelect((
+                nodeId: _activeNodeId,
+                path: '',
+                browse: false,
+              )),
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.folderOff,
+                    size: 14,
+                    color: isFolderless
+                        ? (isRemoteTab ? uplinkAccent : colors.accentPrimary)
+                        : colors.textMuted,
                   ),
-                ),
-                if (isFolderless)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Icon(
-                      PolyglotIcons.check,
-                      size: 14,
-                      color: isRemoteTab ? uplinkAccent : colors.accentPrimary,
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          l10n.composerNoFolder,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: isFolderless
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                        Text(
+                          l10n.composerNoFolderSubtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 10.5,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: colors.borderSubtle.withValues(alpha: 0.45),
-            ),
-          ),
-        ],
-        // Local workspaces OR Remote projects
-        if (!isRemoteTab) ...[
-          if (filteredLocal.isNotEmpty) ...[
-            _MenuSectionHeader(label: l10n.composerRecentWorkspaces),
-            for (final ws in filteredLocal)
-              _buildFolderRow(
-                colors: colors,
-                displayName: ws.displayName,
-                fullPath: ws.path,
-                isSelected:
-                    isSameDeviceAsSelected &&
-                    _samePath(ws.path, widget.currentWorkspacePath),
-                selectedAccent: colors.accentPrimary,
-                onTap: () => widget.onSelect((
-                  nodeId: null,
-                  path: ws.path,
-                  browse: false,
-                )),
+                  if (isFolderless)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(
+                        PolyglotIcons.check,
+                        size: 14,
+                        color: isRemoteTab
+                            ? uplinkAccent
+                            : colors.accentPrimary,
+                      ),
+                    ),
+                ],
               ),
-          ] else if (_query.trim().isNotEmpty)
+            ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Text(
-                l10n.composerNoMatchingWorkspaces,
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Divider(
-              height: 1,
-              thickness: 1,
-              color: colors.borderSubtle.withValues(alpha: 0.45),
-            ),
-          ),
-          _AnchoredMenuItem(
-            onTap: () => widget.onSelect((
-              nodeId: null,
-              path: '',
-              browse: true,
-            )),
-            child: Row(
-              children: [
-                Icon(
-                  PolyglotIcons.newSession,
-                  size: 14,
-                  color: colors.textSecondary,
+          ],
+          // Local workspaces OR Remote projects
+          if (!isRemoteTab) ...[
+            if (filteredLocal.isNotEmpty) ...[
+              _MenuSectionHeader(label: l10n.composerRecentWorkspaces),
+              for (final ws in filteredLocal)
+                _buildFolderRow(
+                  colors: colors,
+                  displayName: ws.displayName,
+                  fullPath: ws.path,
+                  isSelected:
+                      isSameDeviceAsSelected &&
+                      _samePath(ws.path, widget.currentWorkspacePath),
+                  selectedAccent: colors.accentPrimary,
+                  onTap: () => widget.onSelect((
+                    nodeId: null,
+                    path: ws.path,
+                    browse: false,
+                  )),
                 ),
-                const SizedBox(width: 9),
-                Text(
-                  l10n.composerOpenAnotherFolder,
+            ] else if (hasQuery && matchingNodes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Text(
+                  l10n.composerNoMatchingWorkspaces,
                   style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 12.5,
+                    colors.textMuted,
+                    size: 11.5,
                   ),
                 ),
-              ],
-            ),
-          ),
-        ] else ...[
-          _MenuSectionHeader(
-            label: l10n.composerRemoteProjectsHeading,
-            trailing: activeNode.name,
-          ),
-          if (filteredRemoteProjects.isNotEmpty)
-            for (final proj in filteredRemoteProjects)
-              _buildFolderRow(
-                colors: colors,
-                displayName: proj.displayName,
-                fullPath: proj.rootPath,
-                isSelected:
-                    isSameDeviceAsSelected &&
-                    _samePath(proj.rootPath, widget.currentWorkspacePath),
-                selectedAccent: uplinkAccent,
-                onTap: () => widget.onSelect((
-                  nodeId: activeNode.nodeId,
-                  path: proj.rootPath,
-                  browse: false,
-                )),
-              )
-          else
+              ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Text(
-                _query.trim().isNotEmpty
-                    ? l10n.composerNoMatchingWorkspaces
-                    : l10n.composerRemoteNoProjects,
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
               ),
             ),
+            _AnchoredMenuItem(
+              onTap: () =>
+                  widget.onSelect((nodeId: null, path: '', browse: true)),
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.newSession,
+                    size: 14,
+                    color: colors.textSecondary,
+                  ),
+                  const SizedBox(width: 9),
+                  Text(
+                    l10n.composerOpenAnotherFolder,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            _MenuSectionHeader(
+              label: l10n.composerRemoteProjectsHeading,
+              trailing: activeNode.name,
+            ),
+            if (filteredRemoteProjects.isNotEmpty)
+              for (final proj in filteredRemoteProjects)
+                _buildFolderRow(
+                  colors: colors,
+                  displayName: proj.displayName,
+                  fullPath: proj.rootPath,
+                  isSelected:
+                      isSameDeviceAsSelected &&
+                      _samePath(proj.rootPath, widget.currentWorkspacePath),
+                  selectedAccent: uplinkAccent,
+                  onTap: () => widget.onSelect((
+                    nodeId: activeNode.nodeId,
+                    path: proj.rootPath,
+                    browse: false,
+                  )),
+                )
+            else if (!hasQuery || matchingNodes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Text(
+                  hasQuery
+                      ? l10n.composerNoMatchingWorkspaces
+                      : l10n.composerRemoteNoProjects,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                  ),
+                ),
+              ),
+          ],
         ],
       ],
     );
   }
 
+  Widget _buildDeviceSearchRow({
+    required PolyglotColors colors,
+    required AppLocalizations l10n,
+    required HubNodeInfo node,
+    required bool selected,
+    required Color accent,
+    required VoidCallback onTap,
+  }) {
+    final meta = <String>[
+      if (node.platform.isNotEmpty) node.platform,
+      if (node.projects.isNotEmpty)
+        l10n.remoteNodesProjectsCount(node.projects.length),
+    ];
+    return _AnchoredMenuItem(
+      selected: selected,
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: node.online ? colors.statusOk : colors.textMuted,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  node.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    selected ? accent : colors.textPrimary,
+                    size: 12,
+                    weight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+                if (meta.isNotEmpty)
+                  Text(
+                    meta.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (selected)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Icon(PolyglotIcons.check, size: 13.5, color: accent),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDeviceTabChip({
+    Key? key,
     required PolyglotColors colors,
     required String label,
     required IconData icon,
@@ -5257,6 +5500,7 @@ final class _SearchableWorkspaceMenuBodyState
     required Color accent,
     required VoidCallback onTap,
   }) => MouseRegion(
+    key: key,
     cursor: SystemMouseCursors.click,
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,

@@ -7335,14 +7335,14 @@ abstract class AppLocalizations {
   /// No description provided for @composerRemoteUplinkPill.
   ///
   /// In en, this message translates to:
-  /// **'DEEP SPACE · {nodeName}'**
+  /// **'{nodeName}'**
   String composerRemoteUplinkPill(String nodeName);
 
   /// No description provided for @composerRemoteUplinkSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Remote uplink — creating session on {nodeName}'**
-  String composerRemoteUplinkSubtitle(String nodeName);
+  /// **'Creating remote session'**
+  String get composerRemoteUplinkSubtitle;
 
   /// No description provided for @composerExitRemoteTooltip.
   ///
@@ -7353,13 +7353,13 @@ abstract class AppLocalizations {
   /// No description provided for @composerHintRemoteHero.
   ///
   /// In en, this message translates to:
-  /// **'Transmit a prompt to {nodeName} to start a remote session…'**
+  /// **'Send a prompt to {nodeName} to start a remote session…'**
   String composerHintRemoteHero(String nodeName);
 
   /// No description provided for @composerSearchWorkspaceHint.
   ///
   /// In en, this message translates to:
-  /// **'Search projects or folders…'**
+  /// **'Search devices, projects, or folders…'**
   String get composerSearchWorkspaceHint;
 
   /// No description provided for @composerRemoteProjectsHeading.
@@ -7379,6 +7379,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No shared projects on this device yet'**
   String get composerRemoteNoProjects;
+
+  /// No description provided for @composerMoreDevicesPill.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} more'**
+  String composerMoreDevicesPill(int count);
+
+  /// No description provided for @composerAllDevicesButton.
+  ///
+  /// In en, this message translates to:
+  /// **'All devices ({count})'**
+  String composerAllDevicesButton(int count);
+
+  /// No description provided for @composerMatchingDevicesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'DEVICES'**
+  String get composerMatchingDevicesHeading;
+
+  /// No description provided for @remoteNodesDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Devices'**
+  String get remoteNodesDialogTitle;
+
+  /// No description provided for @remoteNodesDialogSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{onlineCount} online · {totalCount} total'**
+  String remoteNodesDialogSubtitle(int onlineCount, int totalCount);
+
+  /// No description provided for @remoteNodesDialogMatching.
+  ///
+  /// In en, this message translates to:
+  /// **'{matchCount} of {totalCount} devices'**
+  String remoteNodesDialogMatching(int matchCount, int totalCount);
+
+  /// No description provided for @remoteNodesSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search devices, platforms, or projects…'**
+  String get remoteNodesSearchHint;
+
+  /// No description provided for @remoteNodesNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching remote devices'**
+  String get remoteNodesNoMatches;
+
+  /// No description provided for @remoteNodesProjectsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} projects'**
+  String remoteNodesProjectsCount(int count);
+
+  /// No description provided for @remoteNodesSessionsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} sessions'**
+  String remoteNodesSessionsCount(int count);
+
+  /// No description provided for @sidebarAllRemoteNodesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'View all {count} devices…'**
+  String sidebarAllRemoteNodesCount(int count);
+
+  /// No description provided for @sidebarMoreRemoteProjectsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} more remote projects…'**
+  String sidebarMoreRemoteProjectsCount(int count);
 }
 
 class _AppLocalizationsDelegate

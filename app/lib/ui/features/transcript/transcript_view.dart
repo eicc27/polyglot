@@ -992,15 +992,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
-                        shellAssistant: widget.shellAssistant,
+                        shellAssistant: widget.controller.isRemoteMirror
+                            ? null
+                            : widget.shellAssistant,
                         inputHistory: widget.inputHistory,
-                        onRunShellCommand: (cmd, {required sharedWithAgent}) =>
-                            unawaited(
-                              widget.controller.runLocalShellCommand(
-                                cmd,
-                                sharedWithAgent: sharedWithAgent,
+                        onRunShellCommand: widget.controller.isRemoteMirror
+                            ? null
+                            : (cmd, {required sharedWithAgent}) => unawaited(
+                                widget.controller.runLocalShellCommand(
+                                  cmd,
+                                  sharedWithAgent: sharedWithAgent,
+                                ),
                               ),
-                            ),
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
