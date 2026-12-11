@@ -277,6 +277,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       agentRegistry: _agentRegistry,
       getSessionManager: () => _sessionManager,
       localApiService: _localApiService,
+      shellAssistant: _shellAssistantService,
+      skillsRegistry: _skillsRegistry,
       logBuffer: _logBuffer,
     );
     _hubRelayService.attachSessionManager();

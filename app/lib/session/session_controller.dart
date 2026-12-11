@@ -58,6 +58,7 @@ final class RemoteSessionDelegate {
     required this.onCancelTurn,
     required this.onRespondToPermission,
     required this.onSetConfigOption,
+    this.onRunShellCommand,
     this.onReconnect,
   });
 
@@ -73,6 +74,8 @@ final class RemoteSessionDelegate {
     String? modeId,
   })
   onSetConfigOption;
+  final Future<void> Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
   final VoidCallback? onReconnect;
 }
 
@@ -1909,7 +1912,15 @@ final class SessionController extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 60),
   }) async {
     final command = rawCommand.trim();
-    if (command.isEmpty || _disposed || isRemoteMirror) return null;
+    if (command.isEmpty || _disposed) return null;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onRunShellCommand?.call(
+        command,
+        sharedWithAgent: sharedWithAgent,
+      );
+      return null;
+    }
 
     ensureEntriesLoaded();
     final startedAt = _clock();

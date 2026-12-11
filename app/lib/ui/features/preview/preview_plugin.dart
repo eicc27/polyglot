@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/file_preview_loader.dart';
+import '../../../infra/hub_protocol.dart';
 
 /// Preferred presentation surface for a preview plugin.
 enum PreviewSurface { sidePane, lightboxModal, both }
@@ -25,6 +26,8 @@ final class FilePreviewRequest {
     this.addedLines = 0,
     this.removedLines = 0,
     this.displayNameOverride,
+    this.remoteNodeId,
+    this.remoteNodeName,
   });
 
   final String path;
@@ -41,6 +44,11 @@ final class FilePreviewRequest {
   final int addedLines;
   final int removedLines;
   final String? displayNameOverride;
+  final String? remoteNodeId;
+  final String? remoteNodeName;
+
+  bool get isRemoteNode =>
+      remoteNodeId != null && remoteNodeId!.trim().isNotEmpty;
 
   String? get lineRangeLabel {
     final s = startLine;
@@ -66,6 +74,8 @@ final class PreviewPluginContext {
     this.externallyDeleted = false,
     this.onReloadFromDisk,
     this.onKeepLocalEdits,
+    this.remoteFileLoader,
+    this.onRemoteSave,
   });
 
   final FilePreviewRequest request;
@@ -81,6 +91,12 @@ final class PreviewPluginContext {
   final bool externallyDeleted;
   final VoidCallback? onReloadFromDisk;
   final VoidCallback? onKeepLocalEdits;
+  final Future<HubRemoteFileReadResult> Function(
+    String path, {
+    String? workspacePath,
+  })?
+  remoteFileLoader;
+  final Future<void> Function(String text)? onRemoteSave;
 }
 
 /// Extension contract for plugging file-type previewers / editors into

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -6,7 +8,9 @@ import 'package:flutter/foundation.dart';
 
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
+import '../infra/desktop_window.dart';
 import '../infra/diagnostics_bundle.dart';
+import '../infra/file_preview_loader.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
 import '../session/agent_state_event.dart';
@@ -14,6 +18,8 @@ import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
+import 'shell_assistant_service.dart';
+import 'skills_registry.dart';
 import 'workspace_service.dart';
 
 /// Connection lifecycle state of [HubRelayService].
@@ -68,6 +74,151 @@ final class RemoteSessionMirror {
   );
 }
 
+/// Cached lightweight skills & slash commands fetched on-demand from a peer
+/// remote Node via `node.skills.list` (metadata only; skill files never leave
+/// the remote host).
+@immutable
+final class RemoteNodeSkillsSnapshot {
+  const RemoteNodeSkillsSnapshot({
+    required this.nodeId,
+    required this.skills,
+    required this.commands,
+    required this.fetchedAt,
+    this.workspacePath,
+    this.agentId,
+  });
+
+  final String nodeId;
+  final List<PolyglotSkill> skills;
+  final List<AvailableCommand> commands;
+  final DateTime fetchedAt;
+  final String? workspacePath;
+  final String? agentId;
+}
+
+/// Response returned by `shell.highlight` (L2 remote shell syntax highlighting).
+@immutable
+final class RemoteShellHighlightResponse {
+  const RemoteShellHighlightResponse({
+    required this.spans,
+    this.shellName,
+    this.platform,
+  });
+
+  final List<ShellHighlightSpan> spans;
+  final String? shellName;
+  final String? platform;
+}
+
+/// Hub-backed [ShellAssistantProvider] proxying `!` / `!!` syntax highlighting
+/// and `Tab` completion to a specific remote peer Node (L2).
+///
+/// Automatically tracks recent round-trip latency and skips background live
+/// highlighting on high-RTT links (>400 ms) while keeping explicit `Tab`
+/// completion active.
+final class RemoteShellAssistantProvider extends ChangeNotifier
+    implements ShellAssistantProvider {
+  RemoteShellAssistantProvider({
+    required this.relayService,
+    required this.nodeId,
+  });
+
+  final HubRelayService relayService;
+  final String nodeId;
+
+  String? _shellName;
+  String? _platform;
+  int _lastHighlightRttMs = 0;
+  DateTime? _highlightCooldownUntil;
+  bool _disposed = false;
+
+  String? get shellName => _shellName;
+  String? get platform => _platform;
+
+  @override
+  Future<void> ensureReady() async {
+    // Remote shell initializes lazily on first highlight/complete request.
+  }
+
+  @override
+  Future<List<ShellHighlightSpan>> highlight(
+    String text, {
+    String? cwd,
+  }) async {
+    if (_disposed || text.trim().isEmpty || !relayService.isConnected) {
+      return const <ShellHighlightSpan>[];
+    }
+    final cooldown = _highlightCooldownUntil;
+    if (cooldown != null && DateTime.now().isBefore(cooldown)) {
+      return const <ShellHighlightSpan>[];
+    }
+    final sw = Stopwatch()..start();
+    try {
+      final res = await relayService.highlightRemoteShell(
+        nodeId: nodeId,
+        command: text,
+        workspacePath: cwd,
+      );
+      sw.stop();
+      _lastHighlightRttMs = sw.elapsedMilliseconds;
+      if (_lastHighlightRttMs > 450) {
+        // High-RTT public network fallback: pause automatic highlight briefly
+        // while keeping explicit Tab completion responsive.
+        _highlightCooldownUntil = DateTime.now().add(
+          const Duration(seconds: 8),
+        );
+      }
+      final changedMeta =
+          (res.shellName != null && res.shellName != _shellName) ||
+          (res.platform != null && res.platform != _platform);
+      if (res.shellName != null && res.shellName!.isNotEmpty) {
+        _shellName = res.shellName;
+      }
+      if (res.platform != null && res.platform!.isNotEmpty) {
+        _platform = res.platform;
+      }
+      if (changedMeta && !_disposed) {
+        notifyListeners();
+      }
+      return res.spans;
+    } catch (_) {
+      return const <ShellHighlightSpan>[];
+    }
+  }
+
+  @override
+  Future<ShellCompletionResult> complete(
+    String text, {
+    required int cursorOffset,
+    String? cwd,
+  }) async {
+    final empty = ShellCompletionResult(
+      replaceStart: cursorOffset,
+      replaceEnd: cursorOffset,
+      prefix: '',
+      commonPrefix: '',
+      items: const <ShellCompletionItem>[],
+    );
+    if (_disposed || !relayService.isConnected) return empty;
+    try {
+      return await relayService.completeRemoteShell(
+        nodeId: nodeId,
+        command: text,
+        cursorOffset: cursorOffset,
+        workspacePath: cwd,
+      );
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
 final class _LocalSessionStreamTracker {
   _LocalSessionStreamTracker({
     required this.controller,
@@ -111,6 +262,8 @@ final class HubRelayService extends ChangeNotifier {
     required this.agentRegistry,
     required this.getSessionManager,
     this.localApiService,
+    this.shellAssistant,
+    this.skillsRegistry,
     this.logBuffer,
     HubRelayClient? client,
     String? appVersionOverride,
@@ -124,9 +277,24 @@ final class HubRelayService extends ChangeNotifier {
   final AgentRegistry agentRegistry;
   final SessionManager Function() getSessionManager;
   final PolyglotLocalApiService? localApiService;
+  final ShellAssistantService? shellAssistant;
+  final SkillsRegistry? skillsRegistry;
   final LogBuffer? logBuffer;
   final HubRelayClient _client;
   final String _appVersion;
+
+  static const int _kMaxRemoteFileCacheEntries = 24;
+  static const int _kHardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
+  static const int _kMaxRemoteDiffChars = 256 * 1024;
+
+  final Map<String, RemoteShellAssistantProvider> _remoteShellAssistants =
+      <String, RemoteShellAssistantProvider>{};
+  final Map<String, RemoteNodeSkillsSnapshot> _remoteSkillsCache =
+      <String, RemoteNodeSkillsSnapshot>{};
+  final Map<String, Future<RemoteNodeSkillsSnapshot>> _remoteSkillsInFlight =
+      <String, Future<RemoteNodeSkillsSnapshot>>{};
+  final LinkedHashMap<String, HubRemoteFileReadResult> _remoteFileCache =
+      LinkedHashMap<String, HubRemoteFileReadResult>();
 
   HubRelayConnectionState _connectionState =
       HubRelayConnectionState.disconnected;
@@ -280,6 +448,15 @@ final class HubRelayService extends ChangeNotifier {
             value: resolvedValue,
           );
           return true;
+        },
+        onRunShellCommand: (command, {required sharedWithAgent}) async {
+          await runRemoteShellCommand(
+            nodeId: nodeId,
+            sessionId: sessionId,
+            command: command,
+            sharedWithAgent: sharedWithAgent,
+            workspacePath: _remoteMirrors[key]?.header?.workspacePath,
+          );
         },
         onReconnect: () {
           if (isConnected) {
@@ -450,6 +627,21 @@ final class HubRelayService extends ChangeNotifier {
         agentId: entry.agentId ?? profile.id,
         modelLabel: entry.modelLabel,
       ),
+      'local_shell' => LocalShellEntry(
+        id: entry.id,
+        timestamp: ts,
+        command: entry.command ?? entry.text,
+        workingDirectory: entry.workingDirectory ?? '',
+        stdout: entry.stdout.isNotEmpty
+            ? entry.stdout
+            : (entry.stderr.isEmpty ? (entry.output ?? '') : ''),
+        stderr: entry.stderr,
+        exitCode: entry.exitCode,
+        isRunning: entry.isRunning,
+        sharedWithAgent: entry.sharedWithAgent,
+        contextDelivered: entry.contextDelivered,
+        durationMs: entry.durationMs,
+      ),
       'tool_call' => ToolCallEntry(
         id: entry.id,
         timestamp: ts,
@@ -463,11 +655,16 @@ final class HubRelayService extends ChangeNotifier {
           'failed' || 'error' => ToolCallStatus.failed,
           _ => ToolCallStatus.completed,
         },
-        content: entry.output != null && entry.output!.isNotEmpty
-            ? <ToolCallContent>[
-                ToolCallBlockContent(TextContent(entry.output!)),
-              ]
-            : const <ToolCallContent>[],
+        content: <ToolCallContent>[
+          for (final d in entry.diffs)
+            ToolCallDiffContent(
+              path: d.path,
+              oldText: d.oldText,
+              newText: d.newText,
+            ),
+          if (entry.output != null && entry.output!.isNotEmpty)
+            ToolCallBlockContent(TextContent(entry.output!)),
+        ],
         rawInput: entry.command != null && entry.command!.isNotEmpty
             ? <String, Object?>{'command': entry.command}
             : null,
@@ -902,6 +1099,354 @@ final class HubRelayService extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, Object?>> _sendCorrelatedRpc(
+    HubEnvelope env, {
+    Duration timeout = const Duration(seconds: 15),
+    required String timeoutMessage,
+  }) async {
+    final conn = _connection;
+    if (conn == null || conn.isClosed) {
+      throw const HubRelayException('Not connected to Relay Hub.');
+    }
+    final completer = Completer<Map<String, Object?>>();
+    _ackWaiters[env.id] = completer;
+    conn.send(env);
+    try {
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      _ackWaiters.remove(env.id);
+      throw HubRelayException(timeoutMessage);
+    }
+  }
+
+  /// Returns a cached Hub-backed [RemoteShellAssistantProvider] for [nodeId]
+  /// enabling L2 remote `!` / `!!` syntax highlighting and `Tab` completion.
+  RemoteShellAssistantProvider remoteShellAssistantFor(String nodeId) =>
+      _remoteShellAssistants.putIfAbsent(
+        nodeId,
+        () => RemoteShellAssistantProvider(relayService: this, nodeId: nodeId),
+      );
+
+  /// Human-readable remote terminal target label (e.g. `macOS · MacBook Pro` or
+  /// `macOS · zsh · MacBook Pro`) shown in the Composer `!` / `!!` pill.
+  String remoteShellTargetLabel(String nodeId) {
+    final node = nodeById(nodeId);
+    final assistant = _remoteShellAssistants[nodeId];
+    final platform = _prettyPlatform(
+      assistant?.platform ?? node?.platform ?? '',
+    );
+    final shell = assistant?.shellName;
+    final name = node?.name ?? nodeId;
+    return <String>[
+      if (platform.isNotEmpty) platform,
+      if (shell != null && shell.isNotEmpty) shell,
+      name,
+    ].join(' · ');
+  }
+
+  static String _prettyPlatform(String raw) => switch (raw.toLowerCase()) {
+    'macos' || 'darwin' => 'macOS',
+    'windows' => 'Windows',
+    'linux' => 'Linux',
+    _ => raw,
+  };
+
+  /// Executes an inline `!` / `!!` shell command on remote [nodeId] inside
+  /// [sessionId] (L1 remote terminal execution).
+  Future<void> runRemoteShellCommand({
+    required String nodeId,
+    required String sessionId,
+    required String command,
+    required bool sharedWithAgent,
+    String? workspacePath,
+  }) async {
+    final trimmed = command.trim();
+    if (trimmed.isEmpty) return;
+    final env = HubEnvelope(
+      type: HubMessageType.sessionShell,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'command': trimmed,
+        'sharedWithAgent': sharedWithAgent,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 70),
+      timeoutMessage: 'Timed out waiting for remote shell command.',
+    );
+  }
+
+  /// Requests L2 syntax-highlight spans from remote [nodeId]'s real shell.
+  Future<RemoteShellHighlightResponse> highlightRemoteShell({
+    required String nodeId,
+    required String command,
+    String? workspacePath,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.shellHighlight,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'command': command,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+      },
+    );
+    final ack = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 4),
+      timeoutMessage: 'Timed out highlighting remote shell command.',
+    );
+    final spans = <ShellHighlightSpan>[];
+    final rawSpans = ack['spans'];
+    if (rawSpans is List) {
+      for (final raw in rawSpans) {
+        if (raw is Map) {
+          final parsed = ShellHighlightSpan.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (parsed != null) spans.add(parsed);
+        }
+      }
+    }
+    return RemoteShellHighlightResponse(
+      spans: List<ShellHighlightSpan>.unmodifiable(spans),
+      shellName: ack['shellName'] is String ? ack['shellName']! as String : null,
+      platform: ack['platform'] is String ? ack['platform']! as String : null,
+    );
+  }
+
+  /// Requests L2 Tab completions from remote [nodeId]'s real shell and remote
+  /// filesystem.
+  Future<ShellCompletionResult> completeRemoteShell({
+    required String nodeId,
+    required String command,
+    required int cursorOffset,
+    String? workspacePath,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.shellComplete,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'command': command,
+        'cursorOffset': cursorOffset,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+      },
+    );
+    final ack = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 5),
+      timeoutMessage: 'Timed out completing remote shell command.',
+    );
+    return ShellCompletionResult.fromJson(ack);
+  }
+
+  /// Returns cached remote skills/commands for [nodeId] + [workspacePath] +
+  /// [agentId] synchronously if fresh, or `null` if not yet fetched.
+  RemoteNodeSkillsSnapshot? cachedRemoteSkills({
+    required String nodeId,
+    String? workspacePath,
+    String? agentId,
+  }) => _remoteSkillsCache[_skillsCacheKey(nodeId, workspacePath, agentId)];
+
+  static String _skillsCacheKey(
+    String nodeId,
+    String? workspacePath,
+    String? agentId,
+  ) => '$nodeId|${workspacePath?.trim() ?? ''}|${agentId?.trim() ?? ''}';
+
+  /// Fetches lightweight skill & slash-command metadata on demand from remote
+  /// [nodeId] (`node.skills.list`). Skill files stay strictly on the remote host.
+  Future<RemoteNodeSkillsSnapshot> listRemoteSkills({
+    required String nodeId,
+    String? workspacePath,
+    String? agentId,
+    bool forceRefresh = false,
+  }) {
+    final cacheKey = _skillsCacheKey(nodeId, workspacePath, agentId);
+    final cached = _remoteSkillsCache[cacheKey];
+    if (!forceRefresh &&
+        cached != null &&
+        DateTime.now().difference(cached.fetchedAt) <
+            const Duration(seconds: 30)) {
+      return Future<RemoteNodeSkillsSnapshot>.value(cached);
+    }
+    final existing = _remoteSkillsInFlight[cacheKey];
+    if (!forceRefresh && existing != null) return existing;
+
+    final future = () async {
+      try {
+        final env = HubEnvelope(
+          type: HubMessageType.nodeSkillsList,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            if (workspacePath != null && workspacePath.isNotEmpty)
+              'workspacePath': workspacePath,
+            if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+          },
+        );
+        final ack = await _sendCorrelatedRpc(
+          env,
+          timeout: const Duration(seconds: 10),
+          timeoutMessage: 'Timed out loading remote skills.',
+        );
+        final skills = <PolyglotSkill>[];
+        final rawSkills = ack['skills'];
+        if (rawSkills is List) {
+          for (final raw in rawSkills) {
+            if (raw is Map) {
+              final s = HubRemoteSkillSummary.fromJson(
+                raw.map((k, v) => MapEntry(k.toString(), v)),
+              );
+              if (s.slug.isEmpty) continue;
+              skills.add(
+                PolyglotSkill(
+                  slug: s.slug,
+                  name: s.name,
+                  description: s.description,
+                  source:
+                      SkillSource.fromId(s.sourceId) ?? SkillSource.polyglotHub,
+                  directoryPath: '',
+                  skillFilePath: '',
+                  body: '',
+                  rawContent: '',
+                  argumentHint: s.argumentHint,
+                  requiredMcpHints: s.requiredMcpHints,
+                  tags: s.tags,
+                ),
+              );
+            }
+          }
+        }
+        final commands = <AvailableCommand>[];
+        final rawCommands = ack['commands'];
+        if (rawCommands is List) {
+          for (final raw in rawCommands) {
+            if (raw is Map) {
+              final c = HubRemoteCommandSummary.fromJson(
+                raw.map((k, v) => MapEntry(k.toString(), v)),
+              );
+              if (c.name.isEmpty) continue;
+              commands.add(
+                AvailableCommand(
+                  name: c.name,
+                  description: c.description,
+                  inputHint: c.inputHint,
+                ),
+              );
+            }
+          }
+        }
+        final snap = RemoteNodeSkillsSnapshot(
+          nodeId: nodeId,
+          skills: List<PolyglotSkill>.unmodifiable(skills),
+          commands: List<AvailableCommand>.unmodifiable(commands),
+          fetchedAt: DateTime.now(),
+          workspacePath: workspacePath,
+          agentId: agentId,
+        );
+        _remoteSkillsCache[cacheKey] = snap;
+        if (!_disposed) notifyListeners();
+        return snap;
+      } finally {
+        unawaited(_remoteSkillsInFlight.remove(cacheKey));
+      }
+    }();
+    _remoteSkillsInFlight[cacheKey] = future;
+    return future;
+  }
+
+  static String _fileCacheKey(
+    String nodeId,
+    String path,
+    String? workspacePath,
+  ) => '$nodeId|${workspacePath?.trim() ?? ''}|${path.trim()}';
+
+  /// Reads a previewable artifact (Markdown, code, diff baseline, image, SVG)
+  /// from remote [nodeId] via `node.file.read`.
+  Future<HubRemoteFileReadResult> readRemoteFile({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int maxBytes = 6 * 1024 * 1024,
+    bool forceRefresh = false,
+  }) async {
+    final cacheKey = _fileCacheKey(nodeId, path, workspacePath);
+    if (!forceRefresh) {
+      final cached = _remoteFileCache.remove(cacheKey);
+      if (cached != null) {
+        _remoteFileCache[cacheKey] = cached;
+        return cached;
+      }
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.nodeFileRead,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'path': path,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        'maxBytes': maxBytes.clamp(1024, _kHardMaxRemoteFileReadBytes),
+      },
+    );
+    final ack = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out reading remote file: $path',
+    );
+    final rawFile = ack['file'];
+    if (rawFile is! Map) {
+      throw const HubRelayException('Remote node returned an invalid file payload.');
+    }
+    final result = HubRemoteFileReadResult.fromJson(
+      rawFile.map((k, v) => MapEntry(k.toString(), v)),
+    );
+    if (result.exists && result.error == null) {
+      _remoteFileCache.remove(cacheKey);
+      _remoteFileCache[cacheKey] = result;
+      while (_remoteFileCache.length > _kMaxRemoteFileCacheEntries) {
+        _remoteFileCache.remove(_remoteFileCache.keys.first);
+      }
+    }
+    return result;
+  }
+
+  /// Writes updated UTF-8 text content to a remote file on [nodeId] via
+  /// `node.file.write` (used when saving from the Preview Hub editor).
+  Future<void> writeRemoteFile({
+    required String nodeId,
+    required String path,
+    required String text,
+    String? workspacePath,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.nodeFileWrite,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'path': path,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        'text': text,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 15),
+      timeoutMessage: 'Timed out saving remote file: $path',
+    );
+    _remoteFileCache.remove(_fileCacheKey(nodeId, path, workspacePath));
+  }
+
   /// Sends a cross-device `orchestration.send_to_session` request to [targetNodeId]
   /// and awaits its `orchestration.send_to_session.result`.
   Future<Map<String, Object?>> dispatchToRemoteSession({
@@ -1068,6 +1613,18 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_handleIncomingSessionCreate(env));
       case HubMessageType.sessionConfigSet:
         unawaited(_handleIncomingSessionConfigSet(env));
+      case HubMessageType.sessionShell:
+        unawaited(_handleIncomingSessionShell(env));
+      case HubMessageType.shellHighlight:
+        unawaited(_handleIncomingShellHighlight(env));
+      case HubMessageType.shellComplete:
+        unawaited(_handleIncomingShellComplete(env));
+      case HubMessageType.nodeSkillsList:
+        unawaited(_handleIncomingNodeSkillsList(env));
+      case HubMessageType.nodeFileRead:
+        unawaited(_handleIncomingNodeFileRead(env));
+      case HubMessageType.nodeFileWrite:
+        unawaited(_handleIncomingNodeFileWrite(env));
       case HubMessageType.sessionSubscribe:
         _handleIncomingSessionSubscribe(env);
       case HubMessageType.sessionUnsubscribe:
@@ -1390,6 +1947,422 @@ final class HubRelayService extends ChangeNotifier {
     }
   }
 
+  Future<void> _handleIncomingSessionShell(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final command = (env.payload['command'] as String?)?.trim() ?? '';
+    final sharedWithAgent = env.payload['sharedWithAgent'] is bool
+        ? env.payload['sharedWithAgent']! as bool
+        : true;
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'session_not_found',
+            'message': 'Session not found: $sessionId',
+          },
+        ),
+      );
+      return;
+    }
+
+    try {
+      controller.ensureEntriesLoaded();
+      _attachLocalTracker(controller);
+      final entry = await controller.runLocalShellCommand(
+        command,
+        sharedWithAgent: sharedWithAgent,
+      );
+      final tracker = _localTrackers[sessionId];
+      if (tracker != null) {
+        _diffAndQueueLocalSession(tracker);
+      }
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'detail': 'shell_completed',
+            if (entry?.exitCode != null) 'exitCode': entry!.exitCode,
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'shell_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  String _detectLocalShellName() {
+    if (Platform.isWindows) {
+      final comspec = (Platform.environment['COMSPEC'] ?? 'cmd.exe')
+          .toLowerCase();
+      return comspec.contains('powershell') || comspec.contains('pwsh')
+          ? 'powershell'
+          : 'cmd';
+    }
+    final rawShell = (Platform.environment['SHELL'] ?? '/bin/sh').trim();
+    if (rawShell.endsWith('zsh')) return 'zsh';
+    if (rawShell.endsWith('bash')) return 'bash';
+    if (rawShell.endsWith('fish')) return 'fish';
+    return 'sh';
+  }
+
+  Future<void> _handleIncomingShellHighlight(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final command = (env.payload['command'] as String?) ?? '';
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    try {
+      final spans = shellAssistant != null
+          ? await shellAssistant!.highlight(
+              command,
+              cwd: workspacePath != null && workspacePath.isNotEmpty
+                  ? workspacePath
+                  : workspaceService.activeWorkspacePath,
+            )
+          : const <ShellHighlightSpan>[];
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'platform': _wirePlatform(),
+            'shellName': _detectLocalShellName(),
+            'spans': [for (final s in spans) s.toJson()],
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'shell_highlight_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncomingShellComplete(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final command = (env.payload['command'] as String?) ?? '';
+    final cursorOffset = env.payload['cursorOffset'] is num
+        ? (env.payload['cursorOffset']! as num).toInt()
+        : command.length;
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    try {
+      final result = shellAssistant != null
+          ? await shellAssistant!.complete(
+              command,
+              cursorOffset: cursorOffset.clamp(0, command.length),
+              cwd: workspacePath != null && workspacePath.isNotEmpty
+                  ? workspacePath
+                  : workspaceService.activeWorkspacePath,
+            )
+          : ShellCompletionResult(
+              replaceStart: cursorOffset,
+              replaceEnd: cursorOffset,
+              prefix: '',
+              commonPrefix: '',
+              items: const <ShellCompletionItem>[],
+            );
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            ...result.toJson(),
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'shell_complete_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncomingNodeSkillsList(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    final agentId = (env.payload['agentId'] as String?)?.trim();
+    try {
+      final effectiveWs = workspacePath != null && workspacePath.isNotEmpty
+          ? workspacePath
+          : null;
+      final List<PolyglotSkill> discovered;
+      if (skillsRegistry != null) {
+        discovered = effectiveWs != null
+            ? await skillsRegistry!.scanForWorkspace(effectiveWs)
+            : (skillsRegistry!.skills.isNotEmpty
+                  ? skillsRegistry!.skills
+                  : await skillsRegistry!.scanForWorkspace(null));
+      } else {
+        discovered = const <PolyglotSkill>[];
+      }
+      final targetAgentId = (agentId != null && agentId.isNotEmpty)
+          ? agentId
+          : agentRegistry.defaultAdapter.id;
+      final commands =
+          agentRegistry.capabilitiesFor(targetAgentId)?.commands ??
+          const <AvailableCommand>[];
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'skills': [
+              for (final s in discovered)
+                HubRemoteSkillSummary(
+                  slug: s.slug,
+                  name: s.name,
+                  description: s.description,
+                  sourceId: s.source.id,
+                  argumentHint: s.argumentHint,
+                  requiredMcpHints: s.requiredMcpHints,
+                  tags: s.tags,
+                ).toJson(),
+            ],
+            'commands': [
+              for (final c in commands)
+                HubRemoteCommandSummary(
+                  name: c.name,
+                  description: c.description,
+                  inputHint: c.inputHint,
+                ).toJson(),
+            ],
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'skills_list_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncomingNodeFileRead(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    final maxBytes = env.payload['maxBytes'] is num
+        ? (env.payload['maxBytes']! as num).toInt().clamp(
+            1024,
+            _kHardMaxRemoteFileReadBytes,
+          )
+        : 6 * 1024 * 1024;
+    if (rawPath.isEmpty) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: const <String, Object?>{
+            'code': 'invalid_payload',
+            'message': 'File path is required.',
+          },
+        ),
+      );
+      return;
+    }
+    try {
+      final resolved = DesktopWindow.resolveLocalPath(
+        rawPath,
+        workspacePath: workspacePath != null && workspacePath.isNotEmpty
+            ? workspacePath
+            : null,
+      );
+      final file = File(resolved);
+      if (!await file.exists()) {
+        final desc = FilePreviewDescriptor.fromPath(resolved);
+        conn?.send(
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+            correlationId: corr,
+            payload: <String, Object?>{
+              'ok': true,
+              'file': HubRemoteFileReadResult(
+                path: rawPath,
+                resolvedPath: resolved,
+                exists: false,
+                isBinary: desc.isBinary,
+                mimeType: desc.mimeType,
+                error: 'File not found on remote node: $resolved',
+              ).toJson(),
+            },
+          ),
+        );
+        return;
+      }
+
+      final stat = await file.stat();
+      final payload = await FilePreviewLoader.load(
+        rawPath,
+        workspacePath: workspacePath != null && workspacePath.isNotEmpty
+            ? workspacePath
+            : null,
+      );
+      String? b64;
+      String? error = payload.error;
+      if (payload.descriptor.isBinary ||
+          (payload.descriptor.isImage && !payload.descriptor.isSvg)) {
+        if (stat.size > maxBytes) {
+          error =
+              'Remote file exceeds transfer limit (${(stat.size / (1024 * 1024)).toStringAsFixed(1)} MB).';
+        } else {
+          final bytes = payload.bytes ?? await file.readAsBytes();
+          b64 = base64Encode(bytes);
+        }
+      }
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'file': HubRemoteFileReadResult(
+              path: rawPath,
+              resolvedPath: resolved,
+              exists: !payload.isDeleted,
+              isBinary: payload.descriptor.isBinary,
+              mimeType: payload.descriptor.mimeType,
+              byteSize: payload.descriptor.byteSize ?? stat.size,
+              truncated: payload.truncated,
+              text: payload.text,
+              base64Bytes: b64,
+              diffBaselineText: payload.diffBaselineText,
+              modifiedAtMs:
+                  (payload.modifiedAt ?? stat.modified).millisecondsSinceEpoch,
+              error: error,
+            ).toJson(),
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'file_read_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncomingNodeFileWrite(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final rawPath = (env.payload['path'] as String?)?.trim() ?? '';
+    final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+    final text = env.payload['text'] is String
+        ? env.payload['text']! as String
+        : null;
+    if (rawPath.isEmpty || text == null) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: const <String, Object?>{
+            'code': 'invalid_payload',
+            'message': 'node.file.write requires path and text.',
+          },
+        ),
+      );
+      return;
+    }
+    try {
+      final resolved = DesktopWindow.resolveLocalPath(
+        rawPath,
+        workspacePath: workspacePath != null && workspacePath.isNotEmpty
+            ? workspacePath
+            : null,
+      );
+      final file = File(resolved);
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+      await file.writeAsString(text, flush: true);
+      final stat = await file.stat();
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'detail': 'file_written',
+            'modifiedAtMs': stat.modified.millisecondsSinceEpoch,
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'file_write_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
   void _handleIncomingSessionSubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
@@ -1430,11 +2403,13 @@ final class HubRelayService extends ChangeNotifier {
     if (dispatchMode == 'steer' && controller.state.isBusy) {
       await controller.instantSendPrompt(
         prompt,
+        skillsRegistry: skillsRegistry,
         senderDeviceName: senderDeviceName,
       );
     } else {
       await controller.sendPrompt(
         prompt,
+        skillsRegistry: skillsRegistry,
         senderDeviceName: senderDeviceName,
       );
     }
@@ -1599,7 +2574,10 @@ final class HubRelayService extends ChangeNotifier {
         final prevStreaming = tracker.lastEntryStreaming[entry.id] ?? false;
         final nextStreaming = _entryStreaming(entry);
 
-        if (nextText.length > prevText.length &&
+        final supportsTextAppend =
+            entry is AssistantMessageEntry || entry is ThoughtEntry;
+        if (supportsTextAppend &&
+            nextText.length > prevText.length &&
             nextText.startsWith(prevText)) {
           ops.add(<String, Object?>{
             'op': 'text_append',
@@ -2185,8 +3163,13 @@ final class HubRelayService extends ChangeNotifier {
         'type': 'local_shell',
         'command': entry.command,
         'workingDirectory': entry.workingDirectory,
+        if (entry.stdout.isNotEmpty) 'stdout': entry.stdout,
+        if (entry.stderr.isNotEmpty) 'stderr': entry.stderr,
         if (entry.exitCode != null) 'exitCode': entry.exitCode,
+        'isRunning': entry.isRunning,
         'sharedWithAgent': entry.sharedWithAgent,
+        if (entry.contextDelivered) 'contextDelivered': true,
+        if (entry.durationMs != null) 'durationMs': entry.durationMs,
         if (entry.combinedOutput.isNotEmpty) 'output': entry.combinedOutput,
       },
       ToolCallEntry() => <String, Object?>{
@@ -2200,6 +3183,17 @@ final class HubRelayService extends ChangeNotifier {
         if (entry.commandPreview != null) 'command': entry.commandPreview,
         if (entry.hasDiff)
           'diffFiles': entry.diffs.map((d) => d.path).toList(growable: false),
+        if (entry.hasDiff)
+          'diffs': [
+            for (final d in entry.diffs)
+              if (d.newText.length <= _kMaxRemoteDiffChars &&
+                  (d.oldText?.length ?? 0) <= _kMaxRemoteDiffChars)
+                HubRemoteDiff(
+                  path: d.path,
+                  oldText: d.oldText,
+                  newText: d.newText,
+                ).toJson(),
+          ],
         if (entry.outputText != null && entry.outputText!.isNotEmpty)
           'output': entry.outputText,
       },
@@ -2210,15 +3204,23 @@ final class HubRelayService extends ChangeNotifier {
     UserPromptEntry(:final text) => text,
     AssistantMessageEntry(:final text) => text,
     ThoughtEntry(:final text) => text,
-    ToolCallEntry(:final title, :final outputText) =>
-      outputText == null ? title : '$title\n$outputText',
-    LocalShellEntry(:final command, :final combinedOutput) =>
-      '$command\n$combinedOutput',
+    ToolCallEntry(:final title, :final outputText, :final status, :final diffs) =>
+      '${status.name}|$title|${diffs.length}|${outputText ?? ''}',
+    LocalShellEntry(
+      :final command,
+      :final stdout,
+      :final stderr,
+      :final exitCode,
+      :final isRunning,
+    ) =>
+      '$command|$isRunning|$exitCode|$stdout|$stderr',
     ProviderHandoffEntry(:final summaryNote) => summaryNote ?? '',
   };
 
   static bool _entryStreaming(TranscriptEntry entry) => switch (entry) {
     AssistantMessageEntry(:final isStreaming) => isStreaming,
+    LocalShellEntry(:final isRunning) => isRunning,
+    ToolCallEntry(:final status) => status == ToolCallStatus.inProgress,
     _ => false,
   };
 
@@ -2320,6 +3322,13 @@ final class HubRelayService extends ChangeNotifier {
       c.dispose();
     }
     _mirrorControllers.clear();
+    for (final a in _remoteShellAssistants.values) {
+      a.dispose();
+    }
+    _remoteShellAssistants.clear();
+    _remoteSkillsCache.clear();
+    _remoteSkillsInFlight.clear();
+    _remoteFileCache.clear();
     unawaited(_remoteEventBus.dispose());
     unawaited(_incomingSub?.cancel());
     unawaited(_connection?.close());

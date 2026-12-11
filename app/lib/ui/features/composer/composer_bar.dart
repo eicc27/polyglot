@@ -120,6 +120,7 @@ final class ComposerBar extends StatefulWidget {
     this.attachmentInbox,
     this.onRunShellCommand,
     this.shellAssistant,
+    this.remoteShellTargetLabel,
     this.inputHistory,
     this.remoteNodes = const <HubNodeInfo>[],
     this.selectedRemoteNodeId,
@@ -145,9 +146,14 @@ final class ComposerBar extends StatefulWidget {
   final void Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
 
-  /// Optional shell intelligence service powering real zsh syntax-highlighting
-  /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode.
-  final ShellAssistantService? shellAssistant;
+  /// Optional shell intelligence provider powering real syntax-highlighting
+  /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode
+  /// (local [ShellAssistantService] or remote L2 proxy).
+  final ShellAssistantProvider? shellAssistant;
+
+  /// When non-null, `!` / `!!` shell commands execute on a remote Relay node
+  /// (e.g. `macOS · zsh · MacBook Pro`) rather than on this local machine.
+  final String? remoteShellTargetLabel;
 
   /// Optional shared input history store powering terminal-style `↑` / `↓`
   /// recall across prompts and inline `!` / `!!` shell commands.
@@ -3605,73 +3611,87 @@ final class _ComposerBarState extends State<ComposerBar> {
   Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
     final l10n = context.l10n;
     final isLocalOnly = mode == ComposerShellMode.localOnly;
-    final accent = isLocalOnly ? colors.accentSecondary : colors.accentPrimary;
+    final remoteLabel = widget.remoteShellTargetLabel?.trim();
+    final isRemoteShell = remoteLabel != null && remoteLabel.isNotEmpty;
+    final accent = isRemoteShell
+        ? _deepSpaceAccent(context)
+        : (isLocalOnly ? colors.accentSecondary : colors.accentPrimary);
     final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.12);
     final label = isLocalOnly
         ? l10n.composerLocalShellPill
         : l10n.composerSharedShellPill;
-    final subtitle = isLocalOnly
-        ? l10n.composerLocalShellSubtitle
-        : l10n.composerSharedShellSubtitle;
+    final subtitle = isRemoteShell
+        ? '$remoteLabel · ${isLocalOnly ? l10n.composerLocalShellSubtitle : l10n.composerSharedShellSubtitle}'
+        : (isLocalOnly
+              ? l10n.composerLocalShellSubtitle
+              : l10n.composerSharedShellSubtitle);
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Row(
         children: [
-          Tooltip(
-            message: isLocalOnly
-                ? l10n.composerSwitchToSharedShellTooltip
-                : l10n.composerSwitchToLocalShellTooltip,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                key: const ValueKey<String>('composer-shell-mode-pill'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  setState(() {
-                    _shellMode = isLocalOnly
-                        ? ComposerShellMode.agentAware
-                        : ComposerShellMode.localOnly;
-                  });
-                  widget.focusNode.requestFocus();
-                },
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(
-                      color: accent.withValues(alpha: 0.35),
+          Flexible(
+            child: Tooltip(
+              message: isLocalOnly
+                  ? l10n.composerSwitchToSharedShellTooltip
+                  : l10n.composerSwitchToLocalShellTooltip,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: const ValueKey<String>('composer-shell-mode-pill'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() {
+                      _shellMode = isLocalOnly
+                          ? ComposerShellMode.agentAware
+                          : ComposerShellMode.localOnly;
+                    });
+                    widget.focusNode.requestFocus();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.35),
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        isLocalOnly
-                            ? Icons.visibility_off_outlined
-                            : Icons.terminal_rounded,
-                        size: 13,
-                        color: accent,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        label,
-                        style: PolyglotTypography.mono(
-                          accent,
-                          size: 11,
-                          weight: FontWeight.w600,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isRemoteShell
+                              ? Icons.satellite_alt_rounded
+                              : (isLocalOnly
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.terminal_rounded),
+                          size: 13,
+                          color: accent,
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        subtitle,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textSecondary,
-                          size: 11,
-                          weight: FontWeight.w400,
+                        const SizedBox(width: 5),
+                        Text(
+                          label,
+                          style: PolyglotTypography.mono(
+                            accent,
+                            size: 11,
+                            weight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 11,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

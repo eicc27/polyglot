@@ -9,6 +9,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
+import '../../../infra/hub_protocol.dart';
 import '../../../infra/platform_browser.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/goal_format.dart';
@@ -42,6 +43,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
+    this.remoteFileLoader,
     this.onQuoteSelection,
     this.onSelectionTextChanged,
     this.selectable = true,
@@ -57,6 +59,15 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   /// Invoked when the user clicks an inline image (`path` or `url`).
   final ValueChanged<String>? onOpenImage;
+
+  /// Optional remote file loader (`node.file.read`) used when rendering
+  /// relative/absolute workspace images inside a remote transcript or remote
+  /// Markdown preview.
+  final Future<HubRemoteFileReadResult> Function(
+    String path, {
+    String? workspacePath,
+  })?
+  remoteFileLoader;
 
   /// Optional callback invoked when the user selects text and chooses
   /// `Quote & Comment`, or clicks `Quote` on a fenced code block.
@@ -200,6 +211,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
         workspacePath: workspacePath,
         onOpenFileLink: onOpenFileLink,
         onOpenImage: onOpenImage,
+        remoteFileLoader: remoteFileLoader,
         baseTextStyle: baseTextStyle,
       );
     }
@@ -881,6 +893,15 @@ final class PolyglotMarkdownView extends StatelessWidget {
           errorBuilder: (_, _, _) => _brokenImageTile(colors, trimmed),
         );
       }
+    } else if (remoteFileLoader != null) {
+      imgWidget = _RemoteMarkdownImage(
+        path: trimmed,
+        workspacePath: workspacePath,
+        width: width,
+        height: height,
+        loader: remoteFileLoader!,
+        brokenBuilder: () => _brokenImageTile(colors, trimmed),
+      );
     } else {
       final resolved = DesktopWindow.resolveLocalPath(
         trimmed,
@@ -1189,6 +1210,7 @@ final class _MarkdownDetailsBlock extends StatefulWidget {
     required this.workspacePath,
     required this.onOpenFileLink,
     required this.onOpenImage,
+    this.remoteFileLoader,
     required this.baseTextStyle,
   });
 
@@ -1199,6 +1221,11 @@ final class _MarkdownDetailsBlock extends StatefulWidget {
   final String? workspacePath;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
+  final Future<HubRemoteFileReadResult> Function(
+    String path, {
+    String? workspacePath,
+  })?
+  remoteFileLoader;
   final TextStyle? baseTextStyle;
 
   @override
@@ -1287,6 +1314,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                 workspacePath: widget.workspacePath,
                 onOpenFileLink: widget.onOpenFileLink,
                 onOpenImage: widget.onOpenImage,
+                remoteFileLoader: widget.remoteFileLoader,
                 selectable: false,
                 baseTextStyle: widget.baseTextStyle,
               ),
@@ -1294,6 +1322,132 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Remote inline image widget rendered inside [PolyglotMarkdownView] when
+/// viewing a remote transcript or remote Markdown document. Fetches binary/SVG
+/// bytes on demand via `node.file.read` without requiring the image on local
+/// disk.
+final class _RemoteMarkdownImage extends StatefulWidget {
+  const _RemoteMarkdownImage({
+    required this.path,
+    required this.workspacePath,
+    required this.loader,
+    required this.brokenBuilder,
+    this.width,
+    this.height,
+  });
+
+  final String path;
+  final String? workspacePath;
+  final Future<HubRemoteFileReadResult> Function(
+    String path, {
+    String? workspacePath,
+  })
+  loader;
+  final Widget Function() brokenBuilder;
+  final double? width;
+  final double? height;
+
+  @override
+  State<_RemoteMarkdownImage> createState() => _RemoteMarkdownImageState();
+}
+
+final class _RemoteMarkdownImageState extends State<_RemoteMarkdownImage> {
+  Future<HubRemoteFileReadResult>? _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = widget.loader(widget.path, workspacePath: widget.workspacePath);
+  }
+
+  @override
+  void didUpdateWidget(covariant _RemoteMarkdownImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.path != widget.path ||
+        oldWidget.workspacePath != widget.workspacePath) {
+      _future = widget.loader(widget.path, workspacePath: widget.workspacePath);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return FutureBuilder<HubRemoteFileReadResult>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return Container(
+            width: widget.width ?? 180,
+            height: widget.height ?? 96,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: colors.bgSubtle,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: colors.borderSubtle),
+            ),
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: colors.textMuted,
+              ),
+            ),
+          );
+        }
+        final res = snapshot.data;
+        if (snapshot.hasError || res == null || !res.exists || res.error != null) {
+          return widget.brokenBuilder();
+        }
+        final isSvg =
+            res.mimeType == 'image/svg+xml' ||
+            widget.path.toLowerCase().endsWith('.svg');
+        if (isSvg) {
+          final svgText =
+              res.text ??
+              (res.base64Bytes != null
+                  ? utf8.decode(
+                      base64Decode(res.base64Bytes!),
+                      allowMalformed: true,
+                    )
+                  : null);
+          if (svgText == null || svgText.trim().isEmpty) {
+            return widget.brokenBuilder();
+          }
+          final svgSize = MarkdownPreprocessing.computeInlineSvgSize(
+            svgText,
+            requestedWidth: widget.width,
+            requestedHeight: widget.height,
+          );
+          return SvgPicture.string(
+            svgText,
+            width: svgSize.width,
+            height: svgSize.height,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => widget.brokenBuilder(),
+          );
+        }
+        final b64 = res.base64Bytes;
+        if (b64 == null || b64.isEmpty) {
+          return widget.brokenBuilder();
+        }
+        try {
+          final bytes = base64Decode(b64);
+          return Image.memory(
+            bytes,
+            width: widget.width,
+            height: widget.height,
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => widget.brokenBuilder(),
+          );
+        } catch (_) {
+          return widget.brokenBuilder();
+        }
+      },
     );
   }
 }

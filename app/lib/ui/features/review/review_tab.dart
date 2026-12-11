@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/hub_relay_service.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -36,6 +37,9 @@ final class ReviewTab extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
+    this.hubRelayService,
+    this.remoteNodeId,
+    this.remoteNodeName,
   });
 
   final List<SessionDiffEntry> diffs;
@@ -49,6 +53,9 @@ final class ReviewTab extends StatefulWidget {
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
   final AppSettings? settings;
+  final HubRelayService? hubRelayService;
+  final String? remoteNodeId;
+  final String? remoteNodeName;
 
   @override
   State<ReviewTab> createState() => _ReviewTabState();
@@ -322,6 +329,8 @@ final class _ReviewTabState extends State<ReviewTab> {
         diffOldText: diff.oldText,
         inlineBytes: preview?.inlineBytes,
         mimeType: preview?.mimeType,
+        remoteNodeId: preview?.remoteNodeId ?? widget.remoteNodeId,
+        remoteNodeName: preview?.remoteNodeName ?? widget.remoteNodeName,
         isPendingReview: diff.isPending,
         addedLines: diff.addedLines,
         removedLines: diff.removedLines,
@@ -776,6 +785,7 @@ final class _ReviewTabState extends State<ReviewTab> {
               ? FilePreviewPane(
                   request: activeRequest,
                   settings: widget.settings,
+                  hubRelayService: widget.hubRelayService,
                   externalRefreshToken: widget.externalRefreshToken,
                   onOpenFileLink: (target) {
                     if (widget.onOpenFileLink != null) {
@@ -787,6 +797,11 @@ final class _ReviewTabState extends State<ReviewTab> {
                           workspacePath: widget.workspacePath,
                           startLine: target.startLine,
                           endLine: target.endLine,
+                          remoteNodeId:
+                              activeRequest.remoteNodeId ?? widget.remoteNodeId,
+                          remoteNodeName:
+                              activeRequest.remoteNodeName ??
+                              widget.remoteNodeName,
                         ),
                       );
                     }
