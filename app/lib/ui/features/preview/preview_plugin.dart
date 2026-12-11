@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/file_preview_loader.dart';
-import '../../../infra/hub_protocol.dart';
 
 /// Preferred presentation surface for a preview plugin.
 enum PreviewSurface { sidePane, lightboxModal, both }
@@ -91,11 +90,7 @@ final class PreviewPluginContext {
   final bool externallyDeleted;
   final VoidCallback? onReloadFromDisk;
   final VoidCallback? onKeepLocalEdits;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final Future<void> Function(String text)? onRemoteSave;
 }
 

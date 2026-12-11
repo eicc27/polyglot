@@ -9,7 +9,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
-import '../../../infra/hub_protocol.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../infra/platform_browser.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/goal_format.dart';
@@ -60,14 +60,9 @@ final class PolyglotMarkdownView extends StatelessWidget {
   /// Invoked when the user clicks an inline image (`path` or `url`).
   final ValueChanged<String>? onOpenImage;
 
-  /// Optional remote file loader (`node.file.read`) used when rendering
-  /// relative/absolute workspace images inside a remote transcript or remote
-  /// Markdown preview.
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  /// Optional remote asset loader used when rendering relative/absolute
+  /// workspace images inside a remote transcript or remote Markdown preview.
+  final RemoteAssetPreviewLoader? remoteFileLoader;
 
   /// Optional callback invoked when the user selects text and chooses
   /// `Quote & Comment`, or clicks `Quote` on a fenced code block.
@@ -1221,11 +1216,7 @@ final class _MarkdownDetailsBlock extends StatefulWidget {
   final String? workspacePath;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final TextStyle? baseTextStyle;
 
   @override
@@ -1342,11 +1333,7 @@ final class _RemoteMarkdownImage extends StatefulWidget {
 
   final String path;
   final String? workspacePath;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })
-  loader;
+  final RemoteAssetPreviewLoader loader;
   final Widget Function() brokenBuilder;
   final double? width;
   final double? height;
@@ -1356,7 +1343,7 @@ final class _RemoteMarkdownImage extends StatefulWidget {
 }
 
 final class _RemoteMarkdownImageState extends State<_RemoteMarkdownImage> {
-  Future<HubRemoteFileReadResult>? _future;
+  Future<FilePreviewPayload>? _future;
 
   @override
   void initState() {
@@ -1376,7 +1363,7 @@ final class _RemoteMarkdownImageState extends State<_RemoteMarkdownImage> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return FutureBuilder<HubRemoteFileReadResult>(
+    return FutureBuilder<FilePreviewPayload>(
       future: _future,
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
@@ -1400,20 +1387,19 @@ final class _RemoteMarkdownImageState extends State<_RemoteMarkdownImage> {
           );
         }
         final res = snapshot.data;
-        if (snapshot.hasError || res == null || !res.exists || res.error != null) {
+        if (snapshot.hasError ||
+            res == null ||
+            res.isDeleted ||
+            res.error != null) {
           return widget.brokenBuilder();
         }
         final isSvg =
-            res.mimeType == 'image/svg+xml' ||
-            widget.path.toLowerCase().endsWith('.svg');
+            res.descriptor.isSvg || widget.path.toLowerCase().endsWith('.svg');
         if (isSvg) {
           final svgText =
               res.text ??
-              (res.base64Bytes != null
-                  ? utf8.decode(
-                      base64Decode(res.base64Bytes!),
-                      allowMalformed: true,
-                    )
+              (res.bytes != null
+                  ? utf8.decode(res.bytes!, allowMalformed: true)
                   : null);
           if (svgText == null || svgText.trim().isEmpty) {
             return widget.brokenBuilder();
@@ -1431,22 +1417,17 @@ final class _RemoteMarkdownImageState extends State<_RemoteMarkdownImage> {
             errorBuilder: (_, _, _) => widget.brokenBuilder(),
           );
         }
-        final b64 = res.base64Bytes;
-        if (b64 == null || b64.isEmpty) {
+        final bytes = res.bytes;
+        if (bytes == null || bytes.isEmpty) {
           return widget.brokenBuilder();
         }
-        try {
-          final bytes = base64Decode(b64);
-          return Image.memory(
-            bytes,
-            width: widget.width,
-            height: widget.height,
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) => widget.brokenBuilder(),
-          );
-        } catch (_) {
-          return widget.brokenBuilder();
-        }
+        return Image.memory(
+          bytes,
+          width: widget.width,
+          height: widget.height,
+          fit: BoxFit.contain,
+          errorBuilder: (_, _, _) => widget.brokenBuilder(),
+        );
       },
     );
   }

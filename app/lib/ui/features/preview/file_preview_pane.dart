@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -10,7 +9,6 @@ import 'package:path/path.dart' as p;
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
 import '../../../services/app_settings.dart';
-import '../../../services/hub_relay_service.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -36,7 +34,8 @@ final class FilePreviewPane extends StatefulWidget {
     required this.onOpenImageLightbox,
     this.settings,
     this.registry,
-    this.hubRelayService,
+    this.remoteFileReader,
+    this.remoteFileWriter,
     this.externalRefreshToken = 0,
   });
 
@@ -46,7 +45,8 @@ final class FilePreviewPane extends StatefulWidget {
   onOpenImageLightbox;
   final AppSettings? settings;
   final PreviewPluginRegistry? registry;
-  final HubRelayService? hubRelayService;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
 
   /// Monotonically increasing token bumped by the host whenever an agent edits
   /// or deletes workspace files, prompting an incremental background disk check.
@@ -250,9 +250,9 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     FilePreviewRequest req, {
     bool forceRefresh = false,
   }) async {
-    final relay = widget.hubRelayService;
+    final reader = widget.remoteFileReader;
     final nodeId = req.remoteNodeId!;
-    if (relay == null || !relay.isConnected) {
+    if (reader == null) {
       return FilePreviewPayload(
         descriptor: FilePreviewDescriptor.fromPath(
           req.path,
@@ -261,59 +261,14 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
         error: 'Not connected to Relay Hub to preview remote file.',
       );
     }
-    try {
-      final remote = await relay.readRemoteFile(
-        nodeId: nodeId,
-        path: req.path,
-        workspacePath: req.workspacePath,
-        forceRefresh: forceRefresh,
-      );
-      Uint8List? decodedBytes;
-      if (remote.base64Bytes != null && remote.base64Bytes!.isNotEmpty) {
-        decodedBytes = base64Decode(remote.base64Bytes!);
-      }
-      final baseDesc = FilePreviewDescriptor.fromPath(
-        remote.resolvedPath.isNotEmpty ? remote.resolvedPath : req.path,
-        mimeTypeOverride: req.mimeType ?? remote.mimeType,
-        byteSize: remote.byteSize ?? decodedBytes?.length,
-        headerBytes: decodedBytes,
-      );
-      final desc = FilePreviewDescriptor(
-        path: baseDesc.path,
-        displayName: baseDesc.displayName,
-        extension: baseDesc.extension,
-        mimeType: baseDesc.mimeType,
-        byteSize: remote.byteSize ?? baseDesc.byteSize,
-        isBinary: remote.isBinary,
-      );
-      final text = remote.text;
-      final lineCount = text == null || text.isEmpty
-          ? 0
-          : '\n'.allMatches(text).length + 1;
-      return FilePreviewPayload(
-        descriptor: desc,
-        text: text,
-        bytes: decodedBytes,
-        diffBaselineText: req.diffOldText ?? remote.diffBaselineText,
-        diffBaselineLabel:
-            req.diffOldText != null ? 'Before edit' : 'Remote HEAD',
-        lineCount: lineCount,
-        truncated: remote.truncated,
-        isDeleted: !remote.exists,
-        modifiedAt: remote.modifiedAtMs != null
-            ? DateTime.fromMillisecondsSinceEpoch(remote.modifiedAtMs!)
-            : null,
-        error: remote.error,
-      );
-    } catch (err) {
-      return FilePreviewPayload(
-        descriptor: FilePreviewDescriptor.fromPath(
-          req.path,
-          mimeTypeOverride: req.mimeType,
-        ),
-        error: 'Failed to load remote file: $err',
-      );
-    }
+    return reader(
+      nodeId,
+      req.path,
+      workspacePath: req.workspacePath,
+      mimeTypeOverride: req.mimeType,
+      diffOldTextOverride: req.diffOldText,
+      forceRefresh: forceRefresh,
+    );
   }
 
   Future<void> _loadCurrent({
@@ -1075,24 +1030,25 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                           ),
                           onKeepLocalEdits: () => unawaited(_keepLocalEdits()),
                           remoteFileLoader:
-                              req.isRemoteNode && widget.hubRelayService != null
+                              req.isRemoteNode &&
+                                  widget.remoteFileReader != null
                               ? (path, {workspacePath}) =>
-                                    widget.hubRelayService!.readRemoteFile(
-                                      nodeId: req.remoteNodeId!,
-                                      path: path,
+                                    widget.remoteFileReader!(
+                                      req.remoteNodeId!,
+                                      path,
                                       workspacePath:
                                           workspacePath ?? req.workspacePath,
                                     )
                               : null,
                           onRemoteSave:
-                              req.isRemoteNode && widget.hubRelayService != null
-                              ? (text) =>
-                                    widget.hubRelayService!.writeRemoteFile(
-                                      nodeId: req.remoteNodeId!,
-                                      path: req.path,
-                                      text: text,
-                                      workspacePath: req.workspacePath,
-                                    )
+                              req.isRemoteNode &&
+                                  widget.remoteFileWriter != null
+                              ? (text) => widget.remoteFileWriter!(
+                                  req.remoteNodeId!,
+                                  req.path,
+                                  text,
+                                  workspacePath: req.workspacePath,
+                                )
                               : null,
                           onOpenFileLink: (rawLink) {
                             final parsed = FileLinkTarget.parse(

@@ -6,8 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../services/app_settings.dart';
-import '../../../services/hub_relay_service.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -37,7 +37,8 @@ final class ReviewTab extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
-    this.hubRelayService,
+    this.remoteFileReader,
+    this.remoteFileWriter,
     this.remoteNodeId,
     this.remoteNodeName,
   });
@@ -53,7 +54,8 @@ final class ReviewTab extends StatefulWidget {
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
   final AppSettings? settings;
-  final HubRelayService? hubRelayService;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
   final String? remoteNodeId;
   final String? remoteNodeName;
 
@@ -785,7 +787,8 @@ final class _ReviewTabState extends State<ReviewTab> {
               ? FilePreviewPane(
                   request: activeRequest,
                   settings: widget.settings,
-                  hubRelayService: widget.hubRelayService,
+                  remoteFileReader: widget.remoteFileReader,
+                  remoteFileWriter: widget.remoteFileWriter,
                   externalRefreshToken: widget.externalRefreshToken,
                   onOpenFileLink: (target) {
                     if (widget.onOpenFileLink != null) {

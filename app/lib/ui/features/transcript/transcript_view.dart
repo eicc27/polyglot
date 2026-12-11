@@ -12,7 +12,7 @@ import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
-import '../../../infra/hub_protocol.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
@@ -128,11 +128,7 @@ final class TranscriptView extends StatefulWidget {
   final String? remoteShellTargetLabel;
   final List<PolyglotSkill>? remoteSkills;
   final List<AvailableCommand>? remoteCommands;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
 
@@ -1646,11 +1642,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
   final String workspacePath;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ValueChanged<String>? onQuoteSelection;
   final ValueChanged<String>? onSelectionTextChanged;
 
@@ -2002,11 +1994,7 @@ final class _UserPromptCard extends StatefulWidget {
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
-  final Future<HubRemoteFileReadResult> Function(
-    String path, {
-    String? workspacePath,
-  })?
-  remoteFileLoader;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ValueChanged<String>? onJumpToEntry;
   final ValueChanged<String>? onOpenSession;
   final Set<String>? existingSessionIds;

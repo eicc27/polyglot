@@ -1650,7 +1650,28 @@ void main() {
                   remoteNodeId: nodeA.nodeId,
                   remoteNodeName: nodeA.name,
                 ),
-                hubRelayService: setup.desktopB.relayService,
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
                 onOpenFileLink: (_) {},
                 onOpenImageLightbox: (_, {bytes, displayName}) {},
               ),
@@ -1692,7 +1713,28 @@ void main() {
                   remoteNodeId: nodeA.nodeId,
                   remoteNodeName: nodeA.name,
                 ),
-                hubRelayService: setup.desktopB.relayService,
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
                 onOpenFileLink: (_) {},
                 onOpenImageLightbox: (_, {bytes, displayName}) {},
               ),
@@ -1721,7 +1763,28 @@ void main() {
                   remoteNodeId: nodeA.nodeId,
                   remoteNodeName: nodeA.name,
                 ),
-                hubRelayService: setup.desktopB.relayService,
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
                 onOpenFileLink: (_) {},
                 onOpenImageLightbox: (_, {bytes, displayName}) {},
               ),
@@ -1750,7 +1813,28 @@ void main() {
                   remoteNodeId: nodeA.nodeId,
                   remoteNodeName: nodeA.name,
                 ),
-                hubRelayService: setup.desktopB.relayService,
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
                 onOpenFileLink: (_) {},
                 onOpenImageLightbox: (_, {bytes, displayName}) {},
               ),

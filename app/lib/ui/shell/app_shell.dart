@@ -63,6 +63,7 @@ import '../features/transcript/transcript_view.dart';
 import '../features/transcript/web_chip_interactive_card.dart';
 import 'context_panel.dart';
 import 'project_folder_dialog.dart';
+import 'remote_shell_coordinator.dart';
 import 'sidebar_panel.dart';
 import 'title_bar.dart';
 
@@ -121,9 +122,7 @@ final class _AppShellState extends State<AppShell> {
 
   final TextEditingController _composerController =
       MarkdownTextEditingController();
-  ({String nodeId, String sessionId})? _activeRemoteSession;
-  String? _draftRemoteNodeId;
-  String? _draftRemoteWorkspacePath;
+  late final RemoteShellCoordinator _remoteCoordinator;
   final FocusNode _emptyComposerFocusNode = FocusNode(
     debugLabel: 'composer-empty',
   );
@@ -290,7 +289,7 @@ final class _AppShellState extends State<AppShell> {
       widget.agentRegistry,
       widget.commandRegistry,
       _skillsRegistry,
-      if (widget.hubRelayService != null) widget.hubRelayService!,
+      _remoteCoordinator,
     ]);
   }
 
@@ -308,6 +307,10 @@ final class _AppShellState extends State<AppShell> {
     final s = widget.settingsService.settings;
     _skillsRegistry = widget.skillsRegistry ?? SkillsRegistry();
     _ownsSkillsRegistry = widget.skillsRegistry == null;
+    _remoteCoordinator = RemoteShellCoordinator(
+      relayService: widget.hubRelayService,
+      logBuffer: widget.logBuffer,
+    );
     _rebuildShellListenable();
     _applySettingsToDraft(s);
 
@@ -497,12 +500,14 @@ final class _AppShellState extends State<AppShell> {
       widget.settingsService.addListener(_onSettingsChanged);
       _onSettingsChanged();
     }
+    if (oldWidget.hubRelayService != widget.hubRelayService) {
+      _remoteCoordinator.updateRelayService(widget.hubRelayService);
+    }
     if (oldWidget.sessionManager != widget.sessionManager ||
         oldWidget.workspaceService != widget.workspaceService ||
         oldWidget.settingsService != widget.settingsService ||
         oldWidget.agentRegistry != widget.agentRegistry ||
-        oldWidget.commandRegistry != widget.commandRegistry ||
-        oldWidget.hubRelayService != widget.hubRelayService) {
+        oldWidget.commandRegistry != widget.commandRegistry) {
       _rebuildShellListenable();
     }
   }
@@ -696,6 +701,7 @@ final class _AppShellState extends State<AppShell> {
     if (_ownsSkillsRegistry) {
       _skillsRegistry.dispose();
     }
+    _remoteCoordinator.dispose();
     _composerController.dispose();
     _emptyComposerFocusNode.dispose();
     for (final node in _sessionComposerFocusNodes.values) {
@@ -1673,68 +1679,12 @@ final class _AppShellState extends State<AppShell> {
     });
   }
 
-  ({String? nodeId, String? nodeName, String? workspacePath})
-  _resolvePreviewRemoteContext() {
-    final relay = widget.hubRelayService;
-    final activeRemote = _activeRemoteSession;
-    if (activeRemote != null && relay != null && relay.isConnected) {
-      final mirror = relay.mirrorFor(
-        activeRemote.nodeId,
-        activeRemote.sessionId,
-      );
-      final nodeName =
-          relay.nodeById(activeRemote.nodeId)?.name ?? activeRemote.nodeId;
-      return (
-        nodeId: activeRemote.nodeId,
-        nodeName: nodeName,
-        workspacePath: mirror?.header?.workspacePath,
-      );
-    }
-    final activePreview = _activePreviewRequest;
-    if (activePreview != null && activePreview.isRemoteNode) {
-      return (
-        nodeId: activePreview.remoteNodeId,
-        nodeName:
-            activePreview.remoteNodeName ??
-            relay?.nodeById(activePreview.remoteNodeId!)?.name ??
-            activePreview.remoteNodeId,
-        workspacePath: activePreview.workspacePath,
-      );
-    }
-    return (nodeId: null, nodeName: null, workspacePath: null);
-  }
-
-  void _ensureRemoteSkillsLoaded({
-    required String nodeId,
-    String? workspacePath,
-    String? agentId,
-  }) {
-    final relay = widget.hubRelayService;
-    if (relay == null || !relay.isConnected) return;
-    unawaited(
-      relay
-          .listRemoteSkills(
-            nodeId: nodeId,
-            workspacePath: workspacePath,
-            agentId: agentId,
-          )
-          .catchError((Object _) {
-            return RemoteNodeSkillsSnapshot(
-              nodeId: nodeId,
-              skills: const <PolyglotSkill>[],
-              commands: const <AvailableCommand>[],
-              fetchedAt: DateTime.now(),
-              workspacePath: workspacePath,
-              agentId: agentId,
-            );
-          }),
-    );
-  }
-
   void _openFileLink(FileLinkTarget target) {
     final settings = widget.settingsService.settings;
-    final remoteCtx = _resolvePreviewRemoteContext();
-    final isRemoteTarget = remoteCtx.nodeId != null;
+    final remoteCtx = _remoteCoordinator.resolvePreviewContext(
+      _activePreviewRequest,
+    );
+    final isRemoteTarget = remoteCtx.isRemote;
     final ws = isRemoteTarget
         ? remoteCtx.workspacePath
         : (widget.sessionManager.activeSession?.state.workspacePath ??
@@ -1798,8 +1748,10 @@ final class _AppShellState extends State<AppShell> {
     int initialIndex = 0,
   }) {
     if (items.isEmpty) return;
-    final remoteCtx = _resolvePreviewRemoteContext();
-    final isRemoteTarget = remoteCtx.nodeId != null;
+    final remoteCtx = _remoteCoordinator.resolvePreviewContext(
+      _activePreviewRequest,
+    );
+    final isRemoteTarget = remoteCtx.isRemote;
     final ws = isRemoteTarget
         ? remoteCtx.workspacePath
         : (widget.sessionManager.activeSession?.state.workspacePath ??
@@ -1836,59 +1788,27 @@ final class _AppShellState extends State<AppShell> {
     final isRemoteOrData =
         PolyglotImageCodec.isRemoteUrl(normalized) ||
         PolyglotImageCodec.isDataUri(normalized);
-    final remoteCtx = _resolvePreviewRemoteContext();
-    final relay = widget.hubRelayService;
+    final remoteCtx = _remoteCoordinator.resolvePreviewContext(
+      _activePreviewRequest,
+    );
     if (bytes == null &&
         !isRemoteOrData &&
-        remoteCtx.nodeId != null &&
-        relay != null &&
-        relay.isConnected) {
+        remoteCtx.isRemote &&
+        _remoteCoordinator.isConnected) {
       unawaited(() async {
-        try {
-          final remoteFile = await relay.readRemoteFile(
-            nodeId: remoteCtx.nodeId!,
-            path: normalized,
-            workspacePath: remoteCtx.workspacePath,
-          );
-          if (!mounted || !remoteFile.exists) return;
-          Uint8List? decoded;
-          String? svgDataUri;
-          if (remoteFile.mimeType == 'image/svg+xml' ||
-              normalized.toLowerCase().endsWith('.svg')) {
-            final svgText =
-                remoteFile.text ??
-                (remoteFile.base64Bytes != null
-                    ? utf8.decode(
-                        base64Decode(remoteFile.base64Bytes!),
-                        allowMalformed: true,
-                      )
-                    : null);
-            if (svgText != null && svgText.trim().isNotEmpty) {
-              svgDataUri =
-                  'data:image/svg+xml;base64,${base64Encode(utf8.encode(svgText))}';
-            }
-          } else if (remoteFile.base64Bytes != null &&
-              remoteFile.base64Bytes!.isNotEmpty) {
-            decoded = base64Decode(remoteFile.base64Bytes!);
-          }
-          if (decoded == null && svgDataUri == null) return;
-          await ImageLightboxDialog.show(
-            context,
-            items: [
-              LightboxImageItem(
-                displayName:
-                    displayName ?? normalized.split(RegExp(r'[/\\]')).last,
-                url: svgDataUri,
-                bytes: decoded,
-              ),
-            ],
-            initialIndex: 0,
-            workspacePath: remoteCtx.workspacePath,
-            settings: widget.settingsService.settings,
-          );
-        } catch (_) {
-          // Ignore transient remote lightbox load failures.
-        }
+        final item = await _remoteCoordinator.loadRemoteLightboxItem(
+          normalizedPath: normalized,
+          previewContext: remoteCtx,
+          displayName: displayName,
+        );
+        if (!mounted || item == null) return;
+        await ImageLightboxDialog.show(
+          context,
+          items: [item],
+          initialIndex: 0,
+          workspacePath: remoteCtx.workspacePath,
+          settings: widget.settingsService.settings,
+        );
       }());
       return;
     }
@@ -1905,7 +1825,7 @@ final class _AppShellState extends State<AppShell> {
                 (PolyglotImageCodec.isDataUri(normalized)
                     ? PolyglotImageCodec.displayNameForDataUri(normalized)
                     : normalized.split(RegExp(r'[/\\]')).last),
-            path: (isRemoteOrData || remoteCtx.nodeId != null)
+            path: (isRemoteOrData || remoteCtx.isRemote)
                 ? null
                 : DesktopWindow.resolveLocalPath(
                     normalized,
@@ -2025,14 +1945,7 @@ final class _AppShellState extends State<AppShell> {
         ),
       );
     }
-    final remoteNodeId = _draftRemoteNodeId;
-    if (remoteNodeId != null) {
-      _ensureRemoteSkillsLoaded(
-        nodeId: remoteNodeId,
-        workspacePath: _draftRemoteWorkspacePath,
-        agentId: agentId,
-      );
-    }
+    _remoteCoordinator.onDraftAgentChanged(agentId);
   }
 
   void _selectSessionModel(SessionController session, String modelId) {
@@ -2126,40 +2039,13 @@ final class _AppShellState extends State<AppShell> {
     String sessionId, {
     bool closeFloatingSidebar = false,
   }) {
-    final prev = _activeRemoteSession;
-    if (prev != null &&
-        (prev.nodeId != nodeId || prev.sessionId != sessionId)) {
-      widget.hubRelayService?.unsubscribeRemoteSession(
-        prev.nodeId,
-        prev.sessionId,
-      );
+    _remoteCoordinator.selectSession(nodeId, sessionId);
+    if (closeFloatingSidebar && _sidebarOpen) {
+      setState(() => _sidebarOpen = false);
     }
-    widget.hubRelayService?.subscribeRemoteSession(nodeId, sessionId);
-    final mirrorHeader = widget.hubRelayService
-        ?.mirrorFor(nodeId, sessionId)
-        ?.header;
-    _ensureRemoteSkillsLoaded(
-      nodeId: nodeId,
-      workspacePath: mirrorHeader?.workspacePath,
-      agentId: mirrorHeader?.agentId,
-    );
-    setState(() {
-      _activeRemoteSession = (nodeId: nodeId, sessionId: sessionId);
-      if (closeFloatingSidebar) {
-        _sidebarOpen = false;
-      }
-    });
   }
 
-  void _clearActiveRemoteSession() {
-    final prev = _activeRemoteSession;
-    if (prev == null) return;
-    widget.hubRelayService?.unsubscribeRemoteSession(
-      prev.nodeId,
-      prev.sessionId,
-    );
-    setState(() => _activeRemoteSession = null);
-  }
+  void _clearActiveRemoteSession() => _remoteCoordinator.clearActiveSession();
 
   Future<void> _createAndSelectRemoteSession(
     String nodeId, {
@@ -2167,26 +2053,13 @@ final class _AppShellState extends State<AppShell> {
     String? workspacePath,
     bool closeFloatingSidebar = false,
   }) async {
-    final relay = widget.hubRelayService;
-    if (relay == null || !relay.isConnected) return;
-    try {
-      final created = await relay.createRemoteSession(
-        nodeId: nodeId,
-        projectId: projectId,
-        workspacePath: workspacePath,
-      );
-      if (!mounted) return;
-      _selectRemoteSession(
-        nodeId,
-        created.id,
-        closeFloatingSidebar: closeFloatingSidebar,
-      );
-    } catch (err) {
-      widget.logBuffer.add(
-        LogSource.app,
-        '[RelayHub] Failed to create remote session on $nodeId: $err',
-        tag: 'relay',
-      );
+    final created = await _remoteCoordinator.createAndSelectSession(
+      nodeId,
+      projectId: projectId,
+      workspacePath: workspacePath,
+    );
+    if (created && closeFloatingSidebar && mounted && _sidebarOpen) {
+      setState(() => _sidebarOpen = false);
     }
   }
 
@@ -2443,31 +2316,10 @@ final class _AppShellState extends State<AppShell> {
     String text,
     List<ComposerAttachment> attachments,
   ) async {
-    final targetRemoteNodeId = _draftRemoteNodeId;
-    final relay = widget.hubRelayService;
-    if (targetRemoteNodeId != null && relay != null && relay.isConnected) {
-      final remoteWs = _draftRemoteWorkspacePath;
-      final trimmed = text.trim();
-      final created = await relay.createRemoteSession(
-        nodeId: targetRemoteNodeId,
-        workspacePath: remoteWs != null && remoteWs.isNotEmpty
-            ? remoteWs
-            : null,
-        agentId: _effectiveDraftAgentId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _draftRemoteNodeId = null;
-        _draftRemoteWorkspacePath = null;
-      });
-      _selectRemoteSession(targetRemoteNodeId, created.id);
-      if (trimmed.isNotEmpty) {
-        relay.sendRemotePrompt(
-          nodeId: targetRemoteNodeId,
-          sessionId: created.id,
-          prompt: trimmed,
-        );
-      }
+    if (await _remoteCoordinator.submitFromEmptyState(
+      text: text,
+      agentId: _effectiveDraftAgentId,
+    )) {
       return;
     }
 
@@ -2504,33 +2356,11 @@ final class _AppShellState extends State<AppShell> {
     String command, {
     required bool sharedWithAgent,
   }) async {
-    final targetRemoteNodeId = _draftRemoteNodeId;
-    final relay = widget.hubRelayService;
-    if (targetRemoteNodeId != null) {
-      if (relay == null || !relay.isConnected) return;
-      final remoteWs = _draftRemoteWorkspacePath;
-      final created = await relay.createRemoteSession(
-        nodeId: targetRemoteNodeId,
-        workspacePath: remoteWs != null && remoteWs.isNotEmpty
-            ? remoteWs
-            : null,
-        agentId: _effectiveDraftAgentId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _draftRemoteNodeId = null;
-        _draftRemoteWorkspacePath = null;
-      });
-      _selectRemoteSession(targetRemoteNodeId, created.id);
-      await relay.runRemoteShellCommand(
-        nodeId: targetRemoteNodeId,
-        sessionId: created.id,
-        command: command,
-        sharedWithAgent: sharedWithAgent,
-        workspacePath: remoteWs != null && remoteWs.isNotEmpty
-            ? remoteWs
-            : null,
-      );
+    if (await _remoteCoordinator.runShellFromEmptyState(
+      command: command,
+      sharedWithAgent: sharedWithAgent,
+      agentId: _effectiveDraftAgentId,
+    )) {
       return;
     }
     final ws = widget.workspaceService.activeWorkspacePath ?? '';
@@ -2854,21 +2684,13 @@ final class _AppShellState extends State<AppShell> {
                           contextMax,
                         );
 
-                        final activeRemote = _activeRemoteSession;
                         final remoteController =
-                            activeRemote != null &&
-                                widget.hubRelayService != null &&
-                                widget.hubRelayService!.isConnected
-                            ? widget.hubRelayService!.mirrorControllerFor(
-                                activeRemote.nodeId,
-                                activeRemote.sessionId,
-                              )
-                            : null;
+                            _remoteCoordinator.activeMirrorController;
                         final effectiveSession =
                             remoteController ?? activeSession;
-                        final effectiveKey = remoteController != null
-                            ? 'remote::${activeRemote!.nodeId}::${activeRemote.sessionId}'
-                            : effectiveSession?.state.id;
+                        final effectiveKey =
+                            _remoteCoordinator.activeSessionKey ??
+                            effectiveSession?.state.id;
                         final centerContent = AnimatedSwitcher(
                           duration: PolyglotMotion.normal(context),
                           switchInCurve: PolyglotMotion.easeOut,
@@ -2893,93 +2715,39 @@ final class _AppShellState extends State<AppShell> {
                                       .activeWorkspacePath,
                                   recentWorkspaces: widget.workspaceService
                                       .recentWorkspaces(limit: 20),
-                                  remoteNodes:
-                                      widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!.remoteNodes
-                                      : const [],
-                                  selectedRemoteNodeId: _draftRemoteNodeId,
-                                  remoteWorkspacePath: _draftRemoteWorkspacePath,
+                                  remoteNodes: _remoteCoordinator.remoteNodes,
+                                  selectedRemoteNodeId:
+                                      _remoteCoordinator.draftNodeId,
+                                  remoteWorkspacePath:
+                                      _remoteCoordinator.draftWorkspacePath,
                                   onSelectRemoteTarget: (
                                     nodeId, {
                                     workspacePath,
                                   }) {
-                                    if (nodeId == null) {
-                                      setState(() {
-                                        _draftRemoteNodeId = null;
-                                        _draftRemoteWorkspacePath = null;
-                                      });
-                                      if (workspacePath != null) {
-                                        unawaited(
-                                          _selectWorkspace(workspacePath),
-                                        );
-                                      }
-                                    } else {
-                                      setState(() {
-                                        if (_draftRemoteNodeId != nodeId &&
-                                            workspacePath == null) {
-                                          _draftRemoteWorkspacePath = null;
-                                        }
-                                        _draftRemoteNodeId = nodeId;
-                                        if (workspacePath != null) {
-                                          _draftRemoteWorkspacePath =
-                                              workspacePath.isEmpty
-                                              ? null
-                                              : workspacePath;
-                                        }
-                                      });
-                                      _ensureRemoteSkillsLoaded(
-                                        nodeId: nodeId,
-                                        workspacePath:
-                                            _draftRemoteWorkspacePath,
-                                        agentId: _effectiveDraftAgentId,
+                                    _remoteCoordinator.selectDraftTarget(
+                                      nodeId,
+                                      workspacePath: workspacePath,
+                                      agentId: _effectiveDraftAgentId,
+                                    );
+                                    if (nodeId == null &&
+                                        workspacePath != null) {
+                                      unawaited(
+                                        _selectWorkspace(workspacePath),
                                       );
                                     }
                                   },
                                   remoteShellAssistant:
-                                      _draftRemoteNodeId != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .remoteShellAssistantFor(
-                                              _draftRemoteNodeId!,
-                                            )
-                                      : null,
+                                      _remoteCoordinator.draftShellAssistant,
                                   remoteShellTargetLabel:
-                                      _draftRemoteNodeId != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .remoteShellTargetLabel(
-                                              _draftRemoteNodeId!,
-                                            )
-                                      : null,
-                                  remoteSkills:
-                                      _draftRemoteNodeId != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .cachedRemoteSkills(
-                                              nodeId: _draftRemoteNodeId!,
-                                              workspacePath:
-                                                  _draftRemoteWorkspacePath,
-                                              agentId: _effectiveDraftAgentId,
-                                            )
-                                            ?.skills
-                                      : null,
-                                  remoteCommands:
-                                      _draftRemoteNodeId != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .cachedRemoteSkills(
-                                              nodeId: _draftRemoteNodeId!,
-                                              workspacePath:
-                                                  _draftRemoteWorkspacePath,
-                                              agentId: _effectiveDraftAgentId,
-                                            )
-                                            ?.commands
-                                      : null,
+                                      _remoteCoordinator.draftShellTargetLabel,
+                                  remoteSkills: _remoteCoordinator
+                                      .cachedSkillsForDraft(
+                                        agentId: _effectiveDraftAgentId,
+                                      ),
+                                  remoteCommands: _remoteCoordinator
+                                      .cachedCommandsForDraft(
+                                        agentId: _effectiveDraftAgentId,
+                                      ),
                                   onSelectWorkspace: (path) =>
                                       unawaited(_selectWorkspace(path)),
                                   onSelectModel: (id) =>
@@ -3142,75 +2910,23 @@ final class _AppShellState extends State<AppShell> {
                                   busySubmitBehavior:
                                       settings.busySubmitBehavior,
                                   skillsRegistry: _skillsRegistry,
-                                  shellAssistant:
-                                      effectiveSession.isRemoteMirror &&
-                                          activeRemote != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .remoteShellAssistantFor(
-                                              activeRemote.nodeId,
-                                            )
-                                      : widget.shellAssistant,
-                                  remoteShellTargetLabel:
-                                      effectiveSession.isRemoteMirror &&
-                                          activeRemote != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .remoteShellTargetLabel(
-                                              activeRemote.nodeId,
-                                            )
-                                      : null,
-                                  remoteSkills:
-                                      effectiveSession.isRemoteMirror &&
-                                          activeRemote != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .cachedRemoteSkills(
-                                              nodeId: activeRemote.nodeId,
-                                              workspacePath: effectiveSession
-                                                  .state
-                                                  .workspacePath,
-                                              agentId:
-                                                  effectiveSession.profile.id,
-                                            )
-                                            ?.skills
-                                      : null,
-                                  remoteCommands:
-                                      effectiveSession.isRemoteMirror &&
-                                          activeRemote != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? widget.hubRelayService!
-                                            .cachedRemoteSkills(
-                                              nodeId: activeRemote.nodeId,
-                                              workspacePath: effectiveSession
-                                                  .state
-                                                  .workspacePath,
-                                              agentId:
-                                                  effectiveSession.profile.id,
-                                            )
-                                            ?.commands
-                                      : null,
-                                  remoteFileLoader:
-                                      effectiveSession.isRemoteMirror &&
-                                          activeRemote != null &&
-                                          widget.hubRelayService != null &&
-                                          widget.hubRelayService!.isConnected
-                                      ? (path, {workspacePath}) =>
-                                            widget.hubRelayService!
-                                                .readRemoteFile(
-                                                  nodeId: activeRemote.nodeId,
-                                                  path: path,
-                                                  workspacePath:
-                                                      workspacePath ??
-                                                      effectiveSession
-                                                          .state
-                                                          .workspacePath,
-                                                )
-                                      : null,
+                                  shellAssistant: _remoteCoordinator
+                                      .shellAssistantForSession(
+                                        effectiveSession,
+                                        localFallback: widget.shellAssistant,
+                                      ),
+                                  remoteShellTargetLabel: _remoteCoordinator
+                                      .shellTargetLabelForSession(
+                                        effectiveSession,
+                                      ),
+                                  remoteSkills: _remoteCoordinator
+                                      .cachedSkillsForSession(effectiveSession),
+                                  remoteCommands: _remoteCoordinator
+                                      .cachedCommandsForSession(
+                                        effectiveSession,
+                                      ),
+                                  remoteFileLoader: _remoteCoordinator
+                                      .assetLoaderForSession(effectiveSession),
                                   inputHistory: widget.inputHistory,
                                   availableSessions:
                                       _buildAvailableSessionReferences(
@@ -3227,12 +2943,8 @@ final class _AppShellState extends State<AppShell> {
                                     _clearActiveRemoteSession();
                                     widget.sessionManager.selectSession(id);
                                   },
-                                  hostDeviceName: remoteController != null
-                                      ? (widget.hubRelayService
-                                                ?.nodeById(activeRemote!.nodeId)
-                                                ?.name ??
-                                            activeRemote!.nodeId)
-                                      : widget.hubRelayService?.localDeviceName,
+                                  hostDeviceName: _remoteCoordinator
+                                      .hostDeviceNameFor(effectiveSession),
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand:
                                       effectiveSession.isRemoteMirror
@@ -3251,7 +2963,8 @@ final class _AppShellState extends State<AppShell> {
                           sessionManager: widget.sessionManager,
                           workspaceService: widget.workspaceService,
                           hubRelayService: widget.hubRelayService,
-                          selectedRemoteSession: _activeRemoteSession,
+                          selectedRemoteSession:
+                              _remoteCoordinator.activeSession,
                           onSelectRemoteSession: (nodeId, sessionId) =>
                               _selectRemoteSession(
                                 nodeId,
@@ -3359,14 +3072,10 @@ final class _AppShellState extends State<AppShell> {
                           settings: settings,
                           settingsService: widget.settingsService,
                           browserService: widget.browserService,
-                          hubRelayService: widget.hubRelayService,
-                          remoteNodeId: activeRemote?.nodeId,
-                          remoteNodeName: activeRemote != null
-                              ? (widget.hubRelayService
-                                        ?.nodeById(activeRemote.nodeId)
-                                        ?.name ??
-                                    activeRemote.nodeId)
-                              : null,
+                          remoteFileReader: _remoteCoordinator.fileReader,
+                          remoteFileWriter: _remoteCoordinator.fileWriter,
+                          remoteNodeId: _remoteCoordinator.activeNodeId,
+                          remoteNodeName: _remoteCoordinator.activeNodeName,
                           commandRegistry: widget.commandRegistry,
                           onOpenAllUsage: () =>
                               _openSettings(initialTab: SettingsTab.usage),
@@ -3651,56 +3360,45 @@ final class _AppShellState extends State<AppShell> {
     final showQuickPromptButton =
         widget.settingsService.settings.quickPromptEnabled;
 
-    final activeRemote = _activeRemoteSession;
-    if (activeRemote != null &&
-        widget.hubRelayService != null &&
-        widget.hubRelayService!.isConnected) {
-      final relay = widget.hubRelayService!;
-      return ListenableBuilder(
-        listenable: relay,
-        builder: (context, _) {
-          final node = relay.nodeById(activeRemote.nodeId);
-          final mirror = relay.mirrorFor(
-            activeRemote.nodeId,
-            activeRemote.sessionId,
-          );
-          final header = mirror?.header;
-          final wsPath = header?.workspacePath ?? '';
-          final wsLabel = wsPath.isNotEmpty
-              ? (p.basename(p.normalize(wsPath)).isNotEmpty
-                    ? p.basename(p.normalize(wsPath))
-                    : wsPath)
-              : null;
-          final isBusy =
-              mirror?.status == 'running' || mirror?.status == 'connecting';
-          final statusColor = switch (mirror?.status) {
-            'running' || 'connecting' => colors.accentPrimary,
-            'needsPermission' || 'needs_permission' => colors.accentSecondary,
-            'error' => colors.statusDanger,
-            _ => colors.statusOk,
-          };
-          return PolyglotTitleBar(
-            isSidebarOpen: isSidebarOpen,
-            isContextPanelOpen: isContextPanelOpen,
-            isPaletteOpen: _paletteOpen,
-            isMaximized: _isMaximized,
-            onToggleSidebar: _toggleSidebar,
-            onToggleContextPanel: _toggleContextPanel,
-            onOpenPalette: _togglePalette,
-            onOpenQuickPrompt: showQuickPromptButton
-                ? _toggleQuickPromptMode
-                : null,
-            quickPromptShortcutLabel: quickPromptShortcut,
-            sidebarShortcutLabel: sidebarShortcut,
-            contextPanelShortcutLabel: contextShortcut,
-            paletteShortcutLabel: paletteShortcut,
-            remoteNodeLabel: node?.name ?? activeRemote.nodeId,
-            workspaceLabel: wsLabel,
-            sessionTitle: header?.title ?? activeRemote.sessionId,
-            statusColor: statusColor,
-            isBusy: isBusy,
-          );
-        },
+    final activeRemote = _remoteCoordinator.activeSession;
+    if (activeRemote != null && _remoteCoordinator.isConnected) {
+      final node = _remoteCoordinator.activeNode;
+      final mirror = _remoteCoordinator.activeMirror;
+      final header = mirror?.header;
+      final wsPath = header?.workspacePath ?? '';
+      final wsLabel = wsPath.isNotEmpty
+          ? (p.basename(p.normalize(wsPath)).isNotEmpty
+                ? p.basename(p.normalize(wsPath))
+                : wsPath)
+          : null;
+      final isBusy =
+          mirror?.status == 'running' || mirror?.status == 'connecting';
+      final statusColor = switch (mirror?.status) {
+        'running' || 'connecting' => colors.accentPrimary,
+        'needsPermission' || 'needs_permission' => colors.accentSecondary,
+        'error' => colors.statusDanger,
+        _ => colors.statusOk,
+      };
+      return PolyglotTitleBar(
+        isSidebarOpen: isSidebarOpen,
+        isContextPanelOpen: isContextPanelOpen,
+        isPaletteOpen: _paletteOpen,
+        isMaximized: _isMaximized,
+        onToggleSidebar: _toggleSidebar,
+        onToggleContextPanel: _toggleContextPanel,
+        onOpenPalette: _togglePalette,
+        onOpenQuickPrompt: showQuickPromptButton
+            ? _toggleQuickPromptMode
+            : null,
+        quickPromptShortcutLabel: quickPromptShortcut,
+        sidebarShortcutLabel: sidebarShortcut,
+        contextPanelShortcutLabel: contextShortcut,
+        paletteShortcutLabel: paletteShortcut,
+        remoteNodeLabel: node?.name ?? activeRemote.nodeId,
+        workspaceLabel: wsLabel,
+        sessionTitle: header?.title ?? activeRemote.sessionId,
+        statusColor: statusColor,
+        isBusy: isBusy,
       );
     }
 

@@ -6,6 +6,34 @@ import 'package:path/path.dart' as p;
 
 import 'desktop_window.dart';
 
+/// Reads a remote file into a decoded [FilePreviewPayload].
+typedef RemoteFilePreviewReader =
+    Future<FilePreviewPayload> Function(
+      String nodeId,
+      String path, {
+      String? workspacePath,
+      String? mimeTypeOverride,
+      String? diffOldTextOverride,
+      bool forceRefresh,
+    });
+
+/// Saves updated UTF-8 text back to a remote file.
+typedef RemoteFilePreviewWriter =
+    Future<void> Function(
+      String nodeId,
+      String path,
+      String text, {
+      String? workspacePath,
+    });
+
+/// Loads a secondary remote asset (such as an embedded Markdown image) from
+/// the already-bound remote host into a decoded [FilePreviewPayload].
+typedef RemoteAssetPreviewLoader =
+    Future<FilePreviewPayload> Function(
+      String path, {
+      String? workspacePath,
+    });
+
 /// Lightweight descriptor describing a previewable file, attachment, or buffer
 /// used by [PreviewPluginRegistry] to select matching preview plugins.
 @immutable

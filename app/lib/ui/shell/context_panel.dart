@@ -6,12 +6,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
+import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
-import '../../services/hub_relay_service.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
 import '../design/aerospace_icons.dart';
@@ -53,7 +53,8 @@ final class ContextPanel extends StatefulWidget {
     this.settings,
     this.settingsService,
     this.browserService,
-    this.hubRelayService,
+    this.remoteFileReader,
+    this.remoteFileWriter,
     this.remoteNodeId,
     this.remoteNodeName,
     this.commandRegistry,
@@ -87,7 +88,8 @@ final class ContextPanel extends StatefulWidget {
   final AppSettings? settings;
   final SettingsService? settingsService;
   final BuiltInBrowserService? browserService;
-  final HubRelayService? hubRelayService;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
   final String? remoteNodeId;
   final String? remoteNodeName;
   final CommandRegistry? commandRegistry;
@@ -856,7 +858,8 @@ final class _ContextPanelState extends State<ContextPanel> {
                     onOpenFileLink: widget.onOpenFileLink,
                     onOpenImageLightbox: widget.onOpenImageLightbox,
                     settings: widget.settings,
-                    hubRelayService: widget.hubRelayService,
+                    remoteFileReader: widget.remoteFileReader,
+                    remoteFileWriter: widget.remoteFileWriter,
                     remoteNodeId: widget.remoteNodeId,
                     remoteNodeName: widget.remoteNodeName,
                   ),
