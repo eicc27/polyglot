@@ -33,6 +33,7 @@ import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
+import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
@@ -215,6 +216,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
       _entryKeys.clear();
+      _selectedTextByEntryId.clear();
       _knownUpToIndex = entries.length;
       _revealedDynamicIds.clear();
       _resetAnchorFor(entries.length);
@@ -257,6 +259,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
   @override
   void dispose() {
     _quoteHighlightTimer?.cancel();
+    _entryKeys.clear();
+    _selectedTextByEntryId.clear();
+    _revealedDynamicIds.clear();
     _localAttachmentInbox.dispose();
     widget.controller.removeListener(_onSessionChanged);
     _searchController.dispose();
@@ -1651,6 +1656,8 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
 }
 
 final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
+  static const int _backgroundPrewarmThresholdChars = 4096;
+
   Widget? _cachedChild;
   String? _cachedData;
   String? _cachedWorkspacePath;
@@ -1662,10 +1669,56 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
   bool? _cachedGlowEnabled;
   String? _cachedFileIconThemeId;
   int? _cachedWebChipRevision;
+  bool _awaitingBackgroundAstPrewarm = false;
+  String? _prewarmingData;
+
+  @override
+  void didUpdateWidget(covariant _MemoizedMarkdownBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isStreaming) {
+      _awaitingBackgroundAstPrewarm = false;
+      _prewarmingData = null;
+      return;
+    }
+    // When a large streaming message finishes, parse its finalized Markdown AST
+    // in a background isolate before swapping GptMarkdown -> _CachedAstMarkdownView
+    // so the turn-complete frame avoids a 13–60 ms synchronous UI thread stall.
+    if (oldWidget.isStreaming &&
+        !widget.isStreaming &&
+        widget.data.length >= _backgroundPrewarmThresholdChars &&
+        MarkdownDocumentCache.shared.peek(widget.data) == null) {
+      final targetData = widget.data;
+      _awaitingBackgroundAstPrewarm = true;
+      _prewarmingData = targetData;
+      unawaited(
+        MarkdownDocumentCache.shared.prewarmAsync(targetData).then(
+          (_) {
+            if (!mounted || _prewarmingData != targetData) return;
+            setState(() {
+              _awaitingBackgroundAstPrewarm = false;
+              _prewarmingData = null;
+              _cachedChild = null;
+            });
+          },
+          onError: (_, _) {
+            if (!mounted || _prewarmingData != targetData) return;
+            setState(() {
+              _awaitingBackgroundAstPrewarm = false;
+              _prewarmingData = null;
+            });
+          },
+        ),
+      );
+    } else if (_awaitingBackgroundAstPrewarm &&
+        widget.data != _prewarmingData) {
+      _awaitingBackgroundAstPrewarm = false;
+      _prewarmingData = null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.isStreaming) {
+    if (widget.isStreaming || _awaitingBackgroundAstPrewarm) {
       _cachedChild = null;
       return PolyglotMarkdownView(
         data: widget.data,

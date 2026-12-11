@@ -456,9 +456,10 @@ final class AcpdEngineBridge {
     'fromSeq': ?fromSeq,
   });
 
-  void disconnectSession(String sessionId) {
+  void disconnectSession(String sessionId, {bool evict = false}) {
     sendFireAndForget('session.disconnect', <String, Object?>{
       'sessionId': sessionId,
+      if (evict) 'evict': true,
     });
   }
 
@@ -507,6 +508,17 @@ final class AcpdEngineBridge {
           waiter.complete(payload);
         }
       }
+    }
+
+    // Broadcast FFI lagged notifications so every live session triggers a
+    // contiguous `fromSeq` catch-up or authoritative snapshot resync.
+    if (type == 'engine.lagged') {
+      for (final listener in List<void Function(Map<String, Object?>)>.of(
+        _sessionListeners.values,
+      )) {
+        listener(env);
+      }
+      return;
     }
 
     // Route session-scoped events to registered local SessionControllers.

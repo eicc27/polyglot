@@ -12,6 +12,7 @@ import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/app_paths.dart';
+import '../infra/hub_sync.dart';
 import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
@@ -127,6 +128,7 @@ final class SessionController extends ChangeNotifier {
        _preferredModeId = preferredModeId,
        _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
+       _lastActivityAt = (clock ?? DateTime.now)(),
        _state = SessionSnapshot(
          id: id,
          agentProfileId: profile.id,
@@ -178,6 +180,8 @@ final class SessionController extends ChangeNotifier {
        _preferredModeId = snapshot.currentModeId,
        _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
+       _lastActivityAt =
+           snapshot.updatedAt ?? snapshot.createdAt ?? (clock ?? DateTime.now)(),
        _state = snapshot.copyWith(
          isColdRestored: true,
          configOptions: AgentAdapterFactory.forProfile(
@@ -227,6 +231,7 @@ final class SessionController extends ChangeNotifier {
        _connectAgent = _unsupportedRemoteConnect,
        _processRunner = IoProcessRunner(),
        _clock = clock ?? DateTime.now,
+       _lastActivityAt = (clock ?? DateTime.now)(),
        _state = snapshot;
 
   static Future<AgentConnection> _unsupportedRemoteConnect({
@@ -248,7 +253,61 @@ final class SessionController extends ChangeNotifier {
       _acpdEngine != null && _acpdEngine.isAvailable && _remoteDelegate == null;
 
   /// Latest Hub Protocol v1 sequence number observed from Rust `AcpdEngine`.
-  int get lastRustSeq => _lastRustSeq;
+  int get lastRustSeq => _rustSyncTracker.lastSeq;
+
+  /// Timestamp of the most recent state change or user interaction on this session.
+  DateTime get lastActivityAt => _lastActivityAt;
+
+  /// Whether this session currently holds an active local ACP child connection
+  /// (either in Rust `acpd-core` or Pure Dart).
+  bool get isConnectedLocally =>
+      _remoteDelegate == null && (_connection != null || _rustSessionRegistered);
+
+  /// Whether this session is safe to disconnect during background idle memory
+  /// reaping without interrupting an active turn, approval, goal, or shell run.
+  bool get isEligibleForIdleReap =>
+      !_disposed &&
+      isConnectedLocally &&
+      _state.status == SessionStatus.idle &&
+      !_promptRpcInFlight &&
+      _state.pendingPermission == null &&
+      _state.pendingQuestion == null &&
+      _state.queuedPrompts.isEmpty &&
+      _runningShellProcesses.isEmpty &&
+      _state.activeGoal?.status != GoalStatus.active;
+
+  /// Updates the activity timestamp (e.g., when the user switches to this tab).
+  void touchActivity() {
+    _lastActivityAt = _clock();
+  }
+
+  /// Tears down the live child ACP process and evicts cold Rust in-memory
+  /// transcript state while preserving Flutter [state], SQLite history, and
+  /// `providerSessions` for transparent Tier-1 `session/resume` on the next prompt.
+  Future<bool> disconnectIdleForMemory() async {
+    if (!isEligibleForIdleReap) return false;
+    if (_acpdEngine != null && _rustSessionRegistered) {
+      _rustSessionRegistered = false;
+      _rustSyncTracker.applySnapshot(0);
+      _acpdEngine.disconnectSession(_state.id, evict: true);
+    }
+    await _updateSub?.cancel();
+    _updateSub = null;
+    await _elicitationCompleteSub?.cancel();
+    _elicitationCompleteSub = null;
+    await _unexpectedExitSub?.cancel();
+    _unexpectedExitSub = null;
+    final conn = _connection;
+    _connection = null;
+    if (conn != null) {
+      await conn.disconnect();
+    }
+    _updateState(
+      _state.copyWith(isColdRestored: true),
+      persist: false,
+    );
+    return true;
+  }
 
   /// Updates the mirrored remote snapshot in place (never writes local SQLite).
   void applyRemoteState(SessionSnapshot snapshot, {AgentProfile? profile}) {
@@ -265,7 +324,8 @@ final class SessionController extends ChangeNotifier {
   final AcpdEngineBridge? _acpdEngine;
   bool _rustSessionRegistered = false;
   Future<void>? _rustSessionInitFuture;
-  int _lastRustSeq = 0;
+  final SessionSyncTracker _rustSyncTracker = SessionSyncTracker();
+  DateTime _lastActivityAt;
   String? _executableOverride;
   String? _preferredModelId;
   String? _preferredThoughtLevel;
@@ -637,7 +697,7 @@ final class SessionController extends ChangeNotifier {
         _pendingHandoffContext = null;
         await _acpdEngine.hydrateSession(
           _state,
-          initialSeq: _lastRustSeq,
+          initialSeq: _rustSyncTracker.lastSeq,
           handoffSummary: handoff,
           mcpServers: runtime.mcpServers,
           systemPrompt: runtime.systemPrompt,
@@ -712,12 +772,17 @@ final class SessionController extends ChangeNotifier {
         : const <String, Object?>{};
 
     final seqRaw = payload['seq'];
-    if (seqRaw is num && seqRaw.toInt() > _lastRustSeq) {
-      _lastRustSeq = seqRaw.toInt();
-    }
 
     switch (type) {
+      case 'engine.lagged':
+        if (_rustSessionRegistered && _acpdEngine != null) {
+          final fromSeq = _rustSyncTracker.beginReconnectResync();
+          unawaited(_resyncRustSession(fromSeq: fromSeq));
+        }
       case 'session.snapshot':
+        if (seqRaw is num) {
+          _rustSyncTracker.applySnapshot(seqRaw.toInt());
+        }
         final res = HubSessionMapper.applySnapshot(
           _state,
           payload,
@@ -725,6 +790,23 @@ final class SessionController extends ChangeNotifier {
         );
         _applyRustApplyResult(res);
       case 'session.delta':
+        if (seqRaw is num) {
+          final ingest = _rustSyncTracker.ingestDelta(seqRaw.toInt());
+          switch (ingest.kind) {
+            case DeltaIngestKind.ignoreDuplicate:
+            case DeltaIngestKind.awaitingResync:
+              return;
+            case DeltaIngestKind.requestResync:
+              unawaited(
+                _resyncRustSession(
+                  fromSeq: ingest.fromSeq ?? _rustSyncTracker.lastSeq,
+                ),
+              );
+              return;
+            case DeltaIngestKind.apply:
+              break;
+          }
+        }
         final rawOps = payload['ops'];
         if (rawOps is! List) return;
         final res = HubSessionMapper.applyDeltaOps(
@@ -799,6 +881,21 @@ final class SessionController extends ChangeNotifier {
       case 'approval.resolved':
         final res = HubSessionMapper.applyApprovalResolved(_state);
         _applyRustApplyResult(res);
+    }
+  }
+
+  Future<void> _resyncRustSession({required int fromSeq}) async {
+    final engine = _acpdEngine;
+    if (_disposed || engine == null || !_rustSessionRegistered) return;
+    try {
+      final reply = await engine.subscribeSession(_state.id, fromSeq: fromSeq);
+      if (!_disposed && reply['detail'] == 'up_to_date') {
+        _rustSyncTracker.markUpToDate();
+      }
+    } catch (_) {
+      if (!_disposed) {
+        _rustSyncTracker.markUpToDate();
+      }
     }
   }
 
@@ -4447,6 +4544,7 @@ final class SessionController extends ChangeNotifier {
 
   void _updateState(SessionSnapshot next, {bool persist = true}) {
     _state = next;
+    _lastActivityAt = _clock();
     if (persist) _persistNow();
     if (!_disposed) {
       notifyListeners();
@@ -4491,7 +4589,7 @@ final class SessionController extends ChangeNotifier {
       _acpdEngine.unregisterSessionListener(_state.id);
       if (_rustSessionRegistered) {
         _rustSessionRegistered = false;
-        _acpdEngine.disconnectSession(_state.id);
+        _acpdEngine.disconnectSession(_state.id, evict: true);
       }
     }
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
@@ -4543,6 +4641,8 @@ final class SessionManager extends ChangeNotifier {
     this.defaultSkillsRegistry,
     this.shellAssistant,
     this.acpdEngineBridge,
+    this.idleDisconnectTimeout = const Duration(minutes: 15),
+    this.idleReapCheckInterval = const Duration(minutes: 1),
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -4579,9 +4679,17 @@ final class SessionManager extends ChangeNotifier {
   final SkillsRegistry? defaultSkillsRegistry;
   final ShellAssistantService? shellAssistant;
   final AcpdEngineBridge? acpdEngineBridge;
+
+  /// Background non-active sessions idle longer than this duration have their
+  /// child ACP process disconnected (and Rust RAM evicted) to reclaim 150–400 MB
+  /// per idle background session while preserving instant Tier-1 resume.
+  /// Set to [Duration.zero] to disable automatic idle reaping.
+  final Duration idleDisconnectTimeout;
+  final Duration idleReapCheckInterval;
   final bool _hasCustomConnectionFactory;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
+  Timer? _idleReapTimer;
 
   bool get _useRustEngine =>
       !_hasCustomConnectionFactory &&
@@ -4660,6 +4768,7 @@ final class SessionManager extends ChangeNotifier {
         processRunner: processRunner,
         clock: _clock,
       );
+      controller.addListener(_ensureIdleReapTimer);
       _sessions.add(controller);
     }
     _sortSessions();
@@ -4715,12 +4824,14 @@ final class SessionManager extends ChangeNotifier {
       processRunner: processRunner,
       clock: _clock,
     );
+    controller.addListener(_ensureIdleReapTimer);
     _sessions.insert(0, controller);
     _sortSessions();
     if (select) {
       _activeSessionId = id;
     }
     database?.saveSession(controller.state);
+    _ensureIdleReapTimer();
     notifyListeners();
     return controller;
   }
@@ -4930,14 +5041,62 @@ final class SessionManager extends ChangeNotifier {
     _activeSessionId = sessionId;
     final selected = activeSession;
     if (selected != null) {
+      selected.touchActivity();
       selected.ensureEntriesLoaded();
       if (selected.state.touchedFiles.isNotEmpty ||
           selected.state.allDiffs.isNotEmpty) {
         unawaited(selected.refreshTouchedFileStatuses());
       }
     }
+    _ensureIdleReapTimer();
     notifyListeners();
     return true;
+  }
+
+  /// Disconnects non-active background sessions that have remained idle longer
+  /// than [idleDisconnectTimeout], reclaiming child ACP process RAM while
+  /// keeping transcript history and provider affinities intact for Tier-1 resume.
+  Future<int> reapIdleBackgroundSessions() async {
+    if (idleDisconnectTimeout <= Duration.zero) return 0;
+    final now = _clock();
+    var reaped = 0;
+    for (final session in List<SessionController>.of(_sessions)) {
+      if (session.state.id == _activeSessionId) continue;
+      if (!session.isEligibleForIdleReap) continue;
+      if (now.difference(session.lastActivityAt) < idleDisconnectTimeout) {
+        continue;
+      }
+      if (await session.disconnectIdleForMemory()) {
+        reaped += 1;
+      }
+    }
+    _ensureIdleReapTimer();
+    return reaped;
+  }
+
+  void _ensureIdleReapTimer() {
+    if (idleDisconnectTimeout <= Duration.zero ||
+        idleReapCheckInterval <= Duration.zero) {
+      _idleReapTimer?.cancel();
+      _idleReapTimer = null;
+      return;
+    }
+    var connectedCount = 0;
+    for (final session in _sessions) {
+      if (session.isConnectedLocally) {
+        connectedCount += 1;
+        if (connectedCount >= 2) break;
+      }
+    }
+    if (connectedCount >= 2) {
+      _idleReapTimer ??= Timer.periodic(
+        idleReapCheckInterval,
+        (_) => unawaited(reapIdleBackgroundSessions()),
+      );
+    } else if (_idleReapTimer != null) {
+      _idleReapTimer!.cancel();
+      _idleReapTimer = null;
+    }
   }
 
   /// Closes and removes a session by [sessionId] (optionally deleting from SQLite).
@@ -4945,6 +5104,7 @@ final class SessionManager extends ChangeNotifier {
     final index = _sessions.indexWhere((s) => s.state.id == sessionId);
     if (index < 0) return;
     final removed = _sessions.removeAt(index);
+    removed.removeListener(_ensureIdleReapTimer);
     if (_activeSessionId == sessionId) {
       _activeSessionId = _sessions.isNotEmpty ? _sessions.first.state.id : null;
     }
@@ -4954,17 +5114,21 @@ final class SessionManager extends ChangeNotifier {
         acpdEngineBridge?.deleteSession(sessionId);
       }
     }
+    _ensureIdleReapTimer();
     notifyListeners();
     await removed.close();
   }
 
   /// Closes all open child agent processes cleanly on shutdown (preserving SQLite history).
   Future<void> closeAll() async {
+    _idleReapTimer?.cancel();
+    _idleReapTimer = null;
     final toClose = List<SessionController>.of(_sessions);
     _sessions.clear();
     _activeSessionId = null;
     notifyListeners();
     for (final session in toClose) {
+      session.removeListener(_ensureIdleReapTimer);
       await session.close();
     }
   }

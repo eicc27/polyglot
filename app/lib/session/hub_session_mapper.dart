@@ -259,12 +259,43 @@ abstract final class HubSessionMapper {
     final agentId = (header['agentId'] as String?) ?? current.agentProfileId;
 
     final rawEntries = payload['entries'];
-    final entries = rawEntries is List
-        ? rawEntries
-              .whereType<Map<Object?, Object?>>()
-              .map((m) => entryFromJson(_toStringMap(m), fallbackAgentId: agentId))
-              .toList(growable: false)
-        : current.entries;
+    List<TranscriptEntry> entries = current.entries;
+    var entriesChanged = false;
+    if (rawEntries is List) {
+      final prevById = current.entries.isNotEmpty
+          ? <String, TranscriptEntry>{
+              for (final e in current.entries) e.id: e,
+            }
+          : const <String, TranscriptEntry>{};
+      final decoded = <TranscriptEntry>[];
+      var allReusedInOrder = true;
+      var index = 0;
+      for (final rawItem in rawEntries) {
+        if (rawItem is! Map<Object?, Object?>) continue;
+        final parsed = entryFromJson(
+          _toStringMap(rawItem),
+          fallbackAgentId: agentId,
+        );
+        final prev = prevById[parsed.id];
+        final chosen =
+            (prev != null && _entryStructurallyEqual(prev, parsed))
+                ? prev
+                : parsed;
+        if (!identical(chosen, prev) ||
+            index >= current.entries.length ||
+            !identical(current.entries[index], chosen)) {
+          allReusedInOrder = false;
+        }
+        decoded.add(chosen);
+        index += 1;
+      }
+      if (allReusedInOrder && decoded.length == current.entries.length) {
+        entries = current.entries;
+      } else {
+        entries = List<TranscriptEntry>.unmodifiable(decoded);
+        entriesChanged = true;
+      }
+    }
 
     final rawPlan = payload['plan'];
     final plan = rawPlan is List
@@ -346,15 +377,36 @@ abstract final class HubSessionMapper {
               .toList(growable: false)
         : current.participatingAgentIds;
 
+    final nextTitle =
+        rawTitle != null && rawTitle.trim().isNotEmpty ? rawTitle : current.title;
+    final nextWorkspacePath =
+        (header['workspacePath'] as String?) ?? current.workspacePath;
+    final nextPinned =
+        header['pinned'] is bool ? header['pinned']! as bool : current.pinned;
+    final nextBypass = payload['bypassPermissions'] is bool
+        ? payload['bypassPermissions']! as bool
+        : current.bypassPermissions;
+    final nextIsColdRestored = header['isColdRestored'] is bool
+        ? header['isColdRestored']! as bool
+        : false;
+    final nextTierLabel =
+        (header['activeTierLabel'] as String?) ?? current.activeTierLabel;
+    final nextIsQueuePaused = payload['isQueuePaused'] is bool
+        ? payload['isQueuePaused']! as bool
+        : current.isQueuePaused;
+    final nextQueuePauseReason = payload['queuePauseReason'] is String
+        ? _parseQueuePauseReason(payload['queuePauseReason']! as String)
+        : current.queuePauseReason;
+
     final next = current.copyWith(
       agentProfileId: agentId,
-      workspacePath: (header['workspacePath'] as String?) ?? current.workspacePath,
+      workspacePath: nextWorkspacePath,
       acpSessionId: acpSessionId,
       providerSessions: affinities,
-      title: rawTitle != null && rawTitle.trim().isNotEmpty ? rawTitle : current.title,
+      title: nextTitle,
       status: status,
       activityState: activity,
-      entries: List<TranscriptEntry>.unmodifiable(entries),
+      entries: entries,
       entriesLoaded: true,
       configOptions: List<ConfigOption>.unmodifiable(configOptions),
       availableCommands: List<AvailableCommand>.unmodifiable(commands),
@@ -366,37 +418,206 @@ abstract final class HubSessionMapper {
       clearPendingPermission: rawApprovals is List && pendingPermission == null,
       pendingQuestion: pendingQuestion,
       clearPendingQuestion: rawApprovals is List && pendingQuestion == null,
-      bypassPermissions: payload['bypassPermissions'] is bool
-          ? payload['bypassPermissions']! as bool
-          : current.bypassPermissions,
-      isColdRestored: header['isColdRestored'] is bool
-          ? header['isColdRestored']! as bool
-          : false,
-      pinned: header['pinned'] is bool ? header['pinned']! as bool : current.pinned,
-      activeTierLabel:
-          (header['activeTierLabel'] as String?) ?? current.activeTierLabel,
+      bypassPermissions: nextBypass,
+      isColdRestored: nextIsColdRestored,
+      pinned: nextPinned,
+      activeTierLabel: nextTierLabel,
       participatingAgentIds: participating.isNotEmpty
           ? List<String>.unmodifiable(participating)
           : current.participatingAgentIds,
       queuedPrompts: List<QueuedPromptItem>.unmodifiable(queuedPrompts),
-      isQueuePaused: payload['isQueuePaused'] is bool
-          ? payload['isQueuePaused']! as bool
-          : current.isQueuePaused,
-      queuePauseReason: payload['queuePauseReason'] is String
-          ? _parseQueuePauseReason(payload['queuePauseReason']! as String)
-          : current.queuePauseReason,
+      isQueuePaused: nextIsQueuePaused,
+      queuePauseReason: nextQueuePauseReason,
       updatedAt: _parseDateTime(header['updatedAt']) ?? current.updatedAt,
     );
+
+    final metadataChanged =
+        !current.entriesLoaded ||
+        agentId != current.agentProfileId ||
+        nextWorkspacePath != current.workspacePath ||
+        acpSessionId != current.acpSessionId ||
+        nextTitle != current.title ||
+        nextPinned != current.pinned ||
+        nextBypass != current.bypassPermissions ||
+        nextTierLabel != current.activeTierLabel ||
+        nextIsQueuePaused != current.isQueuePaused ||
+        nextQueuePauseReason != current.queuePauseReason ||
+        plan.length != current.plan.length ||
+        queuedPrompts.length != current.queuedPrompts.length ||
+        affinities.length != current.providerSessions.length ||
+        (goal?.objective != current.activeGoal?.objective) ||
+        (goal?.status != current.activeGoal?.status);
 
     return HubSessionApplyResult(
       next,
       activityTransition: next.activityState != current.activityState
           ? next.activityState
           : null,
-      shouldPersistNow: true,
+      shouldPersistNow: entriesChanged || metadataChanged,
       configOptionsUpdated: rawConfig is List && configOptions.isNotEmpty,
       commandsUpdated: rawCommands is List && commands.isNotEmpty,
     );
+  }
+
+  /// Structural equality check allowing [applySnapshot] to reuse existing
+  /// [TranscriptEntry] object references so `PolyglotDatabase.saveSession`'s
+  /// `identical(entry, lastEntry)` fast path skips rewriting unchanged SQLite
+  /// and FTS5 rows.
+  static bool _entryStructurallyEqual(TranscriptEntry a, TranscriptEntry b) {
+    if (identical(a, b)) return true;
+    if (a.runtimeType != b.runtimeType || a.id != b.id) return false;
+    return switch ((a, b)) {
+      (final UserPromptEntry x, final UserPromptEntry y) =>
+        x.text == y.text &&
+            x.isSteered == y.isSteered &&
+            x.invokedSkillLabel == y.invokedSkillLabel &&
+            x.compatNotice == y.compatNotice &&
+            x.sourceSessionId == y.sourceSessionId &&
+            x.sourceSessionTitle == y.sourceSessionTitle &&
+            x.delegationDepth == y.delegationDepth &&
+            x.senderDeviceName == y.senderDeviceName &&
+            _attachmentsEqual(x.attachments, y.attachments),
+      (final AssistantMessageEntry x, final AssistantMessageEntry y) =>
+        x.text == y.text &&
+            x.isStreaming == y.isStreaming &&
+            x.messageId == y.messageId &&
+            x.agentId == y.agentId &&
+            x.modelId == y.modelId &&
+            x.modelLabel == y.modelLabel &&
+            x.turnDurationMs == y.turnDurationMs &&
+            _tokenUsageEqual(x.turnUsage, y.turnUsage),
+      (final ThoughtEntry x, final ThoughtEntry y) =>
+        x.text == y.text &&
+            x.completedAt?.millisecondsSinceEpoch ==
+                y.completedAt?.millisecondsSinceEpoch &&
+            x.agentId == y.agentId &&
+            x.modelId == y.modelId &&
+            x.modelLabel == y.modelLabel,
+      (final LocalShellEntry x, final LocalShellEntry y) =>
+        x.command == y.command &&
+            x.workingDirectory == y.workingDirectory &&
+            x.stdout == y.stdout &&
+            x.stderr == y.stderr &&
+            x.exitCode == y.exitCode &&
+            x.isRunning == y.isRunning &&
+            x.sharedWithAgent == y.sharedWithAgent &&
+            x.contextDelivered == y.contextDelivered &&
+            x.durationMs == y.durationMs,
+      (final ProviderHandoffEntry x, final ProviderHandoffEntry y) =>
+        x.fromAgentId == y.fromAgentId &&
+            x.toAgentId == y.toAgentId &&
+            x.toAgentName == y.toAgentName &&
+            x.toModelLabel == y.toModelLabel &&
+            x.summaryNote == y.summaryNote,
+      (final ToolCallEntry x, final ToolCallEntry y) =>
+        x.toolCallId == y.toolCallId &&
+            x.title == y.title &&
+            x.kind == y.kind &&
+            x.status == y.status &&
+            x.agentId == y.agentId &&
+            _locationsEqual(x.locations, y.locations) &&
+            _toolContentsEqual(x.content, y.content) &&
+            _jsonDeepEqual(x.rawInput, y.rawInput) &&
+            _jsonDeepEqual(x.rawOutput, y.rawOutput),
+      _ => false,
+    };
+  }
+
+  static bool _attachmentsEqual(
+    List<PromptAttachmentSummary> a,
+    List<PromptAttachmentSummary> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.kind != y.kind ||
+          x.displayName != y.displayName ||
+          x.path != y.path ||
+          x.sizeLabel != y.sizeLabel ||
+          x.sourceSessionId != y.sourceSessionId ||
+          x.sourceEntryId != y.sourceEntryId ||
+          x.sourceNodeId != y.sourceNodeId ||
+          x.turnIndex != y.turnIndex ||
+          x.quotedText != y.quotedText) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _tokenUsageEqual(TokenUsage? a, TokenUsage? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.inputTokens == b.inputTokens &&
+        a.outputTokens == b.outputTokens &&
+        a.cachedReadTokens == b.cachedReadTokens &&
+        a.cachedWriteTokens == b.cachedWriteTokens &&
+        a.thoughtTokens == b.thoughtTokens &&
+        a.totalTokens == b.totalTokens;
+  }
+
+  static bool _locationsEqual(
+    List<ToolCallLocation> a,
+    List<ToolCallLocation> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].path != b[i].path || a[i].line != b[i].line) return false;
+    }
+    return true;
+  }
+
+  static bool _toolContentsEqual(
+    List<ToolCallContent> a,
+    List<ToolCallContent> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (identical(x, y)) continue;
+      if (x.runtimeType != y.runtimeType) return false;
+      final equal = switch ((x, y)) {
+        (final ToolCallDiffContent dx, final ToolCallDiffContent dy) =>
+          dx.path == dy.path &&
+              dx.oldText == dy.oldText &&
+              dx.newText == dy.newText,
+        (final ToolCallTerminalContent tx, final ToolCallTerminalContent ty) =>
+          tx.terminalId == ty.terminalId &&
+              tx.command == ty.command &&
+              tx.output == ty.output &&
+              tx.exitCode == ty.exitCode,
+        (final ToolCallBlockContent bx, final ToolCallBlockContent by) =>
+          _jsonDeepEqual(bx.block.toJson(), by.block.toJson()),
+        (final ToolCallUnknownContent ux, final ToolCallUnknownContent uy) =>
+          ux.type == uy.type && _jsonDeepEqual(ux.raw, uy.raw),
+        _ => false,
+      };
+      if (!equal) return false;
+    }
+    return true;
+  }
+
+  static bool _jsonDeepEqual(Object? a, Object? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final entry in a.entries) {
+        if (!b.containsKey(entry.key)) return false;
+        if (!_jsonDeepEqual(entry.value, b[entry.key])) return false;
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_jsonDeepEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
   }
 
   /// Applies a batch of Hub Protocol v1 `session.delta` ops onto [current].

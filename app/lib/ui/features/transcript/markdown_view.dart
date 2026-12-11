@@ -341,6 +341,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return MarkdownCodeCard(
       language: name.trim(),
       code: code,
+      isStreaming: segmentIsStreaming && !closed,
       onQuote: onQuoteSelection != null
           ? () {
               final fenceLang = name.trim();
