@@ -21,9 +21,10 @@ import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/empty/empty_state_view.dart';
 import 'package:polyglot/ui/features/settings/relay_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
-import 'package:polyglot/ui/features/transcript/remote_session_view.dart';
+import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 /// Restores real `dart:io` loopback sockets when `testWidgets` is present in
@@ -979,7 +980,7 @@ void main() {
     });
 
     testWidgets(
-      'SidebarPanel and RemoteSessionView render remote projects & sessions as first-class items',
+      'SidebarPanel and native TranscriptView render remote projects & sessions as first-class items',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 960);
         tester.view.devicePixelRatio = 1.0;
@@ -1044,6 +1045,16 @@ void main() {
 
         final nodeA = desktopB.relayService.remoteNodes.first;
         final remoteSess = nodeA.sessions.first;
+        final remoteController = desktopB.relayService.mirrorControllerFor(
+          nodeA.nodeId,
+          remoteSess.id,
+        );
+        final composerController = TextEditingController();
+        final composerFocusNode = FocusNode();
+        addTearDown(() {
+          composerController.dispose();
+          composerFocusNode.dispose();
+        });
         String? clickedSessionId;
 
         await tester.pumpWidget(
@@ -1074,10 +1085,14 @@ void main() {
                     onOpenSettings: () {},
                   ),
                   Expanded(
-                    child: RemoteSessionView(
-                      hubRelayService: desktopB.relayService,
-                      nodeId: nodeA.nodeId,
-                      sessionId: remoteSess.id,
+                    child: TranscriptView(
+                      controller: remoteController,
+                      composerController: composerController,
+                      composerFocusNode: composerFocusNode,
+                      recentWorkspaces: const [],
+                      onOpenLog: () {},
+                      onOpenDiffInReview: (_) {},
+                      onRetryConnect: () {},
                     ),
                   ),
                 ],
@@ -1095,6 +1110,176 @@ void main() {
         await tester.tap(find.text('Remote Feature Work'));
         await tester.pump();
         expect(clickedSessionId, remoteSess.id);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'EmptyStateView Deep Space uplink mode & mixed-device prompt attribution',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final setup = await tester.runAsync(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopA = await _DesktopHarness.create(label: 'ux_a_');
+          final desktopB = await _DesktopHarness.create(label: 'ux_b_');
+          await HttpOverrides.runWithHttpOverrides(() async {
+            final projDir = Directory(
+              p.join(desktopA.tmpDir.path, 'patrol-bot'),
+            )..createSync(recursive: true);
+            await desktopA.workspaceService.addProjectFolder(projDir.path);
+            final sessA = desktopA.sessionManager.createSession(
+              profile: AgentPresets.agy(),
+              workspacePath: projDir.path,
+              initialTitle: 'Patrol Check',
+            );
+            await desktopA.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Mac mini',
+            );
+            await desktopB.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'MacBook Pro',
+            );
+            await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+            final nodeA = desktopB.relayService.remoteNodes.first;
+            desktopB.relayService.subscribeRemoteSession(
+              nodeA.nodeId,
+              sessA.state.id,
+            );
+            await sessA.sendPrompt('local check from mini');
+            desktopB.relayService.sendRemotePrompt(
+              nodeId: nodeA.nodeId,
+              sessionId: sessA.state.id,
+              prompt: 'remote check from macbook',
+            );
+            await _waitUntil(() {
+              final m = desktopB.relayService.mirrorFor(
+                nodeA.nodeId,
+                sessA.state.id,
+              );
+              return m != null &&
+                  m.entries
+                          .where((e) => e.type == 'user_prompt')
+                          .length >=
+                      2;
+            });
+          }, _RealHttpOverrides());
+          return (hub: hub, desktopA: desktopA, desktopB: desktopB);
+        });
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            await setup!.desktopB.dispose();
+            await setup.desktopA.dispose();
+            await setup.hub.close();
+          });
+        });
+
+        final nodeA = setup!.desktopB.relayService.remoteNodes.first;
+        final remoteSess = nodeA.sessions.first;
+        final remoteController = setup.desktopB.relayService
+            .mirrorControllerFor(nodeA.nodeId, remoteSess.id);
+        final composerController = TextEditingController();
+        final composerFocusNode = FocusNode();
+        addTearDown(() {
+          composerController.dispose();
+          composerFocusNode.dispose();
+        });
+
+        // 1. Mixed-device prompts show both sender device names in TranscriptView.
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: TranscriptView(
+                controller: remoteController,
+                composerController: composerController,
+                composerFocusNode: composerFocusNode,
+                recentWorkspaces: const [],
+                hostDeviceName: nodeA.name,
+                onOpenLog: () {},
+                onOpenDiffInReview: (_) {},
+                onRetryConnect: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Mac mini'), findsAtLeastNWidgets(1));
+        expect(find.text('MacBook Pro'), findsAtLeastNWidgets(1));
+
+        // 2. EmptyStateView switches into Deep Space Telemetry uplink mode.
+        String? selectedNode = nodeA.nodeId;
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: StatefulBuilder(
+              builder: (context, setLocalState) => Scaffold(
+                body: EmptyStateView(
+                  composerController: composerController,
+                  composerFocusNode: composerFocusNode,
+                  agentRegistry: setup.desktopB.agentRegistry,
+                  selectedAgentId: 'agy',
+                  selectedModelId: null,
+                  selectedThoughtLevel: null,
+                  selectedModeId: null,
+                  workspacePath: '',
+                  recentWorkspaces: const [],
+                  remoteNodes: [nodeA],
+                  selectedRemoteNodeId: selectedNode,
+                  remoteWorkspacePath: nodeA.projects.first.rootPath,
+                  onSelectRemoteTarget: (id, {workspacePath}) =>
+                      setLocalState(() => selectedNode = id),
+                  onSelectWorkspace: (_) {},
+                  onSelectModel: (_) {},
+                  onSwitchProviderModel: (_, _) {},
+                  onSelectThoughtLevel: (_) {},
+                  onSelectMode: (_) {},
+                  onSubmitPrompt: (_, _) {},
+                  onOpenSettings: () {},
+                  onOpenAgentsSettings: () {},
+                  onAddCustomAgent: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('composer-remote-uplink-pill')),
+          findsOneWidget,
+        );
+        expect(find.text('patrol-bot'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('composer-remote-uplink-exit')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('composer-remote-uplink-pill')),
+          findsNothing,
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

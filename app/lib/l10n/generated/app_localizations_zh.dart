@@ -4044,10 +4044,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get relayNodesEyebrow => '在线节点';
 
   @override
-  String get relayNodesTitle => '对端设备与远程会话';
+  String get relayNodesTitle => '在线对端设备';
 
   @override
-  String get relayNodesDesc => '订阅任意远端会话即可实时接收增量流、发送提示词或处理审批请求。';
+  String get relayNodesDesc => '当前已连入中继的在线设备。请在主工作区或新建对话中直接发起并操控远端会话。';
 
   @override
   String get relayRefreshNodesButton => '刷新';
@@ -4111,4 +4111,40 @@ class AppLocalizationsZh extends AppLocalizations {
   String relayRemoteOriginTooltip(String nodeName) {
     return '来自远端节点：$nodeName';
   }
+
+  @override
+  String get composerLocalDevice => '本机';
+
+  @override
+  String get composerTargetDeviceTooltip => '选择对话运行的设备（本机或远端节点）';
+
+  @override
+  String composerRemoteUplinkPill(String nodeName) {
+    return '深空链路 · $nodeName';
+  }
+
+  @override
+  String composerRemoteUplinkSubtitle(String nodeName) {
+    return '正在向 $nodeName 发起远控对话';
+  }
+
+  @override
+  String get composerExitRemoteTooltip => '切回本机创建对话';
+
+  @override
+  String composerHintRemoteHero(String nodeName) {
+    return '向 $nodeName 发送远控指令，直接创建远程会话…';
+  }
+
+  @override
+  String get composerSearchWorkspaceHint => '搜索项目、文件夹或路径…';
+
+  @override
+  String get composerRemoteProjectsHeading => '远端项目';
+
+  @override
+  String get composerNoMatchingWorkspaces => '没有匹配的项目或文件夹';
+
+  @override
+  String get composerRemoteNoProjects => '该设备暂未添加项目文件夹';
 }

@@ -1179,8 +1179,8 @@
   "relayPairedAs": "已配对：{deviceName}（{deviceId}）",
   "relayHealthOk": "Hub 可达（{version}，协议 v{protocolVersion}，{onlineNodes} 个在线节点）",
   "relayNodesEyebrow": "在线节点",
-  "relayNodesTitle": "对端设备与远程会话",
-  "relayNodesDesc": "订阅任意远端会话即可实时接收增量流、发送提示词或处理审批请求。",
+  "relayNodesTitle": "在线对端设备",
+  "relayNodesDesc": "当前已连入中继的在线设备。请在主工作区或新建对话中直接发起并操控远端会话。",
   "relayRefreshNodesButton": "刷新",
   "relayNoRemoteNodes": "当前 Hub 上暂无其他在线节点。",
   "relayNodeSessionsCount": "{count} 个会话",
@@ -1199,5 +1199,15 @@
   "relayOpenInWorkspaceButton": "打开",
   "relayNewRemoteSessionButton": "新建会话",
   "relayNewRemoteSessionTooltip": "在「{nodeName}」上新建会话",
-  "relayRemoteOriginTooltip": "来自远端节点：{nodeName}"
+  "relayRemoteOriginTooltip": "来自远端节点：{nodeName}",
+  "composerLocalDevice": "本机",
+  "composerTargetDeviceTooltip": "选择对话运行的设备（本机或远端节点）",
+  "composerRemoteUplinkPill": "深空链路 · {nodeName}",
+  "composerRemoteUplinkSubtitle": "正在向 {nodeName} 发起远控对话",
+  "composerExitRemoteTooltip": "切回本机创建对话",
+  "composerHintRemoteHero": "向 {nodeName} 发送远控指令，直接创建远程会话…",
+  "composerSearchWorkspaceHint": "搜索项目、文件夹或路径…",
+  "composerRemoteProjectsHeading": "远端项目",
+  "composerNoMatchingWorkspaces": "没有匹配的项目或文件夹",
+  "composerRemoteNoProjects": "该设备暂未添加项目文件夹"
 }

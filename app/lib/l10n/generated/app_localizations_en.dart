@@ -4213,11 +4213,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get relayNodesEyebrow => 'PEER DEVICES';
 
   @override
-  String get relayNodesTitle => 'Online Nodes & Remote Sessions';
+  String get relayNodesTitle => 'Connected Peer Devices';
 
   @override
   String get relayNodesDesc =>
-      'Subscribe to a remote session to stream live deltas, send prompts, or resolve approvals.';
+      'Online devices connected to your Relay Hub. Create and manage remote sessions directly in the main workspace.';
 
   @override
   String get relayRefreshNodesButton => 'Refresh';
@@ -4283,4 +4283,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String relayRemoteOriginTooltip(String nodeName) {
     return 'Remote node: $nodeName';
   }
+
+  @override
+  String get composerLocalDevice => 'This device';
+
+  @override
+  String get composerTargetDeviceTooltip =>
+      'Choose target device (this device or a remote node)';
+
+  @override
+  String composerRemoteUplinkPill(String nodeName) {
+    return 'DEEP SPACE · $nodeName';
+  }
+
+  @override
+  String composerRemoteUplinkSubtitle(String nodeName) {
+    return 'Remote uplink — creating session on $nodeName';
+  }
+
+  @override
+  String get composerExitRemoteTooltip => 'Return to this device';
+
+  @override
+  String composerHintRemoteHero(String nodeName) {
+    return 'Transmit a prompt to $nodeName to start a remote session…';
+  }
+
+  @override
+  String get composerSearchWorkspaceHint => 'Search projects or folders…';
+
+  @override
+  String get composerRemoteProjectsHeading => 'REMOTE PROJECTS';
+
+  @override
+  String get composerNoMatchingWorkspaces => 'No matching projects or folders';
+
+  @override
+  String get composerRemoteNoProjects =>
+      'No shared projects on this device yet';
 }
