@@ -319,11 +319,16 @@ final class AcpdFfiBindings {
       }
     } catch (_) {}
 
-    // 2. Walk up from current directory looking for bundled windows/acpd or sibling polyglot-acpd builds.
+    // 2. Walk up from current directory looking for staged platform acpd/ or sibling polyglot-acpd builds.
+    final platformDir = Platform.isWindows
+        ? 'windows'
+        : Platform.isMacOS
+        ? 'macos'
+        : 'linux';
     var dir = Directory.current.absolute;
     for (var depth = 0; depth < 6; depth++) {
-      addPath('${dir.path}${sep}windows${sep}acpd$sep$fileName');
-      addPath('${dir.path}${sep}app${sep}windows${sep}acpd$sep$fileName');
+      addPath('${dir.path}$sep$platformDir${sep}acpd$sep$fileName');
+      addPath('${dir.path}${sep}app$sep$platformDir${sep}acpd$sep$fileName');
       for (final repo in const ['polyglot-acpd-impl', 'polyglot-acpd']) {
         addPath('${dir.path}$sep$repo${sep}target${sep}release$sep$fileName');
         addPath('${dir.path}$sep$repo${sep}target${sep}debug$sep$fileName');

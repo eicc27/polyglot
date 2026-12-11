@@ -128,11 +128,16 @@ final class AgentConnection extends ChangeNotifier {
             : null);
 
     if (effectiveFfiRuntime != null && !effectiveFfiRuntime.isDisposed) {
-      return _connectViaRustFfi(
+      final transport = _openRustFfiTransport(
         runtime: effectiveFfiRuntime,
         profile: profile,
         command: command,
         workingDirectory: workingDirectory,
+        logBuffer: logBuffer,
+      );
+      return _initializeAndWrap(
+        transport: transport,
+        profile: profile,
         logBuffer: logBuffer,
         onPermissionRequest: onPermissionRequest,
         onElicitationRequest: onElicitationRequest,
@@ -142,125 +147,23 @@ final class AgentConnection extends ChangeNotifier {
       );
     }
 
-    final resolved = await processRunner.findExecutable(
-      command,
-      extraSearchPaths: profile.fallbackSearchPaths,
+    final transport = await _openFallbackProcessTransport(
+      processRunner: processRunner,
+      profile: profile,
+      command: command,
+      workingDirectory: workingDirectory,
+      logBuffer: logBuffer,
     );
-    if (resolved == null) {
-      throw AgentConnectionException(
-        AgentError(
-          message: '${profile.name} executable "$command" was not found.',
-          fixHint:
-              'Install ${profile.name} or configure the agent executable path in Settings.',
-        ),
-      );
-    }
-
-    logBuffer?.add(
-      LogSource.app,
-      'Starting ${profile.name}: $resolved ${profile.args.join(' ')}',
-      tag: profile.id,
-    );
-
-    final ManagedProcess process;
-    try {
-      process = await processRunner.start(
-        resolved,
-        profile.args,
-        workingDirectory: workingDirectory,
-        environment: profile.env.isEmpty ? null : profile.env,
-      );
-    } catch (error) {
-      throw AgentConnectionException(classifyError(error, profile));
-    }
-
-    final client = AcpClient.fromByteStreams(
-      incomingBytes: process.stdout,
-      outgoingSink: process.stdin,
+    return _initializeAndWrap(
+      transport: transport,
+      profile: profile,
+      logBuffer: logBuffer,
       onPermissionRequest: onPermissionRequest,
       onElicitationRequest: onElicitationRequest,
+      onStderrLine: onStderrLine,
+      clientInfo: clientInfo,
+      initializeTimeout: initializeTimeout,
     );
-
-    // Subscribe once before initialize so startup errors and wire frames are logged.
-    final startupStderr = <String>[];
-    var initializing = true;
-    final stderrSub = process.stderr
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen((line) {
-          if (initializing && startupStderr.length < 10) {
-            startupStderr.add(line);
-          }
-          logBuffer?.add(LogSource.stderr, line, tag: profile.id);
-          onStderrLine?.call(line);
-        });
-    final wireSub = client.wireLogs.listen((entry) {
-      logBuffer?.add(
-        entry.direction == AcpWireDirection.incoming
-            ? LogSource.acpIn
-            : LogSource.acpOut,
-        entry.rawLine,
-        tag: profile.id,
-        timestamp: entry.timestamp,
-      );
-    });
-    final protoErrSub = client.protocolErrors.listen((err) {
-      logBuffer?.add(LogSource.app, err.message, tag: profile.id);
-    });
-
-    try {
-      final clientMeta = _buildClientInitMeta(profile);
-      final initResult = await client
-          .initialize(
-            clientInfo: clientInfo,
-            clientCapabilities: ClientCapabilities(
-              elicitation: const ElicitationCapabilities(form: true, url: true),
-              meta: clientMeta,
-            ),
-          )
-          .timeout(initializeTimeout);
-
-      initializing = false;
-      logBuffer?.add(
-        LogSource.app,
-        'Connected to ${initResult.agentInfo?.name ?? profile.name} '
-                '${initResult.agentInfo?.version ?? ''} '
-                '(ACP v${initResult.protocolVersion}).'
-            .trim(),
-        tag: profile.id,
-      );
-
-      return AgentConnection._(
-        profile: profile,
-        resolvedExecutable: resolved,
-        process: process,
-        ffiConnection: null,
-        client: client,
-        initializeResult: initResult,
-        logBuffer: logBuffer,
-        stderrSub: stderrSub,
-        wireSub: wireSub,
-        protoErrSub: protoErrSub,
-      );
-    } catch (error) {
-      initializing = false;
-      await stderrSub.cancel();
-      await wireSub.cancel();
-      await protoErrSub.cancel();
-      await client.close();
-      process.kill();
-      final classified = classifyError(
-        error,
-        profile,
-        stderrTail: startupStderr.join('\n'),
-      );
-      logBuffer?.add(
-        LogSource.app,
-        'Connect failed: $classified',
-        tag: profile.id,
-      );
-      throw AgentConnectionException(classified);
-    }
   }
 
   static Map<String, Object?> _buildClientInitMeta(AgentProfile profile) =>
@@ -271,18 +174,13 @@ final class AgentConnection extends ChangeNotifier {
           'jetbrains': const <String, Object?>{'air': <String, Object?>{}},
       };
 
-  static Future<AgentConnection> _connectViaRustFfi({
+  static _OpenedAgentTransport _openRustFfiTransport({
     required AcpdFfiRuntime runtime,
     required AgentProfile profile,
     required String command,
     required String? workingDirectory,
     required LogBuffer? logBuffer,
-    required PermissionRequestHandler? onPermissionRequest,
-    required ElicitationRequestHandler? onElicitationRequest,
-    required ValueChanged<String>? onStderrLine,
-    required ClientInfo clientInfo,
-    required Duration initializeTimeout,
-  }) async {
+  }) {
     final mergedEnv = <String, String>{
       ...DesktopShellEnvironment.effectiveEnvironment,
       ...profile.env,
@@ -317,15 +215,92 @@ final class AgentConnection extends ChangeNotifier {
       tag: profile.id,
     );
 
-    final client = AcpClient(
+    return _OpenedAgentTransport(
+      resolvedExecutable: ffiConn.resolvedExecutable,
       peer: ffiConn.peer,
+      stderrLines: ffiConn.stderrLines,
+      ffiConnection: ffiConn,
+      process: null,
+      transportLabel: 'Rust acpd-ffi',
+    );
+  }
+
+  /// Thin fallback transport used for injected mock [ProcessRunner] tests and
+  /// environments where the native `acpd_ffi` shared library is absent.
+  static Future<_OpenedAgentTransport> _openFallbackProcessTransport({
+    required ProcessRunner processRunner,
+    required AgentProfile profile,
+    required String command,
+    required String? workingDirectory,
+    required LogBuffer? logBuffer,
+  }) async {
+    final resolved = await processRunner.findExecutable(
+      command,
+      extraSearchPaths: profile.fallbackSearchPaths,
+    );
+    if (resolved == null) {
+      throw AgentConnectionException(
+        AgentError(
+          message: '${profile.name} executable "$command" was not found.',
+          fixHint:
+              'Install ${profile.name} or configure the agent executable path in Settings.',
+        ),
+      );
+    }
+
+    logBuffer?.add(
+      LogSource.app,
+      'Starting ${profile.name}: $resolved ${profile.args.join(' ')}',
+      tag: profile.id,
+    );
+
+    final ManagedProcess process;
+    try {
+      process = await processRunner.start(
+        resolved,
+        profile.args,
+        workingDirectory: workingDirectory,
+        environment: profile.env.isEmpty ? null : profile.env,
+      );
+    } catch (error) {
+      throw AgentConnectionException(classifyError(error, profile));
+    }
+
+    return _OpenedAgentTransport(
+      resolvedExecutable: resolved,
+      peer: JsonRpcPeer.fromByteStreams(
+        incomingBytes: process.stdout,
+        outgoingSink: process.stdin,
+      ),
+      stderrLines: process.stderr
+          .transform(utf8.decoder)
+          .transform(const LineSplitter()),
+      ffiConnection: null,
+      process: process,
+      transportLabel: null,
+    );
+  }
+
+  static Future<AgentConnection> _initializeAndWrap({
+    required _OpenedAgentTransport transport,
+    required AgentProfile profile,
+    required LogBuffer? logBuffer,
+    required PermissionRequestHandler? onPermissionRequest,
+    required ElicitationRequestHandler? onElicitationRequest,
+    required ValueChanged<String>? onStderrLine,
+    required ClientInfo clientInfo,
+    required Duration initializeTimeout,
+  }) async {
+    final client = AcpClient(
+      peer: transport.peer,
       onPermissionRequest: onPermissionRequest,
       onElicitationRequest: onElicitationRequest,
     );
 
+    // Subscribe once before initialize so startup errors and wire frames are logged.
     final startupStderr = <String>[];
     var initializing = true;
-    final stderrSub = ffiConn.stderrLines.listen((line) {
+    final stderrSub = transport.stderrLines.listen((line) {
       if (initializing && startupStderr.length < 10) {
         startupStderr.add(line);
       }
@@ -359,20 +334,23 @@ final class AgentConnection extends ChangeNotifier {
           .timeout(initializeTimeout);
 
       initializing = false;
+      final transportSuffix = transport.transportLabel != null
+          ? ', ${transport.transportLabel}'
+          : '';
       logBuffer?.add(
         LogSource.app,
         'Connected to ${initResult.agentInfo?.name ?? profile.name} '
                 '${initResult.agentInfo?.version ?? ''} '
-                '(ACP v${initResult.protocolVersion}, Rust acpd-ffi).'
+                '(ACP v${initResult.protocolVersion}$transportSuffix).'
             .trim(),
         tag: profile.id,
       );
 
       return AgentConnection._(
         profile: profile,
-        resolvedExecutable: ffiConn.resolvedExecutable,
-        process: null,
-        ffiConnection: ffiConn,
+        resolvedExecutable: transport.resolvedExecutable,
+        process: transport.process,
+        ffiConnection: transport.ffiConnection,
         client: client,
         initializeResult: initResult,
         logBuffer: logBuffer,
@@ -386,7 +364,11 @@ final class AgentConnection extends ChangeNotifier {
       await wireSub.cancel();
       await protoErrSub.cancel();
       await client.close();
-      await ffiConn.close();
+      if (transport.ffiConnection != null) {
+        await transport.ffiConnection!.close();
+      } else {
+        transport.process?.kill();
+      }
       final classified = classifyError(
         error,
         profile,
@@ -522,4 +504,22 @@ final class AgentConnection extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+final class _OpenedAgentTransport {
+  const _OpenedAgentTransport({
+    required this.resolvedExecutable,
+    required this.peer,
+    required this.stderrLines,
+    required this.ffiConnection,
+    required this.process,
+    required this.transportLabel,
+  });
+
+  final String resolvedExecutable;
+  final AcpJsonRpcPeer peer;
+  final Stream<String> stderrLines;
+  final AcpdFfiConnection? ffiConnection;
+  final ManagedProcess? process;
+  final String? transportLabel;
 }

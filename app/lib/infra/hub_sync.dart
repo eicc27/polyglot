@@ -1,10 +1,12 @@
-/// Application-layer Sync Protocol client primitives shared across all Flutter
+/// Application-layer Sync Protocol primitives shared across all Flutter
 /// targets (Desktop Windows/macOS and future Mobile iOS/Android).
 ///
 /// Enforces per-session `seq` monotonicity, duplicate suppression, gap-triggered
-/// `fromSeq` resync, reconnect catch-up, and stable `clientMessageId` tracking
-/// without coupling to raw ACP or UI widgets.
+/// `fromSeq` resync, bounded host-side delta replay, reconnect catch-up, and
+/// stable `clientMessageId` idempotency without coupling to raw ACP or UI.
 library;
+
+import 'dart:collection';
 
 /// Decision produced by [SessionSyncTracker.ingestDelta] for an incoming `session.delta`.
 enum DeltaIngestKind {
@@ -166,4 +168,130 @@ final class PromptIdempotencyTracker {
       List<PendingIdempotentPrompt>.unmodifiable(_inFlight.values);
 
   void clear() => _inFlight.clear();
+}
+
+/// Decision produced by [DeltaReplayBuffer.replaySince] when a client subscribes
+/// with a `fromSeq` cursor.
+enum DeltaReplayKind {
+  /// Client cursor already matches the host's latest sequence number.
+  upToDate,
+
+  /// All missed deltas `fromSeq + 1 ..= currentSeq` are present contiguously in
+  /// the ring buffer and can be replayed directly without a full snapshot.
+  replay,
+
+  /// Requested range was evicted or out of bounds; host must emit a full
+  /// `session.snapshot`.
+  needSnapshot,
+}
+
+/// Result returned by [DeltaReplayBuffer.replaySince].
+final class DeltaReplayDecision<T> {
+  const DeltaReplayDecision._(this.kind, [this.deltas = const []]);
+
+  const DeltaReplayDecision.upToDate() : this._(DeltaReplayKind.upToDate);
+
+  const DeltaReplayDecision.needSnapshot()
+    : this._(DeltaReplayKind.needSnapshot);
+
+  DeltaReplayDecision.replay(List<T> deltas)
+    : this._(DeltaReplayKind.replay, List<T>.unmodifiable(deltas));
+
+  final DeltaReplayKind kind;
+  final List<T> deltas;
+}
+
+final class _SequencedDelta<T> {
+  const _SequencedDelta(this.seq, this.payload);
+
+  final int seq;
+  final T payload;
+}
+
+/// Bounded per-session ring buffer retained by a host Node to serve contiguous
+/// `session.subscribe(fromSeq)` delta replays without re-serializing snapshots.
+final class DeltaReplayBuffer<T> {
+  DeltaReplayBuffer({this.capacity = 256}) : assert(capacity > 0);
+
+  final int capacity;
+  final ListQueue<_SequencedDelta<T>> _entries =
+      ListQueue<_SequencedDelta<T>>();
+
+  /// Latest sequence number buffered, or `0` when empty.
+  int get latestSeq => _entries.isEmpty ? 0 : _entries.last.seq;
+
+  /// Records a newly emitted delta with sequence number [seq].
+  void push(int seq, T payload) {
+    if (_entries.isNotEmpty && seq <= _entries.last.seq) {
+      return;
+    }
+    _entries.addLast(_SequencedDelta<T>(seq, payload));
+    while (_entries.length > capacity) {
+      _entries.removeFirst();
+    }
+  }
+
+  /// Determines whether [fromSeq] is up to date, replayable from the ring
+  /// buffer, or requires a full snapshot fallback against [currentSeq].
+  DeltaReplayDecision<T> replaySince(int fromSeq, {required int currentSeq}) {
+    if (fromSeq < 0 || fromSeq > currentSeq) {
+      return DeltaReplayDecision<T>.needSnapshot();
+    }
+    if (fromSeq == currentSeq) {
+      return DeltaReplayDecision<T>.upToDate();
+    }
+    if (_entries.isEmpty) {
+      return DeltaReplayDecision<T>.needSnapshot();
+    }
+    final expectedFirst = fromSeq + 1;
+    if (_entries.first.seq > expectedFirst || _entries.last.seq < currentSeq) {
+      return DeltaReplayDecision<T>.needSnapshot();
+    }
+
+    final missed = <T>[];
+    var expected = expectedFirst;
+    for (final item in _entries) {
+      if (item.seq < expectedFirst) continue;
+      if (item.seq != expected) {
+        return DeltaReplayDecision<T>.needSnapshot();
+      }
+      missed.add(item.payload);
+      expected += 1;
+      if (item.seq == currentSeq) break;
+    }
+    if (expected - 1 != currentSeq) {
+      return DeltaReplayDecision<T>.needSnapshot();
+    }
+    return DeltaReplayDecision<T>.replay(missed);
+  }
+
+  void clear() => _entries.clear();
+}
+
+/// Bounded per-session FIFO deduplication window preventing duplicate execution
+/// of retried `prompt.send` frames carrying the same `clientMessageId`.
+final class PromptIdempotencyGuard {
+  PromptIdempotencyGuard({this.capacity = 256}) : assert(capacity > 0);
+
+  final int capacity;
+  final LinkedHashSet<String> _seen = LinkedHashSet<String>();
+
+  /// Returns `true` if [clientMessageId] is null/empty or unseen (recording it
+  /// in the dedup window), or `false` if this message was already processed.
+  bool checkAndRecord(String? clientMessageId) {
+    final trimmed = clientMessageId?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      return true;
+    }
+    if (_seen.contains(trimmed)) {
+      return false;
+    }
+    _seen.add(trimmed);
+    while (_seen.length > capacity) {
+      _seen.remove(_seen.first);
+    }
+    return true;
+  }
+
+  void clear() => _seen.clear();
 }

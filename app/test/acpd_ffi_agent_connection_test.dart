@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot/agents/agent_connection.dart';
+import 'package:polyglot/agents/agent_detector.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/process_runner.dart';
@@ -56,6 +57,12 @@ void main() {
           providerKind: AgentProviderKind.custom,
           isBuiltIn: false,
         );
+
+        final detection = await const AgentDetector(
+          processRunner: runner,
+        ).detect(profile, checkAuth: false);
+        expect(detection.installed, isTrue);
+        expect(detection.resolvedPath, isNotNull);
 
         final connection = await AgentConnection.connect(
           profile: profile,

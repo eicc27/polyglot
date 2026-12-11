@@ -9,6 +9,7 @@ import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
+import '../../infra/hub_sync.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
@@ -43,6 +44,9 @@ final class _LocalSessionStreamTracker {
   DateTime? activeApprovalReceivedAt;
   Timer? coalesceTimer;
   final List<Map<String, Object?>> pendingOps = <Map<String, Object?>>[];
+  final DeltaReplayBuffer<Map<String, Object?>> deltaBuffer =
+      DeltaReplayBuffer<Map<String, Object?>>();
+  final PromptIdempotencyGuard promptDedup = PromptIdempotencyGuard();
 }
 
 /// Host-side (Node role) relay handler exposing this Polyglot desktop's local
@@ -641,6 +645,53 @@ final class RelayHostHandler {
     controller.ensureEntriesLoaded();
 
     final tracker = _attachLocalTracker(controller);
+    final corr = env.correlationId ?? env.id;
+    final rawFromSeq = env.payload['fromSeq'];
+    if (rawFromSeq is num && rawFromSeq.toInt() > 0) {
+      final decision = tracker.deltaBuffer.replaySince(
+        rawFromSeq.toInt(),
+        currentSeq: tracker.seq,
+      );
+      switch (decision.kind) {
+        case DeltaReplayKind.upToDate:
+          _sendAck(corr, <String, Object?>{
+            'ok': true,
+            'detail': 'up_to_date',
+            'sessionId': sessionId,
+            'seq': tracker.seq,
+          });
+          final pendingPerm = controller.state.pendingPermission;
+          if (pendingPerm != null) {
+            _publishLocalPermissionApproval(tracker, pendingPerm);
+          }
+          return;
+        case DeltaReplayKind.replay:
+          final localNodeId = getLocalNodeId();
+          _sendAck(corr, <String, Object?>{
+            'ok': true,
+            'detail': 'replayed',
+            'sessionId': sessionId,
+            'count': decision.deltas.length,
+          });
+          for (final payload in decision.deltas) {
+            sendEnvelope(
+              HubEnvelope(
+                type: HubMessageType.sessionDelta,
+                nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+                payload: payload,
+              ),
+            );
+          }
+          final pendingPerm = controller.state.pendingPermission;
+          if (pendingPerm != null) {
+            _publishLocalPermissionApproval(tracker, pendingPerm);
+          }
+          return;
+        case DeltaReplayKind.needSnapshot:
+          break;
+      }
+    }
+
     _sendSessionSnapshot(controller, seq: tracker.seq);
 
     final pendingPerm = controller.state.pendingPermission;
@@ -656,10 +707,12 @@ final class RelayHostHandler {
   }
 
   Future<void> handlePromptSend(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final prompt = (env.payload['prompt'] as String?) ?? '';
     final dispatchMode =
         (env.payload['dispatchMode'] as String?)?.trim() ?? 'normal';
+    final clientMessageId = (env.payload['clientMessageId'] as String?)?.trim();
     final senderDeviceName = (env.payload['senderDeviceName'] as String?)
         ?.trim();
     if (sessionId.isEmpty || prompt.trim().isEmpty) return;
@@ -667,7 +720,26 @@ final class RelayHostHandler {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) return;
     controller.ensureEntriesLoaded();
-    _attachLocalTracker(controller);
+    final tracker = _attachLocalTracker(controller);
+
+    if (!tracker.promptDedup.checkAndRecord(clientMessageId)) {
+      _sendAck(corr, <String, Object?>{
+        'ok': true,
+        'detail': 'duplicate_ignored',
+        'sessionId': sessionId,
+        if (clientMessageId != null && clientMessageId.isNotEmpty)
+          'clientMessageId': clientMessageId,
+      });
+      return;
+    }
+    if (clientMessageId != null && clientMessageId.isNotEmpty) {
+      _sendAck(corr, <String, Object?>{
+        'ok': true,
+        'detail': 'prompt_accepted',
+        'sessionId': sessionId,
+        'clientMessageId': clientMessageId,
+      });
+    }
 
     if (dispatchMode == 'steer' && controller.state.isBusy) {
       await controller.instantSendPrompt(
@@ -933,18 +1005,20 @@ final class RelayHostHandler {
     tracker.pendingOps.clear();
     tracker.seq += 1;
     final localNodeId = getLocalNodeId();
+    final payload = <String, Object?>{
+      if (localNodeId.isNotEmpty) 'nodeId': localNodeId,
+      'sessionId': tracker.controller.state.id,
+      'seq': tracker.seq,
+      'coalesceWindowMs': 16,
+      'ops': ops,
+    };
+    tracker.deltaBuffer.push(tracker.seq, payload);
 
     sendEnvelope(
       HubEnvelope(
         type: HubMessageType.sessionDelta,
         nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-        payload: <String, Object?>{
-          if (localNodeId.isNotEmpty) 'nodeId': localNodeId,
-          'sessionId': tracker.controller.state.id,
-          'seq': tracker.seq,
-          'coalesceWindowMs': 16,
-          'ops': ops,
-        },
+        payload: payload,
       ),
     );
   }

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/hub_protocol.dart';
+import '../../infra/hub_sync.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
@@ -77,9 +78,17 @@ final class RelayMirrorStore {
 
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
+  final Map<String, SessionSyncTracker> _syncTrackers =
+      <String, SessionSyncTracker>{};
   final Map<String, SessionController> _mirrorControllers =
       <String, SessionController>{};
   final AgentStateEventBus _remoteEventBus = AgentStateEventBus();
+
+  SessionSyncTracker _trackerFor(String key, {int initialSeq = 0}) =>
+      _syncTrackers.putIfAbsent(
+        key,
+        () => SessionSyncTracker(initialSeq: initialSeq),
+      );
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -191,6 +200,7 @@ final class RelayMirrorStore {
     final key = mirrorKey(nodeId, sessionId);
     final existing = _remoteMirrors[key];
     final knownHeader = findKnownSessionHeader(nodeId, sessionId);
+    final tracker = _trackerFor(key, initialSeq: existing?.lastSeq ?? 0);
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
@@ -199,18 +209,35 @@ final class RelayMirrorStore {
             );
     _syncMirrorController(key);
     onChanged();
-    return (existing != null && existing.lastSeq > 0) ? existing.lastSeq : null;
+    return (existing != null && tracker.lastSeq > 0) ? tracker.lastSeq : null;
+  }
+
+  /// Clears in-flight resync state when a Hub/Node acknowledges `up_to_date`
+  /// for a `session.subscribe(fromSeq)` request.
+  void handleSubscribeUpToDate(String nodeId, String sessionId) {
+    if (nodeId.isEmpty || sessionId.isEmpty) return;
+    _syncTrackers[mirrorKey(nodeId, sessionId)]?.markUpToDate();
+  }
+
+  /// Marks every currently tracked mirror for `fromSeq` catch-up after an
+  /// unexpected transport drop so subsequent re-subscriptions stay contiguous.
+  void beginReconnectResyncAll() {
+    for (final tracker in _syncTrackers.values) {
+      tracker.beginReconnectResync();
+    }
   }
 
   void removeMirror(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
     _remoteMirrors.remove(key);
+    _syncTrackers.remove(key);
     _mirrorControllers.remove(key)?.dispose();
     onChanged();
   }
 
   void clearMirrors() {
     _remoteMirrors.clear();
+    _syncTrackers.clear();
   }
 
   /// Keeps subscribed mirror headers (such as auto-generated session titles or
@@ -281,6 +308,7 @@ final class RelayMirrorStore {
     final seq = env.payload['seq'] is num
         ? (env.payload['seq']! as num).toInt()
         : (existing?.lastSeq ?? 0);
+    _trackerFor(key).applySnapshot(seq);
 
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
@@ -309,9 +337,27 @@ final class RelayMirrorStore {
           header: findKnownSessionHeader(nodeId, sessionId),
           isSubscribed: true,
         );
-    final seq = env.payload['seq'] is num
-        ? (env.payload['seq']! as num).toInt()
-        : existing.lastSeq;
+    final rawSeq = env.payload['seq'];
+    final int seq;
+    if (rawSeq is num && rawSeq.toInt() > 0) {
+      final incomingSeq = rawSeq.toInt();
+      final tracker = _trackerFor(key, initialSeq: existing.lastSeq);
+      final decision = tracker.ingestDelta(incomingSeq);
+      switch (decision.kind) {
+        case DeltaIngestKind.ignoreDuplicate:
+        case DeltaIngestKind.awaitingResync:
+          return;
+        case DeltaIngestKind.requestResync:
+          if (isConnected()) {
+            onResubscribe(nodeId, sessionId);
+          }
+          return;
+        case DeltaIngestKind.apply:
+          seq = incomingSeq;
+      }
+    } else {
+      seq = existing.lastSeq;
+    }
     final rawOps = env.payload['ops'];
     if (rawOps is! List) return;
 
@@ -690,6 +736,7 @@ final class RelayMirrorStore {
     }
     _mirrorControllers.clear();
     _remoteMirrors.clear();
+    _syncTrackers.clear();
     unawaited(_remoteEventBus.dispose());
   }
 }
