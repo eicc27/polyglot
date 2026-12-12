@@ -14,7 +14,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 | CI / builds | GitHub Actions on Windows + macOS (`ci.yml` for PRs/pushes; `release.yml` produces Windows `.zip` and ad-hoc-signed macOS `.dmg` artifacts on `v*` tags). |
 | Tracking | This file (checkboxes) + architecture ADRs under `docs/adr/`. |
 | UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See [UI_SPEC.md](UI_SPEC.md). |
-| Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; embedded stateless-disk Rust `polyglot-acpd` via FFI (`packages/acp`); Desktop WAL SQLite (`polyglot.db`). |
+| Architecture | Layered (see [architecture.md](architecture.md)); thin Flutter UI shell + embedded stateless-disk Rust `polyglot-acpd` via FFI (`packages/acp`) + pluggable Rust FFI cores for future heavy compute ([ADR 0006](adr/0006-flutter-thin-ui-and-pluggable-rust-cores.md)); Desktop WAL SQLite (`polyglot.db`). |
 | Remote control | M1 spike completed (`agy acp` does not live-sync remote-control). M6: Polyglot-native remote PWA for all agents. |
 | Plugins | Start at M5. Internal agent-state event bus is already built and wired. |
 
@@ -107,6 +107,9 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 - [ ] Plugin spec v1: data-only plugins (`manifest.json` + assets), versioned localhost event protocol
 - [ ] Godot pet runtime: transparent desktop pet reacting to agent state (sample Fox)
 - [ ] Preview plugins: extensible viewers & `glTF`/3D previews
+- [ ] Pluggable Rust FFI editor / diff / search cores ([ADR 0006](adr/0006-flutter-thin-ui-and-pluggable-rust-cores.md)):
+  - [ ] Phase 1 (Read-only & Search): Rust `ropey` + `tree-sitter` + `imara-diff` virtualized large-file Code/Diff `PreviewPlugin` & `ignore`/`grep-searcher` SIMD workspace search over flat binary FFI
+  - [ ] Phase 2 (Optional heavy editor): Extend the same Rust text core with cursor/selection/undo + thin Flutter `RenderBox` / `DeltaTextInputClient` viewport shell (preserving native CJK IME & Impeller rendering)
 - [ ] Plugin manager UI (enable/disable, settings)
 - [ ] Later: scripted/sandboxed plugins
 
