@@ -1,7 +1,7 @@
 import 'package:acp/acp.dart';
 
 import '../agents/agent_adapter.dart';
-import '../agents/agent_connection.dart';
+import '../agents/agent_error.dart';
 import '../agents/agent_profile.dart';
 import 'agent_state_event.dart';
 import 'transcript_models.dart';
@@ -629,8 +629,11 @@ abstract final class HubSessionMapper {
   }) {
     final clockNow = now ?? DateTime.now();
     var state = current;
-    final entries = List<TranscriptEntry>.of(current.entries);
+    List<TranscriptEntry>? entries;
+    List<TranscriptEntry> ensureEntries() =>
+        entries ??= List<TranscriptEntry>.of(current.entries);
     var entriesMutated = false;
+    var diffRelevantMutation = false;
     AgentActivityState? activityTransition;
     String? errorDetail;
     var persistNow = false;
@@ -638,6 +641,11 @@ abstract final class HubSessionMapper {
     var configUpdated = false;
     var commandsUpdated = false;
     var touchedFilesChanged = false;
+
+    bool affectsDiffOrTitleCaches(TranscriptEntry entry) =>
+        entry is ToolCallEntry ||
+        entry is UserPromptEntry ||
+        entry is ProviderHandoffEntry;
 
     for (final raw in rawOps) {
       if (raw is! Map) continue;
@@ -650,14 +658,21 @@ abstract final class HubSessionMapper {
               _toStringMap(rawEntry),
               fallbackAgentId: state.agentProfileId,
             );
-            final idx = entries.indexWhere((e) => e.id == parsed.id);
+            final list = ensureEntries();
+            final idx = list.lastIndexWhere((e) => e.id == parsed.id);
             if (idx >= 0) {
-              entries[idx] = parsed;
+              if (affectsDiffOrTitleCaches(list[idx])) {
+                diffRelevantMutation = true;
+              }
+              list[idx] = parsed;
             } else {
-              entries.add(parsed);
+              list.add(parsed);
             }
             entriesMutated = true;
             schedulePersist = true;
+            if (affectsDiffOrTitleCaches(parsed)) {
+              diffRelevantMutation = true;
+            }
             if (parsed is ToolCallEntry &&
                 (parsed.isEditKind || parsed.isExecuteKind)) {
               touchedFilesChanged = true;
@@ -671,31 +686,43 @@ abstract final class HubSessionMapper {
               fallbackAgentId: state.agentProfileId,
             );
             final targetId = (op['entryId'] as String?) ?? parsed.id;
-            final idx = entries.indexWhere((e) => e.id == targetId);
+            final list = ensureEntries();
+            final idx = list.lastIndexWhere((e) => e.id == targetId);
             if (idx >= 0) {
-              entries[idx] = parsed;
+              if (affectsDiffOrTitleCaches(list[idx])) {
+                diffRelevantMutation = true;
+              }
+              list[idx] = parsed;
             } else {
-              entries.add(parsed);
+              list.add(parsed);
             }
             entriesMutated = true;
             schedulePersist = true;
+            if (affectsDiffOrTitleCaches(parsed)) {
+              diffRelevantMutation = true;
+            }
+            if (parsed is ToolCallEntry &&
+                (parsed.isEditKind || parsed.isExecuteKind)) {
+              touchedFilesChanged = true;
+            }
           }
         case 'text_append':
           final entryId = op['entryId'] as String?;
           final delta = (op['delta'] as String?) ?? '';
           final isStreaming = op['isStreaming'] as bool?;
           if (entryId != null) {
-            final idx = entries.indexWhere((e) => e.id == entryId);
+            final src = entries ?? current.entries;
+            final idx = src.lastIndexWhere((e) => e.id == entryId);
             if (idx >= 0) {
-              final existing = entries[idx];
+              final existing = src[idx];
               if (existing is AssistantMessageEntry) {
-                entries[idx] = existing.copyWith(
+                ensureEntries()[idx] = existing.copyWith(
                   text: '${existing.text}$delta',
                   isStreaming: isStreaming ?? existing.isStreaming,
                 );
                 entriesMutated = true;
               } else if (existing is ThoughtEntry) {
-                entries[idx] = existing.copyWith(
+                ensureEntries()[idx] = existing.copyWith(
                   text: '${existing.text}$delta',
                   completedAt: isStreaming == false ? clockNow : null,
                 );
@@ -706,11 +733,12 @@ abstract final class HubSessionMapper {
         case 'entry_finalize':
           final entryId = op['entryId'] as String?;
           if (entryId != null) {
-            final idx = entries.indexWhere((e) => e.id == entryId);
+            final src = entries ?? current.entries;
+            final idx = src.lastIndexWhere((e) => e.id == entryId);
             if (idx >= 0) {
-              final existing = entries[idx];
+              final existing = src[idx];
               if (existing is AssistantMessageEntry) {
-                entries[idx] = existing.copyWith(
+                ensureEntries()[idx] = existing.copyWith(
                   isStreaming: false,
                   turnUsage: op['turnUsage'] is Map
                       ? TokenUsage.fromJson(
@@ -722,14 +750,14 @@ abstract final class HubSessionMapper {
                 entriesMutated = true;
                 persistNow = true;
               } else if (existing is ThoughtEntry) {
-                entries[idx] = existing.copyWith(
+                ensureEntries()[idx] = existing.copyWith(
                   completedAt:
                       _parseDateTime(op['completedAt']) ?? clockNow,
                 );
                 entriesMutated = true;
                 schedulePersist = true;
               } else if (existing is LocalShellEntry) {
-                entries[idx] = existing.copyWith(
+                ensureEntries()[idx] = existing.copyWith(
                   isRunning: false,
                   exitCode: _asInt(op['exitCode']),
                   durationMs: _asInt(op['durationMs']),
@@ -742,15 +770,16 @@ abstract final class HubSessionMapper {
         case 'tool_call_patch':
           final entryId = op['entryId'] as String?;
           final toolCallId = op['toolCallId'] as String?;
-          final idx = entries.indexWhere(
+          final src = entries ?? current.entries;
+          final idx = src.lastIndexWhere(
             (e) =>
                 (entryId != null && e.id == entryId) ||
                 (toolCallId != null &&
                     e is ToolCallEntry &&
                     e.toolCallId == toolCallId),
           );
-          if (idx >= 0 && entries[idx] is ToolCallEntry) {
-            final cur = entries[idx] as ToolCallEntry;
+          if (idx >= 0 && src[idx] is ToolCallEntry) {
+            final cur = src[idx] as ToolCallEntry;
             var content = List<ToolCallContent>.of(cur.content);
             if (op['content'] is List) {
               content = _parseToolContentList(op['content']! as List);
@@ -783,8 +812,9 @@ abstract final class HubSessionMapper {
               rawOutput: op['rawOutput'],
               updateRawOutput: op.containsKey('rawOutput'),
             );
-            entries[idx] = updated;
+            ensureEntries()[idx] = updated;
             entriesMutated = true;
+            diffRelevantMutation = true;
             schedulePersist = true;
             if (nextStatus == ToolCallStatus.completed &&
                 (updated.isEditKind || updated.isExecuteKind)) {
@@ -912,11 +942,13 @@ abstract final class HubSessionMapper {
       }
     }
 
-    if (entriesMutated) {
+    final nextEntries = entries;
+    if (entriesMutated && nextEntries != null) {
       state = state.copyWith(
-        entries: List<TranscriptEntry>.unmodifiable(entries),
+        entries: List<TranscriptEntry>.unmodifiable(nextEntries),
         entriesLoaded: true,
         updatedAt: clockNow,
+        preserveDiffCaches: !diffRelevantMutation,
       );
     }
 
@@ -981,6 +1013,103 @@ abstract final class HubSessionMapper {
       activityTransition:
           nextActivity != current.activityState ? nextActivity : null,
     );
+  }
+
+  /// Marks the session as errored after a failed engine or transport call.
+  static HubSessionApplyResult applyError(
+    SessionSnapshot current, {
+    required AgentError error,
+    required DateTime now,
+  }) {
+    final finalized = _finalizeStreamingEntries(current.entries, now);
+    final shouldPauseQueue = current.queuedPrompts.isNotEmpty;
+    return HubSessionApplyResult(
+      current.copyWith(
+        status: SessionStatus.error,
+        activityState: AgentActivityState.error,
+        entries: finalized,
+        error: error,
+        clearPendingPermission: true,
+        clearPendingQuestion: true,
+        isQueuePaused: shouldPauseQueue ? true : current.isQueuePaused,
+        queuePauseReason: shouldPauseQueue
+            ? PromptQueuePauseReason.error
+            : current.queuePauseReason,
+        updatedAt: now,
+      ),
+      activityTransition: AgentActivityState.error,
+      errorDetail: error.message,
+      shouldPersistNow: true,
+    );
+  }
+
+  /// Updates the set of canonical file paths confirmed deleted on disk,
+  /// returning [state] unchanged when the set contents have not changed.
+  static SessionSnapshot setDeletedFilePaths(
+    SessionSnapshot state,
+    Set<String> deletedKeys,
+  ) {
+    final normalized = <String>{
+      for (final raw in deletedKeys)
+        if (raw.trim().isNotEmpty) canonicalFileKey(raw),
+    };
+    if (state.deletedFilePaths.length == normalized.length &&
+        state.deletedFilePaths.containsAll(normalized)) {
+      return state;
+    }
+    return state.copyWith(
+      deletedFilePaths: Set<String>.unmodifiable(normalized),
+    );
+  }
+
+  /// Refreshes the target model label displayed on a trailing
+  /// [ProviderHandoffEntry] when the user picks another model on the newly
+  /// selected provider before sending the next prompt.
+  static SessionSnapshot updatePendingHandoffModel(
+    SessionSnapshot state, {
+    required String? modelLabel,
+  }) {
+    if (state.entries.isEmpty || state.entries.last is! ProviderHandoffEntry) {
+      return state;
+    }
+    final tail = state.entries.last as ProviderHandoffEntry;
+    if (tail.toAgentId != state.agentProfileId ||
+        tail.toModelLabel == modelLabel) {
+      return state;
+    }
+    final updatedEntries = List<TranscriptEntry>.of(state.entries);
+    updatedEntries[updatedEntries.length - 1] = ProviderHandoffEntry(
+      id: tail.id,
+      timestamp: tail.timestamp,
+      fromAgentId: tail.fromAgentId,
+      toAgentId: tail.toAgentId,
+      toAgentName: tail.toAgentName,
+      toModelLabel: modelLabel,
+      summaryNote: tail.summaryNote,
+    );
+    return state.copyWith(
+      entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+    );
+  }
+
+  static List<TranscriptEntry> _finalizeStreamingEntries(
+    List<TranscriptEntry> entries,
+    DateTime now,
+  ) {
+    var changed = false;
+    final out = <TranscriptEntry>[];
+    for (final entry in entries) {
+      if (entry is AssistantMessageEntry && entry.isStreaming) {
+        out.add(entry.copyWith(isStreaming: false));
+        changed = true;
+      } else if (entry is ThoughtEntry && !entry.isCompleted) {
+        out.add(entry.copyWith(completedAt: now));
+        changed = true;
+      } else {
+        out.add(entry);
+      }
+    }
+    return changed ? List<TranscriptEntry>.unmodifiable(out) : entries;
   }
 
   // ---------------------------------------------------------------------------
@@ -1189,12 +1318,19 @@ abstract final class HubSessionMapper {
     final out = <QueuedPromptItem>[];
     for (final item in raw.whereType<Map<Object?, Object?>>()) {
       final m = _toStringMap(item);
+      final rawChain = m['delegationChain'];
+      final chain = rawChain is List
+          ? rawChain.whereType<String>().toList(growable: false)
+          : const <String>[];
       out.add(
         QueuedPromptItem(
           id: (m['id'] as String?) ?? '',
           text: (m['text'] as String?) ?? '',
           workflowModeName: m['workflowModeName'] as String?,
           createdAt: _parseDateTime(m['createdAt']) ?? DateTime.now(),
+          sourceSessionId: m['sourceSessionId'] as String?,
+          sourceSessionTitle: m['sourceSessionTitle'] as String?,
+          delegationChain: chain,
         ),
       );
     }

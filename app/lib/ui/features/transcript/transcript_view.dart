@@ -8,7 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../agents/agent_connection.dart';
+import '../../../agents/agent_error.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';

@@ -121,7 +121,6 @@ void main() {
           },
         );
         expect(session1.isRustEngineBacked, isTrue);
-        expect(session1.connection, isNull);
 
         final turn1Future = session1.sendPrompt('First Rust Surface2 turn');
 
@@ -139,7 +138,6 @@ void main() {
         expect(session1.state.acpSessionId, 's2-acp-1');
         expect(session1.state.providerSessions[profileA.id]?.acpSessionId, 's2-acp-1');
         expect(session1.lastRustSeq, greaterThan(0));
-        expect(session1.connection, isNull, reason: 'No Dart AgentConnection spawned');
 
         final assistantEntries1 = session1.state.entries
             .whereType<AssistantMessageEntry>()

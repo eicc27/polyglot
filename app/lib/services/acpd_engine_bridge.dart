@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
+import '../agents/agent_adapter.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/hub_protocol.dart';
@@ -16,9 +17,10 @@ import 'acpd_ffi_service.dart';
 /// interactive approvals to local [SessionController]s and [RelayHostHandler].
 final class AcpdEngineBridge {
   AcpdEngineBridge({
-    required this.ffiService,
+    required AcpdFfiService ffiService,
     this.agentRegistry,
-  }) {
+  }) : _isAvailableCheck = (() => ffiService.isAvailable),
+       _sendRawEnvelope = ffiService.sendEngineEnvelope {
     if (ffiService.isAvailable) {
       _eventSub = ffiService.engineEvents.listen(_handleEngineEvent);
       if (agentRegistry != null) {
@@ -28,7 +30,24 @@ final class AcpdEngineBridge {
     }
   }
 
-  final AcpdFfiService ffiService;
+  /// Creates a bridge backed by an injectable in-memory Hub Protocol v1
+  /// transport (used by deterministic unit/widget tests without native DLLs).
+  AcpdEngineBridge.custom({
+    required Stream<Map<String, Object?>> events,
+    required bool Function(Map<String, Object?> envelope) sendEnvelope,
+    bool Function()? isAvailableCheck,
+    this.agentRegistry,
+  }) : _isAvailableCheck = isAvailableCheck ?? (() => true),
+       _sendRawEnvelope = sendEnvelope {
+    _eventSub = events.listen(_handleEngineEvent);
+    if (agentRegistry != null && isAvailable) {
+      syncProvidersFromRegistry(agentRegistry!);
+      agentRegistry!.addListener(_onRegistryChanged);
+    }
+  }
+
+  final bool Function() _isAvailableCheck;
+  final bool Function(Map<String, Object?> envelope) _sendRawEnvelope;
   final AgentRegistry? agentRegistry;
 
   StreamSubscription<Map<String, Object?>>? _eventSub;
@@ -42,7 +61,7 @@ final class AcpdEngineBridge {
   bool _disposed = false;
 
   /// Whether the embedded Rust `acpd_engine_*` runtime is live.
-  bool get isAvailable => !_disposed && ffiService.isAvailable;
+  bool get isAvailable => !_disposed && _isAvailableCheck();
 
   /// Broadcast stream of all outbound Hub Protocol v1 envelopes emitted by Rust
   /// `AcpdEngine` (consumed by `RelayHostHandler` for zero-diff remote relay).
@@ -119,9 +138,24 @@ final class AcpdEngineBridge {
     String? executableOverride,
   }) {
     final override = executableOverride?.trim();
-    final effectiveCommand = (override != null && override.isNotEmpty)
+    var effectiveCommand = (override != null && override.isNotEmpty)
         ? override
         : profile.command;
+    var effectiveArgs = profile.args;
+    if (profile.providerKind == AgentProviderKind.antigravity &&
+        (profile.args.contains(AgentPresets.agyCustomApiAppDataDir) ||
+            profile.env.containsKey('GEMINI_API_KEY'))) {
+      AntigravityAgentAdapter.ensureCustomApiSettingsFile();
+    }
+    if ((override == null || override.isEmpty) &&
+        profile.providerKind == AgentProviderKind.codex &&
+        profile.command == 'npx') {
+      final cachedBin = CodexAgentAdapter.findCachedCodexAcpBinary();
+      if (cachedBin != null) {
+        effectiveCommand = cachedBin;
+        effectiveArgs = const <String>[];
+      }
+    }
     final env = <String, String>{...profile.env};
     final loadedShell = DesktopShellEnvironment.loadedShellEnv;
     if (loadedShell != null) {
@@ -134,7 +168,7 @@ final class AcpdEngineBridge {
       'id': profile.id,
       'name': profile.name,
       'command': effectiveCommand,
-      'args': profile.args,
+      'args': effectiveArgs,
       'env': effectiveEnv,
       'fallbackSearchPaths': profile.fallbackSearchPaths,
       'isBuiltIn': profile.isBuiltIn,
@@ -152,7 +186,7 @@ final class AcpdEngineBridge {
   }) {
     if (!isAvailable) return false;
     final envId = id ?? generateHubMessageId();
-    return ffiService.sendEngineEnvelope(<String, Object?>{
+    return _sendRawEnvelope(<String, Object?>{
       'version': kHubProtocolVersion,
       'id': envId,
       'type': type,
@@ -177,7 +211,7 @@ final class AcpdEngineBridge {
         };
       }
     }
-    return ffiService.sendEngineEnvelope(raw);
+    return _sendRawEnvelope(raw);
   }
 
   /// Sends a correlated Hub Protocol v1 request to Rust `AcpdEngine` and awaits
@@ -194,7 +228,7 @@ final class AcpdEngineBridge {
     final completer = Completer<Map<String, Object?>>();
     _rpcWaiters[id] = completer;
 
-    final sent = ffiService.sendEngineEnvelope(<String, Object?>{
+    final sent = _sendRawEnvelope(<String, Object?>{
       'version': kHubProtocolVersion,
       'id': id,
       'type': type,
@@ -247,57 +281,72 @@ final class AcpdEngineBridge {
   Future<Map<String, Object?>> hydrateSession(
     SessionSnapshot snapshot, {
     int initialSeq = 0,
+    String? effectiveWorkspacePath,
     String? handoffSummary,
     List<Map<String, Object?>> mcpServers = const [],
     Object? systemPrompt,
     Map<String, String> envOverrides = const {},
-  }) => sendRpc('session.hydrate', <String, Object?>{
-    'sessionId': snapshot.id,
-    'agentId': snapshot.agentProfileId,
-    'workspacePath': snapshot.workspacePath,
-    'title': snapshot.displayTitle,
-    if (snapshot.title != null) 'customTitle': snapshot.title,
-    'pinned': snapshot.pinned,
-    'entries': snapshot.entries
-        .map(HubSessionMapper.entryToJson)
-        .toList(growable: false),
-    'plan': snapshot.plan
-        .map(
-          (p) => <String, Object?>{
-            'content': p.content,
-            'status': p.status,
-            if (p.priority != null) 'priority': p.priority,
-          },
-        )
-        .toList(growable: false),
-    'configOptions': snapshot.configOptions
-        .map((c) => c.toJson())
-        .toList(growable: false),
-    'availableCommands': snapshot.availableCommands
-        .map((c) => c.toJson())
-        .toList(growable: false),
-    'providerAffinities': <String, Object?>{
+  }) {
+    final affinities = <String, Object?>{
       for (final entry in snapshot.providerSessions.entries)
         entry.key: <String, Object?>{
           'acpSessionId': entry.value.acpSessionId,
           'syncedEntryCount': entry.value.syncedEntryCount,
         },
-    },
-    'initialSeq': initialSeq,
-    if (handoffSummary != null && handoffSummary.isNotEmpty)
-      'handoffSummary': handoffSummary,
-    if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
-    'systemPrompt': ?systemPrompt,
-    if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
-    'bypassPermissions': snapshot.bypassPermissions,
-    if (snapshot.parentSessionId != null)
-      'parentSessionId': snapshot.parentSessionId,
-    'participatingAgentIds': snapshot.effectiveParticipatingAgentIds,
-    if (snapshot.createdAt != null)
-      'createdAt': snapshot.createdAt!.toUtc().toIso8601String(),
-    if (snapshot.updatedAt != null)
-      'updatedAt': snapshot.updatedAt!.toUtc().toIso8601String(),
-  });
+    };
+    if (!affinities.containsKey(snapshot.agentProfileId) &&
+        snapshot.acpSessionId != null &&
+        snapshot.acpSessionId!.isNotEmpty) {
+      affinities[snapshot.agentProfileId] = <String, Object?>{
+        'acpSessionId': snapshot.acpSessionId!,
+        'syncedEntryCount': snapshot.entries.length,
+      };
+    }
+    return sendRpc('session.hydrate', <String, Object?>{
+      'sessionId': snapshot.id,
+      'agentId': snapshot.agentProfileId,
+      'workspacePath':
+          (effectiveWorkspacePath != null && effectiveWorkspacePath.isNotEmpty)
+          ? effectiveWorkspacePath
+          : snapshot.workspacePath,
+      'title': snapshot.displayTitle,
+      if (snapshot.title != null) 'customTitle': snapshot.title,
+      'pinned': snapshot.pinned,
+      'entries': snapshot.entries
+          .map(HubSessionMapper.entryToJson)
+          .toList(growable: false),
+      'plan': snapshot.plan
+          .map(
+            (p) => <String, Object?>{
+              'content': p.content,
+              'status': p.status,
+              if (p.priority != null) 'priority': p.priority,
+            },
+          )
+          .toList(growable: false),
+      'configOptions': snapshot.configOptions
+          .map((c) => c.toJson())
+          .toList(growable: false),
+      'availableCommands': snapshot.availableCommands
+          .map((c) => c.toJson())
+          .toList(growable: false),
+      'providerAffinities': affinities,
+      'initialSeq': initialSeq,
+      if (handoffSummary != null && handoffSummary.isNotEmpty)
+        'handoffSummary': handoffSummary,
+      if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
+      'systemPrompt': ?systemPrompt,
+      if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
+      'bypassPermissions': snapshot.bypassPermissions,
+      if (snapshot.parentSessionId != null)
+        'parentSessionId': snapshot.parentSessionId,
+      'participatingAgentIds': snapshot.effectiveParticipatingAgentIds,
+      if (snapshot.createdAt != null)
+        'createdAt': snapshot.createdAt!.toUtc().toIso8601String(),
+      if (snapshot.updatedAt != null)
+        'updatedAt': snapshot.updatedAt!.toUtc().toIso8601String(),
+    });
+  }
 
   /// Sends a prompt (with optional multimodal [ContentBlock]s and per-turn
   /// standard ACP overrides) into Rust `AcpdEngine`.
@@ -312,6 +361,10 @@ final class AcpdEngineBridge {
     String dispatchMode = 'normal',
     String? clientMessageId,
     String? senderDeviceName,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    int? delegationDepth,
+    List<String> delegationChain = const [],
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,
@@ -329,6 +382,10 @@ final class AcpdEngineBridge {
     'dispatchMode': dispatchMode == 'queue' ? 'enqueue' : dispatchMode,
     'clientMessageId': ?clientMessageId,
     'senderDeviceName': ?senderDeviceName,
+    'sourceSessionId': ?sourceSessionId,
+    'sourceSessionTitle': ?sourceSessionTitle,
+    'delegationDepth': ?delegationDepth,
+    if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
@@ -472,11 +529,12 @@ final class AcpdEngineBridge {
   /// Probes a registered provider via Rust `acpd-core` (`provider.probe`),
   /// returning `protocolVersion`, `agentInfo`, `agentCapabilities`,
   /// `authMethods`, and (when [includeSessionProbe] is `true`) `configOptions`,
-  /// `tierName`, and `commands`.
+  /// `tierName`, `commands`, and optional per-model `modelConfigOptions`.
   Future<Map<String, Object?>> probeProvider({
     required String providerId,
     String? workingDirectory,
     bool includeSessionProbe = true,
+    bool includeModelConfigProbe = false,
     Map<String, String> envOverrides = const {},
     Duration timeout = const Duration(seconds: 25),
   }) => sendRpc(
@@ -486,10 +544,100 @@ final class AcpdEngineBridge {
       if (workingDirectory != null && workingDirectory.isNotEmpty)
         'workingDirectory': workingDirectory,
       'includeSessionProbe': includeSessionProbe,
+      if (includeModelConfigProbe) 'includeModelConfigProbe': true,
       if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
     },
     timeout: timeout,
   );
+
+  /// Runs ACP `authenticate` on a registered provider inside Rust `acpd-core`
+  /// (`provider.auth`), forwarding live stderr lines and URL/form elicitations.
+  Future<Map<String, Object?>> authenticateProvider({
+    required String providerId,
+    required String methodId,
+    String? workingDirectory,
+    Map<String, Object?>? meta,
+    bool logoutFirst = false,
+    void Function(String line)? onStderrLine,
+    Future<ElicitationResponse> Function(ElicitationRequest request)?
+    onElicitationRequest,
+    Duration timeout = const Duration(minutes: 3),
+  }) async {
+    final authSessionId = 'provider_auth:$providerId';
+    StreamSubscription<Map<String, Object?>>? sub;
+    if (onStderrLine != null || onElicitationRequest != null) {
+      sub = rawEvents.listen((env) {
+        final type = env['type'] as String? ?? '';
+        final rawPayload = env['payload'];
+        if (rawPayload is! Map) return;
+        final payload = rawPayload.map((k, v) => MapEntry(k.toString(), v));
+        if (type == 'provider.auth.stderr' &&
+            payload['providerId'] == providerId) {
+          final line = payload['line'] as String?;
+          if (line != null) onStderrLine?.call(line);
+        } else if (type == 'approval.requested' &&
+            payload['sessionId'] == authSessionId &&
+            onElicitationRequest != null) {
+          final approvalId = payload['approvalId'] as String?;
+          final rawQuestion = payload['question'];
+          if (approvalId == null || rawQuestion is! Map) return;
+          final request = ElicitationRequest.fromJson(
+            rawQuestion.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          unawaited(() async {
+            ElicitationResponse response;
+            try {
+              response = await onElicitationRequest(request);
+            } catch (_) {
+              response = const ElicitationResponse.cancel();
+            }
+            final outcome = switch (response.action) {
+              ElicitationAction.accept => <String, Object?>{
+                'type': 'elicitation_accept',
+                if (response.content != null) 'content': response.content,
+              },
+              ElicitationAction.decline => const <String, Object?>{
+                'type': 'elicitation_decline',
+              },
+              ElicitationAction.cancel => const <String, Object?>{
+                'type': 'elicitation_cancel',
+              },
+            };
+            try {
+              await decideApproval(
+                approvalId: approvalId,
+                sessionId: authSessionId,
+                outcome: outcome,
+              );
+            } catch (_) {}
+          }());
+        }
+      });
+    }
+    try {
+      return await sendRpc(
+        'provider.auth',
+        <String, Object?>{
+          'providerId': providerId,
+          'methodId': methodId,
+          if (workingDirectory != null && workingDirectory.isNotEmpty)
+            'workingDirectory': workingDirectory,
+          'meta': ?meta,
+          if (logoutFirst) 'logoutFirst': true,
+        },
+        timeout: timeout,
+      );
+    } finally {
+      await sub?.cancel();
+    }
+  }
+
+  /// Aborts an in-flight `provider.auth` flow for [providerId].
+  void cancelProviderAuth(String providerId) {
+    sendFireAndForget('provider.auth.cancel', <String, Object?>{
+      'providerId': providerId,
+    });
+  }
 
   /// Runs ACP `logout` on a registered provider inside Rust `acpd-core`
   /// (`provider.logout`).
@@ -503,6 +651,29 @@ final class AcpdEngineBridge {
       'providerId': providerId,
       if (workingDirectory != null && workingDirectory.isNotEmpty)
         'workingDirectory': workingDirectory,
+    },
+    timeout: timeout,
+  );
+
+  /// Runs a short-lived ACP provider query (`provider.query`) such as Grok
+  /// billing extension RPCs or Codex one-shot `/status` prompt inspection.
+  Future<Map<String, Object?>> queryProvider({
+    required String providerId,
+    String? workingDirectory,
+    List<String> extensionMethods = const [],
+    List<String> optionalExtensionMethods = const [],
+    String? promptText,
+    Duration timeout = const Duration(seconds: 35),
+  }) => sendRpc(
+    'provider.query',
+    <String, Object?>{
+      'providerId': providerId,
+      if (workingDirectory != null && workingDirectory.isNotEmpty)
+        'workingDirectory': workingDirectory,
+      if (extensionMethods.isNotEmpty) 'extensionMethods': extensionMethods,
+      if (optionalExtensionMethods.isNotEmpty)
+        'optionalExtensionMethods': optionalExtensionMethods,
+      if (promptText != null && promptText.isNotEmpty) 'promptText': promptText,
     },
     timeout: timeout,
   );

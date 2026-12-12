@@ -1,7 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot/agents/agent_profile.dart';
@@ -12,89 +8,9 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/features/markdown/markdown_perf_cache.dart';
 
-final class _FakeManagedProcess implements ManagedProcess {
-  _FakeManagedProcess(this.pid) {
-    _stdin.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(_handleLine);
-  }
+import 'helpers/fake_acpd_engine_bridge.dart';
 
-  final _stdout = StreamController<List<int>>();
-  final _stderr = StreamController<List<int>>();
-  final _stdin = StreamController<List<int>>();
-  final _exit = Completer<int>();
-  bool killed = false;
-
-  @override
-  final int pid;
-
-  @override
-  Stream<List<int>> get stdout => _stdout.stream;
-
-  @override
-  Stream<List<int>> get stderr => _stderr.stream;
-
-  @override
-  StreamSink<List<int>> get stdin => _stdin.sink;
-
-  @override
-  Future<int> get exitCode => _exit.future;
-
-  void _emit(Map<String, Object?> payload) {
-    if (_stdout.isClosed) return;
-    _stdout.add(utf8.encode('${jsonEncode(payload)}\n'));
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map<Object?, Object?>)
-        .cast<String, Object?>();
-    final method = msg['method'] as String?;
-    final id = msg['id'];
-    if (id == null || method == null) return;
-    switch (method) {
-      case 'initialize':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'protocolVersion': 1,
-            'agentInfo': <String, Object?>{
-              'name': 'fake-reap-agent',
-              'version': '1.0.0',
-            },
-            'agentCapabilities': <String, Object?>{},
-          },
-        });
-      case 'session/new':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{'sessionId': 'fake-acp-$pid'},
-        });
-      case 'session/prompt':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{'stopReason': 'end_turn'},
-        });
-    }
-  }
-
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    killed = true;
-    if (!_exit.isCompleted) _exit.complete(0);
-    unawaited(_stdout.close());
-    unawaited(_stderr.close());
-    return true;
-  }
-}
-
-final class _MultiProcessRunner implements ProcessRunner {
-  final List<_FakeManagedProcess> spawned = <_FakeManagedProcess>[];
-
+final class _NoopRunner implements ProcessRunner {
   @override
   Future<String?> findExecutable(
     String command, {
@@ -107,11 +23,7 @@ final class _MultiProcessRunner implements ProcessRunner {
     List<String> arguments, {
     String? workingDirectory,
     Map<String, String>? environment,
-  }) async {
-    final proc = _FakeManagedProcess(10000 + spawned.length);
-    spawned.add(proc);
-    return proc;
-  }
+  }) => throw UnimplementedError();
 
   @override
   Future<CommandOutput> run(
@@ -220,10 +132,12 @@ void main() {
         final bus = AgentStateEventBus();
         addTearDown(bus.dispose);
 
-        final runner = _MultiProcessRunner();
+        final fakeEngine = FakeAcpdEngineBridge();
+        addTearDown(fakeEngine.dispose);
         final mgr = SessionManager(
-          processRunner: runner,
+          processRunner: _NoopRunner(),
           eventBus: bus,
+          acpdEngineBridge: fakeEngine.bridge,
           idleDisconnectTimeout: const Duration(minutes: 15),
           idleReapCheckInterval: Duration.zero,
           clock: () => now,
@@ -240,7 +154,7 @@ void main() {
         expect(s2.isConnectedLocally, isTrue);
         // s2 is active, s1 is background.
         expect(mgr.activeSessionId, s2.state.id);
-        expect(runner.spawned.length, 2);
+        expect(fakeEngine.createdSessionIds, hasLength(2));
 
         // Before 15m timeout: neither session is reaped.
         now = now.add(const Duration(minutes: 10));
@@ -251,11 +165,12 @@ void main() {
         // After 16m idle: background s1 is reaped, active s2 stays connected!
         now = now.add(const Duration(minutes: 6));
         expect(await mgr.reapIdleBackgroundSessions(), 1);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(s1.isConnectedLocally, isFalse);
         expect(s1.state.isColdRestored, isTrue);
-        expect(runner.spawned[0].killed, isTrue);
+        expect(fakeEngine.evictedSessionIds, contains(s1.state.id));
         expect(s2.isConnectedLocally, isTrue);
-        expect(runner.spawned[1].killed, isFalse);
+        expect(fakeEngine.evictedSessionIds, isNot(contains(s2.state.id)));
       },
     );
   });
