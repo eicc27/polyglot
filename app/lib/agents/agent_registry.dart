@@ -9,6 +9,7 @@ import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/process_runner.dart';
+import '../services/acpd_engine_bridge.dart';
 import '../services/app_settings.dart';
 import 'agent_adapter.dart';
 import 'agent_connection.dart';
@@ -37,7 +38,20 @@ final class AgentRegistry extends ChangeNotifier {
   final PolyglotDatabase? database;
   final LogBuffer? logBuffer;
   final Map<String, String>? _environment;
+  AcpdEngineBridge? _acpdEngineBridge;
   late String _lastAgyApiSignature;
+
+  /// Attaches the embedded Rust `acpd-ffi` Surface 2 engine bridge so provider
+  /// handshakes, auth-method refreshes, and ACP logouts execute natively in
+  /// Rust `acpd-core` without spawning Dart `AgentConnection` instances.
+  void attachAcpdEngineBridge(AcpdEngineBridge? bridge) {
+    _acpdEngineBridge = bridge;
+  }
+
+  bool get _useRustEngine =>
+      processRunner is IoProcessRunner &&
+      _acpdEngineBridge != null &&
+      _acpdEngineBridge!.isAvailable;
 
   String _computeAgyApiSignature() {
     final s = settingsService.settings;
@@ -1073,6 +1087,80 @@ final class AgentRegistry extends ChangeNotifier {
     String? workingDirectory,
     String? executableOverride,
   }) async {
+    final cwd = workingDirectory ?? Directory.current.path;
+    if (_useRustEngine) {
+      try {
+        final bridge = _acpdEngineBridge!;
+        await bridge.ensureProviderProfile(
+          profile,
+          executableOverride: executableOverride,
+        );
+        final res = await bridge.probeProvider(
+          providerId: profile.id,
+          workingDirectory: cwd,
+          includeSessionProbe: true,
+        );
+        final protocolVersion = (res['protocolVersion'] as num?)?.toInt() ?? 1;
+        final rawInfo = res['agentInfo'];
+        final info = rawInfo is Map
+            ? AgentInfo.fromJson(rawInfo.map((k, v) => MapEntry(k.toString(), v)))
+            : null;
+        final rawCaps = res['agentCapabilities'];
+        final caps = rawCaps is Map
+            ? AgentCapabilities.fromJson(
+                rawCaps.map((k, v) => MapEntry(k.toString(), v)),
+              )
+            : const AgentCapabilities();
+        final rawAuth = res['authMethods'];
+        final authMethods = rawAuth is List
+            ? rawAuth
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => AuthMethod.fromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <AuthMethod>[];
+        final rawConfigs = res['configOptions'];
+        final configs = rawConfigs is List
+            ? rawConfigs
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => ConfigOption.fromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <ConfigOption>[];
+        final cap = AgentCapabilityProfile(
+          agentId: profile.id,
+          agentName: info?.name ?? profile.name,
+          agentVersion: info?.version,
+          tierLabel: res['tierName'] as String?,
+          capabilities: caps,
+          configOptions: configs,
+          authMethods: authMethods,
+          updatedAt: DateTime.now(),
+        );
+        return AgentHandshakeResult(
+          success: true,
+          protocolVersion: protocolVersion,
+          agentName: info?.name ?? profile.name,
+          agentVersion: info?.version,
+          loadSession: caps.loadSession,
+          configOptionCount: configs.length,
+          capabilityProfile: cap,
+        );
+      } catch (error) {
+        final classified = AgentConnection.classifyError(error, profile);
+        return AgentHandshakeResult(
+          success: false,
+          errorMessage: classified.message,
+        );
+      }
+    }
+
     final adapter = AgentAdapterFactory.forProfile(
       profile,
       environment: _environment,
@@ -1081,7 +1169,7 @@ final class AgentRegistry extends ChangeNotifier {
     try {
       conn = await adapter.connect(
         processRunner,
-        workingDirectory: workingDirectory ?? Directory.current.path,
+        workingDirectory: cwd,
         executableOverride: executableOverride,
         logBuffer: logBuffer,
       );
@@ -1150,6 +1238,58 @@ final class AgentRegistry extends ChangeNotifier {
     final adapter = adapterById(agentId);
     if (adapter == null) return const [];
     final override = settingsService.settings.executableOverrideFor(agentId);
+    if (_useRustEngine) {
+      try {
+        final cwd = await _resolveAuthCwd(workingDirectory);
+        final bridge = _acpdEngineBridge!;
+        await bridge.ensureProviderProfile(
+          adapter.profile,
+          executableOverride: override,
+        );
+        final res = await bridge.probeProvider(
+          providerId: agentId,
+          workingDirectory: cwd,
+          includeSessionProbe: false,
+        );
+        final rawAuth = res['authMethods'];
+        final methods = rawAuth is List
+            ? rawAuth
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => AuthMethod.fromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <AuthMethod>[];
+        if (methods.isNotEmpty) {
+          final rawInfo = res['agentInfo'];
+          final rawCaps = res['agentCapabilities'];
+          recordLiveCapabilities(
+            agentId: agentId,
+            initResult: InitializeResult(
+              protocolVersion: (res['protocolVersion'] as num?)?.toInt() ?? 1,
+              agentInfo: rawInfo is Map
+                  ? AgentInfo.fromJson(
+                      rawInfo.map((k, v) => MapEntry(k.toString(), v)),
+                    )
+                  : null,
+              agentCapabilities: rawCaps is Map
+                  ? AgentCapabilities.fromJson(
+                      rawCaps.map((k, v) => MapEntry(k.toString(), v)),
+                    )
+                  : const AgentCapabilities(),
+              authMethods: methods,
+            ),
+          );
+          return methods;
+        }
+        return _capabilities[agentId]?.authMethods ?? const [];
+      } catch (_) {
+        return _capabilities[agentId]?.authMethods ?? const [];
+      }
+    }
+
     AgentConnection? conn;
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);
@@ -1290,6 +1430,36 @@ final class AgentRegistry extends ChangeNotifier {
     final adapter = adapterById(agentId);
     if (adapter == null) return 'Agent "$agentId" not found.';
     final override = settingsService.settings.executableOverrideFor(agentId);
+    if (_useRustEngine) {
+      try {
+        final cwd = await _resolveAuthCwd(workingDirectory);
+        final bridge = _acpdEngineBridge!;
+        await bridge.ensureProviderProfile(
+          adapter.profile,
+          executableOverride: override,
+        );
+        try {
+          await bridge.logoutProvider(
+            providerId: agentId,
+            workingDirectory: cwd,
+          );
+        } catch (_) {
+          final loggedOut = await adapter.logoutViaCli(
+            processRunner,
+            executableOverride: override,
+          );
+          if (!loggedOut) {
+            return '${adapter.name} does not support signing out from Polyglot.';
+          }
+        }
+        _quotas.remove(agentId);
+        await detectAgent(agentId, checkAuth: true);
+        return null;
+      } catch (error) {
+        return AgentConnection.classifyError(error, adapter.profile).message;
+      }
+    }
+
     AgentConnection? conn;
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);

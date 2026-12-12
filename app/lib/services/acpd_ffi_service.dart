@@ -9,13 +9,10 @@ import '../infra/log_buffer.dart';
 /// Application service managing the embedded Rust `polyglot-acpd` FFI runtime
 /// (`acpd_ffi.dll` / `libacpd_ffi.dylib` / `libacpd_ffi.so`).
 ///
-/// Provides zero-IPC-hop access to both FFI surfaces:
-/// - **Surface 1 (Process + ACP JSON-RPC):** Consumed automatically by
-///   `AgentConnection.connect` to replace pure-Dart process/NDJSON transport
-///   with Rust Win32 Job Objects / Unix process groups and bounded Tokio framing.
-/// - **Surface 2 (Node/Hub Protocol v1 Engine):** Exposes [engineEvents],
-///   [sendEngineEnvelope], [getNodeRegisterEnvelope], and [getNodeInventoryEnvelope]
-///   plus declarative `spec/providers/*.yaml` manifest parsing.
+/// Exposes the Node/Hub Protocol v1 engine (`acpd_engine_*`) with zero-polling
+/// event push callbacks ([engineEvents], [sendEngineEnvelope],
+/// [getNodeRegisterEnvelope], [getNodeInventoryEnvelope]) plus declarative
+/// `spec/providers/*.yaml` manifest parsing.
 final class AcpdFfiService extends ChangeNotifier {
   AcpdFfiService({
     AcpdFfiRuntime? runtime,

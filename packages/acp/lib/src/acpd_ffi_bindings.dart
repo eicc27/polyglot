@@ -33,73 +33,6 @@ typedef _ResolveExecutableDart =
 typedef _FreeStringNative = Void Function(Pointer<Utf8>);
 typedef _FreeStringDart = void Function(Pointer<Utf8>);
 
-typedef _ConnSpawnNative =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      Pointer<Utf8>,
-      Pointer<NativeFunction<AcpdEventCallbackNative>>,
-      Pointer<Void>,
-    );
-typedef _ConnSpawnDart =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      Pointer<Utf8>,
-      Pointer<NativeFunction<AcpdEventCallbackNative>>,
-      Pointer<Void>,
-    );
-
-typedef _ConnRpcRequestNative =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      Uint64,
-      Uint64,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-    );
-typedef _ConnRpcRequestDart =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      int,
-      int,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-    );
-
-typedef _ConnRpcNotifyNative =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      Uint64,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-    );
-typedef _ConnRpcNotifyDart =
-    Pointer<Utf8> Function(Pointer<Opaque>, int, Pointer<Utf8>, Pointer<Utf8>);
-
-typedef _ConnRespondIncomingNative =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      Uint64,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-    );
-typedef _ConnRespondIncomingDart =
-    Pointer<Utf8> Function(
-      Pointer<Opaque>,
-      int,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-      Pointer<Utf8>,
-    );
-
-typedef _ConnPollEventNative =
-    Pointer<Utf8> Function(Pointer<Opaque>, Uint64, Uint32);
-typedef _ConnPollEventDart =
-    Pointer<Utf8> Function(Pointer<Opaque>, int, int);
-
-typedef _ConnCloseNative = Pointer<Utf8> Function(Pointer<Opaque>, Uint64);
-typedef _ConnCloseDart = Pointer<Utf8> Function(Pointer<Opaque>, int);
-
 typedef _EngineSetCallbackNative =
     Pointer<Utf8> Function(
       Pointer<Opaque>,
@@ -151,28 +84,6 @@ final class AcpdFfiBindings {
       freeString = lib.lookupFunction<_FreeStringNative, _FreeStringDart>(
         'acpd_free_string',
       ),
-      connSpawn = lib.lookupFunction<_ConnSpawnNative, _ConnSpawnDart>(
-        'acpd_conn_spawn',
-      ),
-      connRpcRequest = lib
-          .lookupFunction<_ConnRpcRequestNative, _ConnRpcRequestDart>(
-            'acpd_conn_rpc_request',
-          ),
-      connRpcNotify = lib
-          .lookupFunction<_ConnRpcNotifyNative, _ConnRpcNotifyDart>(
-            'acpd_conn_rpc_notify',
-          ),
-      connRespondIncoming = lib
-          .lookupFunction<_ConnRespondIncomingNative, _ConnRespondIncomingDart>(
-            'acpd_conn_respond_incoming',
-          ),
-      connPollEvent = lib
-          .lookupFunction<_ConnPollEventNative, _ConnPollEventDart>(
-            'acpd_conn_poll_event',
-          ),
-      connClose = lib.lookupFunction<_ConnCloseNative, _ConnCloseDart>(
-        'acpd_conn_close',
-      ),
       engineSetEventCallback = lib
           .lookupFunction<_EngineSetCallbackNative, _EngineSetCallbackDart>(
             'acpd_engine_set_event_callback',
@@ -205,39 +116,6 @@ final class AcpdFfiBindings {
   final Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
   resolveExecutableJson;
   final void Function(Pointer<Utf8>) freeString;
-
-  final Pointer<Utf8> Function(
-    Pointer<Opaque>,
-    Pointer<Utf8>,
-    Pointer<NativeFunction<AcpdEventCallbackNative>>,
-    Pointer<Void>,
-  )
-  connSpawn;
-  final Pointer<Utf8> Function(
-    Pointer<Opaque>,
-    int,
-    int,
-    Pointer<Utf8>,
-    Pointer<Utf8>,
-  )
-  connRpcRequest;
-  final Pointer<Utf8> Function(
-    Pointer<Opaque>,
-    int,
-    Pointer<Utf8>,
-    Pointer<Utf8>,
-  )
-  connRpcNotify;
-  final Pointer<Utf8> Function(
-    Pointer<Opaque>,
-    int,
-    Pointer<Utf8>,
-    Pointer<Utf8>,
-    Pointer<Utf8>,
-  )
-  connRespondIncoming;
-  final Pointer<Utf8> Function(Pointer<Opaque>, int, int) connPollEvent;
-  final Pointer<Utf8> Function(Pointer<Opaque>, int) connClose;
 
   final Pointer<Utf8> Function(
     Pointer<Opaque>,

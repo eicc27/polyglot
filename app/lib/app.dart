@@ -180,6 +180,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       ffiService: _acpdFfiService,
       agentRegistry: _agentRegistry,
     );
+    _agentRegistry.attachAcpdEngineBridge(_acpdEngineBridge);
     _eventBus = AgentStateEventBus();
     _planMcpServer = PolyglotPlanMcpServer();
     _browserService = BuiltInBrowserService(

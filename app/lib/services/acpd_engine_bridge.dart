@@ -469,6 +469,44 @@ final class AcpdEngineBridge {
     });
   }
 
+  /// Probes a registered provider via Rust `acpd-core` (`provider.probe`),
+  /// returning `protocolVersion`, `agentInfo`, `agentCapabilities`,
+  /// `authMethods`, and (when [includeSessionProbe] is `true`) `configOptions`,
+  /// `tierName`, and `commands`.
+  Future<Map<String, Object?>> probeProvider({
+    required String providerId,
+    String? workingDirectory,
+    bool includeSessionProbe = true,
+    Map<String, String> envOverrides = const {},
+    Duration timeout = const Duration(seconds: 25),
+  }) => sendRpc(
+    'provider.probe',
+    <String, Object?>{
+      'providerId': providerId,
+      if (workingDirectory != null && workingDirectory.isNotEmpty)
+        'workingDirectory': workingDirectory,
+      'includeSessionProbe': includeSessionProbe,
+      if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
+    },
+    timeout: timeout,
+  );
+
+  /// Runs ACP `logout` on a registered provider inside Rust `acpd-core`
+  /// (`provider.logout`).
+  Future<Map<String, Object?>> logoutProvider({
+    required String providerId,
+    String? workingDirectory,
+    Duration timeout = const Duration(seconds: 25),
+  }) => sendRpc(
+    'provider.logout',
+    <String, Object?>{
+      'providerId': providerId,
+      if (workingDirectory != null && workingDirectory.isNotEmpty)
+        'workingDirectory': workingDirectory,
+    },
+    timeout: timeout,
+  );
+
   void _handleEngineEvent(Map<String, Object?> env) {
     if (_disposed) return;
     if (!_rawEvents.isClosed) {

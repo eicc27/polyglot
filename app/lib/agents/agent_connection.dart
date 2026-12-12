@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart';
 
 import '../infra/log_buffer.dart';
 import '../infra/process_runner.dart';
-import '../services/acpd_ffi_service.dart';
 import 'agent_profile.dart';
 
 /// Lifecycle state of an [AgentConnection].
@@ -51,7 +50,6 @@ final class AgentConnection extends ChangeNotifier {
     required this.profile,
     required this.resolvedExecutable,
     required this._process,
-    required this._ffiConnection,
     required this.client,
     required this.initializeResult,
     required this._logBuffer,
@@ -59,9 +57,8 @@ final class AgentConnection extends ChangeNotifier {
     required this._wireSub,
     required this._protoErrSub,
   }) : _status = AgentConnectionStatus.connected {
-    final exitFuture = _ffiConnection?.exitCode ?? _process!.exitCode;
     unawaited(
-      exitFuture.then((code) {
+      _process.exitCode.then((code) {
         _exitCode = code;
         if (_disposed) return;
         _logBuffer?.add(
@@ -90,14 +87,8 @@ final class AgentConnection extends ChangeNotifier {
     );
   }
 
-  /// Launches [profile], performs ACP `initialize`, and returns a connected handle.
-  ///
-  /// When [acpdRuntime] is supplied (or [useRustFfi] is `true` on real
-  /// [IoProcessRunner] launches and `acpd_ffi` is loaded), the agent subprocess
-  /// and NDJSON JSON-RPC 2.0 transport run inside Rust `polyglot-acpd` FFI
-  /// (Win32 Job Objects / Unix process groups + bounded Tokio streaming).
-  /// Falls back cleanly to [processRunner] when running with injected test mocks
-  /// or when the native `acpd_ffi` library is unavailable.
+  /// Launches [profile], performs ACP `initialize`, and returns a connected
+  /// fallback handle (used by mock [ProcessRunner] tests and non-FFI fallback).
   static Future<AgentConnection> connect({
     required AgentProfile profile,
     required ProcessRunner processRunner,
@@ -107,8 +98,6 @@ final class AgentConnection extends ChangeNotifier {
     PermissionRequestHandler? onPermissionRequest,
     ElicitationRequestHandler? onElicitationRequest,
     ValueChanged<String>? onStderrLine,
-    AcpdFfiRuntime? acpdRuntime,
-    bool useRustFfi = true,
     ClientInfo clientInfo = const ClientInfo(
       name: 'polyglot',
       version: '0.1.0',
@@ -120,32 +109,6 @@ final class AgentConnection extends ChangeNotifier {
     final command = (override != null && override.isNotEmpty)
         ? override
         : profile.command;
-
-    final effectiveFfiRuntime =
-        acpdRuntime ??
-        (useRustFfi && processRunner is IoProcessRunner
-            ? AcpdFfiService.trySharedRuntime()
-            : null);
-
-    if (effectiveFfiRuntime != null && !effectiveFfiRuntime.isDisposed) {
-      final transport = _openRustFfiTransport(
-        runtime: effectiveFfiRuntime,
-        profile: profile,
-        command: command,
-        workingDirectory: workingDirectory,
-        logBuffer: logBuffer,
-      );
-      return _initializeAndWrap(
-        transport: transport,
-        profile: profile,
-        logBuffer: logBuffer,
-        onPermissionRequest: onPermissionRequest,
-        onElicitationRequest: onElicitationRequest,
-        onStderrLine: onStderrLine,
-        clientInfo: clientInfo,
-        initializeTimeout: initializeTimeout,
-      );
-    }
 
     final transport = await _openFallbackProcessTransport(
       processRunner: processRunner,
@@ -173,57 +136,6 @@ final class AgentConnection extends ChangeNotifier {
         if (profile.providerKind == AgentProviderKind.codex)
           'jetbrains': const <String, Object?>{'air': <String, Object?>{}},
       };
-
-  static _OpenedAgentTransport _openRustFfiTransport({
-    required AcpdFfiRuntime runtime,
-    required AgentProfile profile,
-    required String command,
-    required String? workingDirectory,
-    required LogBuffer? logBuffer,
-  }) {
-    final mergedEnv = <String, String>{
-      ...DesktopShellEnvironment.effectiveEnvironment,
-      ...profile.env,
-    };
-    final AcpdFfiConnection ffiConn;
-    try {
-      ffiConn = runtime.spawnConnection(
-        command: command,
-        args: profile.args,
-        workingDirectory: workingDirectory,
-        environment: mergedEnv,
-        fallbackSearchPaths: profile.fallbackSearchPaths,
-      );
-    } on AcpdFfiException catch (error) {
-      if (error.notFound) {
-        throw AgentConnectionException(
-          AgentError(
-            message: '${profile.name} executable "$command" was not found.',
-            fixHint:
-                'Install ${profile.name} or configure the agent executable path in Settings.',
-            cause: error,
-          ),
-        );
-      }
-      throw AgentConnectionException(classifyError(error, profile));
-    }
-
-    logBuffer?.add(
-      LogSource.app,
-      'Starting ${profile.name} via Rust acpd-ffi (pid=${ffiConn.pid}): '
-      '${ffiConn.resolvedExecutable} ${profile.args.join(' ')}',
-      tag: profile.id,
-    );
-
-    return _OpenedAgentTransport(
-      resolvedExecutable: ffiConn.resolvedExecutable,
-      peer: ffiConn.peer,
-      stderrLines: ffiConn.stderrLines,
-      ffiConnection: ffiConn,
-      process: null,
-      transportLabel: 'Rust acpd-ffi',
-    );
-  }
 
   /// Thin fallback transport used for injected mock [ProcessRunner] tests and
   /// environments where the native `acpd_ffi` shared library is absent.
@@ -275,9 +187,7 @@ final class AgentConnection extends ChangeNotifier {
       stderrLines: process.stderr
           .transform(utf8.decoder)
           .transform(const LineSplitter()),
-      ffiConnection: null,
       process: process,
-      transportLabel: null,
     );
   }
 
@@ -334,14 +244,11 @@ final class AgentConnection extends ChangeNotifier {
           .timeout(initializeTimeout);
 
       initializing = false;
-      final transportSuffix = transport.transportLabel != null
-          ? ', ${transport.transportLabel}'
-          : '';
       logBuffer?.add(
         LogSource.app,
         'Connected to ${initResult.agentInfo?.name ?? profile.name} '
                 '${initResult.agentInfo?.version ?? ''} '
-                '(ACP v${initResult.protocolVersion}$transportSuffix).'
+                '(ACP v${initResult.protocolVersion}).'
             .trim(),
         tag: profile.id,
       );
@@ -350,7 +257,6 @@ final class AgentConnection extends ChangeNotifier {
         profile: profile,
         resolvedExecutable: transport.resolvedExecutable,
         process: transport.process,
-        ffiConnection: transport.ffiConnection,
         client: client,
         initializeResult: initResult,
         logBuffer: logBuffer,
@@ -364,11 +270,7 @@ final class AgentConnection extends ChangeNotifier {
       await wireSub.cancel();
       await protoErrSub.cancel();
       await client.close();
-      if (transport.ffiConnection != null) {
-        await transport.ffiConnection!.close();
-      } else {
-        transport.process?.kill();
-      }
+      transport.process.kill();
       final classified = classifyError(
         error,
         profile,
@@ -437,14 +339,10 @@ final class AgentConnection extends ChangeNotifier {
 
   final AgentProfile profile;
   final String resolvedExecutable;
-  final ManagedProcess? _process;
-  final AcpdFfiConnection? _ffiConnection;
+  final ManagedProcess _process;
   final AcpClient client;
   final InitializeResult initializeResult;
   final LogBuffer? _logBuffer;
-
-  /// Whether this connection is backed by the native Rust `polyglot-acpd` FFI engine.
-  bool get isRustFfiBacked => _ffiConnection != null;
 
   final StreamSubscription<String> _stderrSub;
   final StreamSubscription<AcpWireLogEntry> _wireSub;
@@ -485,14 +383,10 @@ final class AgentConnection extends ChangeNotifier {
     if (!_unexpectedExitController.isClosed) {
       await _unexpectedExitController.close();
     }
-    if (_ffiConnection != null) {
-      await _ffiConnection.close();
-    } else if (_process != null) {
-      try {
-        await _process.exitCode.timeout(const Duration(seconds: 2));
-      } on TimeoutException {
-        _process.kill();
-      }
+    try {
+      await _process.exitCode.timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      _process.kill();
     }
     notifyListeners();
   }
@@ -511,15 +405,11 @@ final class _OpenedAgentTransport {
     required this.resolvedExecutable,
     required this.peer,
     required this.stderrLines,
-    required this.ffiConnection,
     required this.process,
-    required this.transportLabel,
   });
 
   final String resolvedExecutable;
   final AcpJsonRpcPeer peer;
   final Stream<String> stderrLines;
-  final AcpdFfiConnection? ffiConnection;
-  final ManagedProcess? process;
-  final String? transportLabel;
+  final ManagedProcess process;
 }

@@ -1669,65 +1669,56 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
   bool? _cachedGlowEnabled;
   String? _cachedFileIconThemeId;
   int? _cachedWebChipRevision;
-  bool _awaitingBackgroundAstPrewarm = false;
-  String? _prewarmingData;
+  late bool _everStreamed;
+
+  @override
+  void initState() {
+    super.initState();
+    _everStreamed = widget.isStreaming;
+  }
 
   @override
   void didUpdateWidget(covariant _MemoizedMarkdownBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isStreaming) {
-      _awaitingBackgroundAstPrewarm = false;
-      _prewarmingData = null;
+      _everStreamed = true;
       return;
     }
-    // When a large streaming message finishes, parse its finalized Markdown AST
-    // in a background isolate before swapping GptMarkdown -> _CachedAstMarkdownView
-    // so the turn-complete frame avoids a 13–60 ms synchronous UI thread stall.
+    // Keep the already-mounted segment-cached GptMarkdown tree alive on turn
+    // completion (zero teardown/relayout of settled blocks!) while silently
+    // prewarming the finalized AST in a background isolate for future
+    // scroll-back recycling.
     if (oldWidget.isStreaming &&
         !widget.isStreaming &&
         widget.data.length >= _backgroundPrewarmThresholdChars &&
         MarkdownDocumentCache.shared.peek(widget.data) == null) {
-      final targetData = widget.data;
-      _awaitingBackgroundAstPrewarm = true;
-      _prewarmingData = targetData;
       unawaited(
-        MarkdownDocumentCache.shared.prewarmAsync(targetData).then(
-          (_) {
-            if (!mounted || _prewarmingData != targetData) return;
-            setState(() {
-              _awaitingBackgroundAstPrewarm = false;
-              _prewarmingData = null;
-              _cachedChild = null;
-            });
-          },
-          onError: (_, _) {
-            if (!mounted || _prewarmingData != targetData) return;
-            setState(() {
-              _awaitingBackgroundAstPrewarm = false;
-              _prewarmingData = null;
-            });
-          },
+        MarkdownDocumentCache.shared.prewarmAsync(widget.data).catchError(
+          (_, _) => const CachedMarkdownDocument(
+            sanitized: '',
+            segments: <CachedMarkdownSegment>[],
+          ),
         ),
       );
-    } else if (_awaitingBackgroundAstPrewarm &&
-        widget.data != _prewarmingData) {
-      _awaitingBackgroundAstPrewarm = false;
-      _prewarmingData = null;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (widget.isStreaming || _awaitingBackgroundAstPrewarm) {
+    if (widget.isStreaming) {
       _cachedChild = null;
       return PolyglotMarkdownView(
         data: widget.data,
         isStreaming: true,
-        selectable: false,
+        preferIncrementalView: true,
+        selectable: true,
+        suppressSelectionPill: true,
         workspacePath: widget.workspacePath,
         onOpenFileLink: widget.onOpenFileLink,
         onOpenImage: widget.onOpenImage,
         remoteFileLoader: widget.remoteFileLoader,
+        onQuoteSelection: widget.onQuoteSelection,
+        onSelectionTextChanged: widget.onSelectionTextChanged,
       );
     }
 
@@ -1771,6 +1762,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
     return _cachedChild = PolyglotMarkdownView(
       data: widget.data,
       isStreaming: false,
+      preferIncrementalView: _everStreamed,
       selectable: true,
       workspacePath: widget.workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
